@@ -17,7 +17,7 @@ def hasReleaseSigningConfig = keystorePropertiesFile.exists() || System.getenv("
 android {
     namespace = "com.lockin.app"
     compileSdk = flutter.compileSdkVersion
-    ndkVersion = flutter.ndkVersion
+    ndkVersion = "28.2.13676358"
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -85,6 +85,7 @@ dependencies {
 
     implementation "com.tom-roush:pdfbox-android:2.0.27.0"
     implementation "org.apache.poi:poi-ooxml:4.1.2"
+    implementation "org.apache.poi:poi-scratchpad:4.1.2"
 
     testImplementation "junit:junit:4.13.2"
     testImplementation "androidx.room:room-testing:2.6.1"

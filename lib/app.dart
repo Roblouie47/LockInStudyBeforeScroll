@@ -10,6 +10,7 @@ import 'core/services/launch_metrics_service.dart';
 import 'core/services/native_channel_service.dart';
 import 'core/services/sync_queue_service.dart';
 import 'core/theme/app_theme.dart';
+import 'core/widgets/modern_toast.dart';
 import 'features/home/presentation/home_modern_dashboard.dart';
 import 'features/locked_apps/presentation/locked_apps_screen.dart';
 import 'features/notes/presentation/notes_screen.dart';
@@ -202,8 +203,10 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
     if (!mounted) {
       return;
     }
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Guided setup: Step 1/2 on Upload screen.')),
+    ModernToast.show(
+      context,
+      message: 'Guided setup: Step 1/5 on Upload screen.',
+      type: ToastType.info,
     );
   }
 
@@ -220,7 +223,7 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
     final unlocked = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
         builder: (_) => const QuizUnlockScreen(
-          packageName: 'com.zhiliaoapp.musically',
+          packageName: 'manual.practice.session',
           requiredCorrectAnswers: 3,
         ),
       ),
@@ -236,8 +239,10 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
         _guidedSetupActive = false;
         _guidedSetupCompleted = true;
       });
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('2-minute setup complete.')),
+      ModernToast.show(
+        context,
+        message: '2-minute setup complete.',
+        type: ToastType.success,
       );
       return;
     }

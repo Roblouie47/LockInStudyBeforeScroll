@@ -15,7 +15,8 @@ class _LockRuleConfig {
   const _LockRuleConfig({
     required this.requiredCorrectAnswers,
     required this.relockIntervalMinutes,
-    required this.quizTypeId,
+    required this.quizTypeIds,
+    required this.sourceFileNames,
   });
 
   static const _defaultRequiredCorrectAnswers = 1;
@@ -24,22 +25,47 @@ class _LockRuleConfig {
 
   final int requiredCorrectAnswers;
   final int relockIntervalMinutes;
-  final String quizTypeId;
+  final List<String> quizTypeIds;
+  final List<String> sourceFileNames;
 
   static const defaultValue = _LockRuleConfig(
     requiredCorrectAnswers: _defaultRequiredCorrectAnswers,
     relockIntervalMinutes: _defaultRelockIntervalMinutes,
-    quizTypeId: _defaultQuizTypeId,
+    quizTypeIds: [_defaultQuizTypeId],
+    sourceFileNames: <String>[],
   );
 
-  String get quizTypeLabel =>
-      QuizTypeX.fromId(quizTypeId)?.label ?? 'True/False';
+  String get primaryQuizTypeId =>
+      quizTypeIds.isEmpty ? _defaultQuizTypeId : quizTypeIds.first;
+
+  String get quizTypeLabel {
+    if (quizTypeIds.isEmpty) {
+      return QuizTypeX.fromId(_defaultQuizTypeId)?.label ?? 'True/False';
+    }
+    if (quizTypeIds.length == 1) {
+      return QuizTypeX.fromId(quizTypeIds.first)?.label ?? 'True/False';
+    }
+    return '${quizTypeIds.length} quiz types';
+  }
+
+  String get sourceFilesLabel {
+    if (sourceFileNames.isEmpty) {
+      return 'All source sets';
+    }
+    if (sourceFileNames.length == 1) {
+      return sourceFileNames.first;
+    }
+    return '${sourceFileNames.length} source sets';
+  }
 
   Map<String, dynamic> toMap() {
     return {
       'requiredCorrectAnswers': requiredCorrectAnswers,
       'relockIntervalMinutes': relockIntervalMinutes,
-      'quizType': quizTypeId,
+      // Keep legacy single-key compatibility for native fallback readers.
+      'quizType': primaryQuizTypeId,
+      'quizTypes': quizTypeIds,
+      'sourceFiles': sourceFileNames,
     };
   }
 
@@ -48,26 +74,49 @@ class _LockRuleConfig {
         _defaultRequiredCorrectAnswers;
     final relock = (map['relockIntervalMinutes'] as num?)?.toInt() ??
         _defaultRelockIntervalMinutes;
-    final quizType = (map['quizType'] as String?)?.trim().toLowerCase();
+    final allowedTypeIds = studyQuizTypes().map((e) => e.id).toSet();
+    final multiQuizTypes = (map['quizTypes'] as List<dynamic>?)
+            ?.whereType<String>()
+            .map((e) => e.trim().toLowerCase())
+            .where((id) => id.isNotEmpty && allowedTypeIds.contains(id))
+            .toList() ??
+        const <String>[];
+    final singleQuizType =
+        (map['quizType'] as String?)?.trim().toLowerCase() ?? '';
+    final normalizedQuizTypeIds = multiQuizTypes.isNotEmpty
+        ? multiQuizTypes
+        : (allowedTypeIds.contains(singleQuizType)
+            ? <String>[singleQuizType]
+            : <String>[_defaultQuizTypeId]);
+
+    final normalizedSourceFiles = (map['sourceFiles'] as List<dynamic>?)
+            ?.whereType<String>()
+            .map((e) => e.trim())
+            .where((name) => name.isNotEmpty)
+            .toList() ??
+        const <String>[];
 
     return _LockRuleConfig(
       requiredCorrectAnswers: required.clamp(1, 10),
       relockIntervalMinutes: relock.clamp(1, 60),
-      quizTypeId: QuizTypeX.fromId(quizType ?? '')?.id ?? _defaultQuizTypeId,
+      quizTypeIds: normalizedQuizTypeIds.toSet().toList(),
+      sourceFileNames: normalizedSourceFiles.toSet().toList(),
     );
   }
 
   _LockRuleConfig copyWith({
     int? requiredCorrectAnswers,
     int? relockIntervalMinutes,
-    String? quizTypeId,
+    List<String>? quizTypeIds,
+    List<String>? sourceFileNames,
   }) {
     return _LockRuleConfig(
       requiredCorrectAnswers:
           requiredCorrectAnswers ?? this.requiredCorrectAnswers,
       relockIntervalMinutes:
           relockIntervalMinutes ?? this.relockIntervalMinutes,
-      quizTypeId: quizTypeId ?? this.quizTypeId,
+      quizTypeIds: quizTypeIds ?? this.quizTypeIds,
+      sourceFileNames: sourceFileNames ?? this.sourceFileNames,
     );
   }
 }
@@ -87,6 +136,7 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
   final _searchController = TextEditingController();
 
   final List<LockedAppModel> _apps = [];
+  final List<StudyFileModel> _studyFiles = [];
   final Map<String, _LockRuleConfig> _ruleConfigs = <String, _LockRuleConfig>{};
   final Map<String, Uint8List?> _iconCache = <String, Uint8List?>{};
   final Set<String> _iconLoading = <String>{};
@@ -141,6 +191,7 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
     }
 
     await _loadRuleConfigs();
+    final studyFiles = await _db.getStudyFiles();
 
     final installed = await DeviceApps.getInstalledApplications(
       includeAppIcons: false,
@@ -174,6 +225,9 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
       _apps
         ..clear()
         ..addAll(merged);
+      _studyFiles
+        ..clear()
+        ..addAll(studyFiles);
       _isLoading = false;
     });
 
@@ -268,6 +322,13 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
   Future<void> _openRuleEditor(LockedAppModel app) async {
     final current = _ruleFor(app.packageName);
     var draft = current;
+    final availableTypes = studyQuizTypes();
+    final availableSourceFiles = _studyFiles
+        .map((e) => e.fileName.trim())
+        .where((name) => name.isNotEmpty)
+        .toSet()
+        .toList()
+      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
 
     final saved = await showModalBottomSheet<_LockRuleConfig>(
       context: context,
@@ -299,27 +360,90 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
                       overflow: TextOverflow.ellipsis,
                     ),
                     const SizedBox(height: 14),
-                    DropdownButtonFormField<String>(
-                      initialValue: draft.quizTypeId,
-                      decoration: const InputDecoration(
-                        labelText: 'Quiz type',
-                        border: OutlineInputBorder(),
-                      ),
-                      items: QuizType.values
-                          .map(
-                            (type) => DropdownMenuItem<String>(
-                              value: type.id,
-                              child: Text(type.label),
-                            ),
-                          )
-                          .toList(),
-                      onChanged: (value) {
-                        if (value == null) return;
-                        setModalState(() {
-                          draft = draft.copyWith(quizTypeId: value);
-                        });
-                      },
+                    Text(
+                      'Quiz types (choose one or more)',
+                      style: Theme.of(context).textTheme.labelLarge,
                     ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: availableTypes.map((type) {
+                        final selected = draft.quizTypeIds.contains(type.id);
+                        return FilterChip(
+                          label: Text(type.label),
+                          selected: selected,
+                          onSelected: (value) {
+                            setModalState(() {
+                              final next = draft.quizTypeIds.toSet();
+                              if (value) {
+                                next.add(type.id);
+                              } else {
+                                next.remove(type.id);
+                              }
+                              draft = draft.copyWith(
+                                quizTypeIds: next.isEmpty
+                                    ? <String>[]
+                                    : next.toList(growable: false),
+                              );
+                            });
+                          },
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      'Source file quiz sets (optional, multi-select)',
+                      style: Theme.of(context).textTheme.labelLarge,
+                    ),
+                    const SizedBox(height: 6),
+                    if (availableSourceFiles.isEmpty)
+                      Text(
+                        'No source file sets yet. Generate quizzes from Upload first.',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      )
+                    else
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: availableSourceFiles.map((fileName) {
+                          final selected =
+                              draft.sourceFileNames.contains(fileName);
+                          return FilterChip(
+                            label:
+                                Text(fileName, overflow: TextOverflow.ellipsis),
+                            selected: selected,
+                            onSelected: (value) {
+                              setModalState(() {
+                                final next = draft.sourceFileNames.toSet();
+                                if (value) {
+                                  next.add(fileName);
+                                } else {
+                                  next.remove(fileName);
+                                }
+                                draft = draft.copyWith(
+                                  sourceFileNames: next.toList(growable: false),
+                                );
+                              });
+                            },
+                          );
+                        }).toList(),
+                      ),
+                    if (draft.sourceFileNames.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton.icon(
+                          onPressed: () {
+                            setModalState(() {
+                              draft = draft.copyWith(sourceFileNames: const []);
+                            });
+                          },
+                          icon: const Icon(Icons.clear_all_rounded),
+                          label: const Text('Use all source sets'),
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 12),
                     Text(
                         'Required correct answers: ${draft.requiredCorrectAnswers}'),
@@ -362,7 +486,18 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
                         ),
                         const SizedBox(width: 8),
                         FilledButton(
-                          onPressed: () => Navigator.of(context).pop(draft),
+                          onPressed: () {
+                            if (draft.quizTypeIds.isEmpty) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content:
+                                      Text('Select at least one quiz type.'),
+                                ),
+                              );
+                              return;
+                            }
+                            Navigator.of(context).pop(draft);
+                          },
                           child: const Text('Save'),
                         ),
                       ],
@@ -494,7 +629,7 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
                                   overflow: TextOverflow.ellipsis,
                                 ),
                                 subtitle: Text(
-                                  '${rule.quizTypeLabel} • ${rule.requiredCorrectAnswers} items • ${rule.relockIntervalMinutes}m interval',
+                                  '${rule.quizTypeLabel} • ${rule.sourceFilesLabel} • ${rule.requiredCorrectAnswers} items • ${rule.relockIntervalMinutes}m interval',
                                   maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
                                 ),

@@ -1,4 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">LockIn</string>
+    <string name="lock_overlay_title">Quick Unlock Check</string>
+    <string name="lock_overlay_back">Back</string>
+    <string name="lock_overlay_progress_default">Progress</string>
+    <string name="lock_overlay_progress">Progress: %1$d/%2$d correct</string>
+    <string name="lock_overlay_message">%1$s is locked. Answer %2$d question(s) to continue.</string>
+    <string name="lock_overlay_unlocked_for_minutes">Unlocked for %1$d minute(s)</string>
+    <string name="lock_overlay_unlock_failed">Could not unlock right now. Please try again.</string>
+    <string name="lock_overlay_unknown_app">this app</string>
 </resources>

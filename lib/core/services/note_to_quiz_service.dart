@@ -39,6 +39,7 @@ class NoteToQuizService {
     String difficulty = 'medium',
     bool exactMode = false,
     Set<QuizType> quizTypes = const {},
+    Map<QuizType, int> questionCountByType = const {},
   }) async {
     final inputText = (rawNoteText ?? '').trim();
 
@@ -58,6 +59,15 @@ class NoteToQuizService {
         filePath: filePath, hasRawText: inputText.isNotEmpty);
     final normalizedDifficulty = exactMode ? 'exact' : difficulty.toLowerCase();
     final normalizedQuizTypes = quizTypes.isEmpty ? allQuizTypes() : quizTypes;
+    final normalizedQuestionCountByType = {
+      for (final entry in questionCountByType.entries)
+        if (normalizedQuizTypes.contains(entry.key) && entry.value > 0)
+          entry.key: entry.value.clamp(1, 100),
+    };
+    final requestedTotal = normalizedQuestionCountByType.values
+        .fold<int>(0, (sum, value) => sum + value);
+    final requiredQuestionCount =
+        requestedTotal > 0 ? requestedTotal : _minimumQuestionCount;
     final sourceFileName = _extractFileName(filePath);
 
     if (sourceFileName != null) {
@@ -80,26 +90,30 @@ class NoteToQuizService {
       ),
     );
 
-    final nativeGenerated =
-        await NativeChannelService.generateQuestionsFromText(
-      noteId: noteId,
-      noteText: content,
-      targetCount: _minimumQuestionCount + 2,
-      difficulty: normalizedDifficulty,
-      sourceFile: sourceFileName,
-      exactMode: exactMode,
-    );
+    var questions = <QuestionModel>[];
+    if (normalizedQuestionCountByType.isEmpty) {
+      final nativeGenerated =
+          await NativeChannelService.generateQuestionsFromText(
+        noteId: noteId,
+        noteText: content,
+        targetCount: requiredQuestionCount + 2,
+        difficulty: normalizedDifficulty,
+        sourceFile: sourceFileName,
+        exactMode: exactMode,
+      );
 
-    var questions = nativeGenerated
-        .map((row) => QuestionModel.fromMap(Map<String, Object?>.from(row)))
-        .toList();
+      questions = nativeGenerated
+          .map((row) => QuestionModel.fromMap(Map<String, Object?>.from(row)))
+          .toList();
+    }
 
-    if (questions.length < _minimumQuestionCount) {
+    if (questions.length < requiredQuestionCount) {
       final fallback = _generator.generateQuestionsFromNote(
         noteId: noteId,
         noteText: content,
-        targetCount: _minimumQuestionCount + 2,
+        targetCount: requiredQuestionCount + 2,
         quizTypes: normalizedQuizTypes,
+        perTypeTargetCounts: normalizedQuestionCountByType,
         difficulty: normalizedDifficulty,
         sourceFile: sourceFileName,
       );
@@ -126,8 +140,9 @@ class NoteToQuizService {
       final fallback = _generator.generateQuestionsFromNote(
         noteId: noteId,
         noteText: content,
-        targetCount: _minimumQuestionCount + 2,
+        targetCount: requiredQuestionCount + 2,
         quizTypes: normalizedQuizTypes,
+        perTypeTargetCounts: normalizedQuestionCountByType,
         difficulty: normalizedDifficulty,
         sourceFile: sourceFileName,
       );
@@ -149,11 +164,12 @@ class NoteToQuizService {
       );
     }
 
-    if (questions.length < _minimumQuestionCount) {
+    if (questions.length < requiredQuestionCount) {
       final topup = _buildTopUpQuestions(
         noteId: noteId,
         noteText: content,
         existing: questions,
+        targetCount: requiredQuestionCount,
         difficulty: normalizedDifficulty,
         sourceFile: sourceFileName,
         quizTypes: normalizedQuizTypes,
@@ -163,11 +179,11 @@ class NoteToQuizService {
       );
     }
 
-    if (questions.length < _minimumQuestionCount) {
+    if (questions.length < requiredQuestionCount) {
       throw StateError('Unable to generate enough questions from this note.');
     }
 
-    final finalQuestions = questions.take(_minimumQuestionCount).toList();
+    final finalQuestions = questions.take(requiredQuestionCount).toList();
 
     // Duplicate-question filtering before DB insert.
     await _db.insertQuestions(finalQuestions);
@@ -324,6 +340,7 @@ class NoteToQuizService {
     required int noteId,
     required String noteText,
     required List<QuestionModel> existing,
+    required int targetCount,
     required String difficulty,
     required String? sourceFile,
     required Set<QuizType> quizTypes,
@@ -345,10 +362,11 @@ class NoteToQuizService {
     }
 
     var pointer = 0;
-    final typeCycle =
-        quizTypes.isEmpty ? QuizType.values : quizTypes.toList(growable: false);
+    final typeCycle = quizTypes.isEmpty
+        ? studyQuizTypes().toList(growable: false)
+        : quizTypes.toList(growable: false);
 
-    while (existing.length + out.length < _minimumQuestionCount &&
+    while (existing.length + out.length < targetCount &&
         pointer < terms.length * 3) {
       final answer = terms[pointer % terms.length];
       pointer++;
@@ -371,6 +389,50 @@ class NoteToQuizService {
       late final String correctAnswer;
 
       switch (selectedType) {
+        case QuizType.multipleChoice:
+          questionTextByType =
+              'Multiple Choice: Based on your notes, which statement is most accurate about "$answer"?';
+          optionsByType = [
+            '$answer is directly supported by your source notes.',
+            '$answer is unrelated to your source notes.',
+            '$answer is only a formatting artifact.',
+            '$answer appears as a random typo with no meaning.',
+          ]..shuffle();
+          correctAnswer = '$answer is directly supported by your source notes.';
+          break;
+        case QuizType.fillInTheBlanks:
+          questionTextByType =
+              'Fill in the blank: The missing key term from your notes is ____ ($answer).';
+          optionsByType = [
+            answer,
+            distractors[0],
+            distractors[1],
+            distractors[2]
+          ]..shuffle();
+          correctAnswer = answer;
+          break;
+        case QuizType.matching:
+          questionTextByType =
+              'Matching: Which pair correctly links "$answer" with a related note term?';
+          optionsByType = [
+            '$answer -> ${distractors[0]}',
+            '${distractors[1]} -> $answer',
+            '$answer -> ${distractors[2]}',
+            '$answer -> $answer',
+          ]..shuffle();
+          correctAnswer = '$answer -> $answer';
+          break;
+        case QuizType.multipleResponse:
+          questionTextByType =
+              'Multiple Response: Select the option that includes all valid terms from your notes around "$answer".';
+          optionsByType = [
+            '$answer, ${distractors[0]}, ${distractors[1]}',
+            '$answer, ${distractors[0]}',
+            '$answer',
+            '${distractors[2]}, ${distractors[1]}',
+          ]..shuffle();
+          correctAnswer = '$answer, ${distractors[0]}, ${distractors[1]}';
+          break;
         case QuizType.identification:
           questionTextByType =
               'Identify the key term from your notes that best matches this concept: $answer';

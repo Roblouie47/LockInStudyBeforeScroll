@@ -6,16 +6,30 @@ pluginManagement {
             localPropertiesFile.withInputStream { properties.load(it) }
         }
 
-        def flutterSdkPath = properties.getProperty("flutter.sdk")
-        if (flutterSdkPath == null || flutterSdkPath.isBlank()) {
-            flutterSdkPath = System.getenv("FLUTTER_ROOT")
-        }
-        if (flutterSdkPath == null || flutterSdkPath.isBlank()) {
-            flutterSdkPath = System.getenv("FLUTTER_HOME")
+        def candidatePaths = [
+            "C:/flutter",
+            properties.getProperty("flutter.sdk"),
+            System.getenv("FLUTTER_ROOT"),
+            System.getenv("FLUTTER_HOME"),
+        ]
+
+        for (def candidate in candidatePaths) {
+            if (candidate == null || candidate.isBlank()) {
+                continue
+            }
+            def sdkDir = new File(candidate)
+            def loaderScript = new File(
+                sdkDir,
+                "packages/flutter_tools/gradle/src/main/scripts/native_plugin_loader.gradle.kts"
+            )
+            if (loaderScript.exists()) {
+                return sdkDir.absolutePath
+            }
         }
 
-        assert flutterSdkPath != null && !flutterSdkPath.isBlank(), "Flutter SDK path not found. Set flutter.sdk in android/local.properties or define FLUTTER_ROOT."
-        return flutterSdkPath
+        throw new RuntimeException(
+            "Flutter SDK path not found or invalid. Set android/local.properties flutter.sdk to a valid SDK (e.g. C:/flutter)."
+        )
     }()
 
     includeBuild("$flutterSdkPath/packages/flutter_tools/gradle")
@@ -29,9 +43,12 @@ pluginManagement {
 
 plugins {
     id "dev.flutter.flutter-plugin-loader" version "1.0.0"
-    id "com.android.application" version "8.5.2" apply false
-    id "org.jetbrains.kotlin.android" version "1.9.24" apply false
-    id "com.google.devtools.ksp" version "1.9.24-1.0.20" apply false
+    id "com.android.application" version "8.6.1" apply false
+    id "org.jetbrains.kotlin.android" version "2.1.0" apply false
+    id "com.google.devtools.ksp" version "2.1.0-1.0.29" apply false
 }
 
 include ":app"
+
+
+

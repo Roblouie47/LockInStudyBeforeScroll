@@ -3,18 +3,13 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../../../../core/db/database_helper.dart';
 import '../../../../core/i18n/app_strings.dart';
 import '../../../../core/models/models.dart';
-import '../../../../core/models/quiz_type.dart';
 import '../../../../core/theme/layout_tokens.dart';
 import '../../../../core/services/billing_service.dart';
-import '../../../../core/services/engagement_retention_service.dart';
 import '../../../../core/services/launch_metrics_service.dart';
 import '../../../../core/services/native_channel_service.dart';
 import '../../../../core/services/onboarding_service.dart';
-import '../../../../core/services/quiz_personalization_service.dart';
-import '../../../../core/services/sync_queue_service.dart';
 import '../../quiz/presentation/quiz_unlock_screen.dart';
 import '../../trust/presentation/data_trust_center_screen.dart';
 
@@ -39,7 +34,6 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   static const _cardRadius = AppLayoutTokens.cardRadius;
   static const _buttonHeight = AppLayoutTokens.buttonHeight;
 
-  final _db = DatabaseHelper.instance;
   Map<String, dynamic> _permissions = {};
   bool _startingMonitor = false;
   OnboardingProgress _onboardingProgress = const OnboardingProgress(
@@ -48,28 +42,11 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     unlocked: false,
   );
   BillingSnapshot? _billingSnapshot;
-  SyncStatusModel? _syncStatus;
   bool _restoringPurchase = false;
   Timer? _vitalsSampler;
   Timer? _monitoringHealthSampler;
   bool _samplingVitals = false;
   MonitoringHealthModel? _monitoringHealth;
-  StudyStatModel? _today;
-  List<StudyStatModel> _weekly = const [];
-  List<WeakTopicPerformance> _weakTopics = const [];
-  List<QuizTypePerformance> _typePerformance = const [];
-  List<AchievementBadge> _achievements = const [];
-  String _weeklyReport = 'Weekly report is preparing...';
-  String _smartNudge = 'Start with a short quiz to build momentum.';
-  int _freezeTokens = 2;
-  bool _remindersEnabled = true;
-  int _reminderHour = 20;
-  final Map<String, bool> _oemChecklist = {
-    'Samsung: Unrestricted battery mode enabled': false,
-    'Xiaomi/Redmi: Autostart + no battery restrictions': false,
-    'Oppo: Background activity + startup manager allowlisted': false,
-    'General: LockIn excluded from battery optimization': false,
-  };
 
   static const Map<String, String> _permissionTitles = {
     'usageStats': 'Usage Access',
@@ -100,9 +77,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     _loadPermissions();
     _loadOnboarding();
     _loadBilling();
-    _loadSyncStatus();
     _loadMonitoringHealth();
-    _loadRetentionLoop();
     _startVitalsSampler();
     _startMonitoringHealthSampler();
     _sampleVitalsNow();
@@ -122,9 +97,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
       _loadPermissions();
       _loadOnboarding();
       _loadBilling();
-      _loadSyncStatus();
       _loadMonitoringHealth();
-      _loadRetentionLoop();
       _startVitalsSampler();
       _startMonitoringHealthSampler();
       _sampleVitalsNow();
@@ -181,96 +154,6 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     } finally {
       _samplingVitals = false;
     }
-  }
-
-  Future<void> _loadSyncStatus() async {
-    final status = await SyncQueueService.instance.getStatus();
-    if (!mounted) {
-      return;
-    }
-    setState(() => _syncStatus = status);
-  }
-
-  Future<void> _loadRetentionLoop() async {
-    await EngagementRetentionService.initializeDefaults();
-
-    final today = await _db.getTodayStats();
-    final weekly = await _db.getStudyStatsRange(days: 7);
-    final weakTopics = await QuizPersonalizationService.getWeakTopics();
-    final typePerformance =
-        await QuizPersonalizationService.getPerTypePerformance();
-
-    await EngagementRetentionService.syncLifetimeProgress(today);
-
-    final freezeTokens = await EngagementRetentionService.getFreezeTokens();
-    final remindersEnabled =
-        await EngagementRetentionService.remindersEnabled();
-    final reminderHour = await EngagementRetentionService.reminderHour();
-    final achievements = await EngagementRetentionService.computeAchievements(
-      today: today,
-      weekly: weekly,
-    );
-    final report =
-        await EngagementRetentionService.buildWeeklyPerformanceReport(
-      weekly: weekly,
-      typePerformance: typePerformance,
-      weakTopics: weakTopics,
-    );
-    final nudge = EngagementRetentionService.smartNudge(
-      today: today,
-      freezeTokens: freezeTokens,
-      weakTopics: weakTopics,
-      remindersEnabled: remindersEnabled,
-      reminderHour: reminderHour,
-    );
-
-    if (!mounted) {
-      return;
-    }
-
-    setState(() {
-      _today = today;
-      _weekly = weekly;
-      _weakTopics = weakTopics;
-      _typePerformance = typePerformance;
-      _freezeTokens = freezeTokens;
-      _remindersEnabled = remindersEnabled;
-      _reminderHour = reminderHour;
-      _achievements = achievements;
-      _weeklyReport = report;
-      _smartNudge = nudge;
-    });
-  }
-
-  Future<void> _consumeFreezeToken() async {
-    final used = await EngagementRetentionService.useStreakFreeze();
-    if (!mounted) {
-      return;
-    }
-    if (!used) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('No streak freeze tokens left.')),
-      );
-      return;
-    }
-    await _loadRetentionLoop();
-    if (!mounted) {
-      return;
-    }
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-          content: Text('Streak protected for one miss-day risk window.')),
-    );
-  }
-
-  Future<void> _toggleReminders(bool enabled) async {
-    await EngagementRetentionService.setRemindersEnabled(enabled);
-    await _loadRetentionLoop();
-  }
-
-  Future<void> _adjustReminderHour(int delta) async {
-    await EngagementRetentionService.setReminderHour(_reminderHour + delta);
-    await _loadRetentionLoop();
   }
 
   Future<void> _loadOnboarding() async {
@@ -438,10 +321,10 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
 
   String get _protectionStatusLabel {
     if (_startingMonitor) {
-      return 'Starting protection...';
+      return 'Updating protection...';
     }
     if (_isProtectionActive) {
-      return 'Protection active';
+      return 'Protected';
     }
     if ((_monitoringHealth?.isRunning ?? false) && _hasAllRequiredPermissions) {
       return 'Protection starting up';
@@ -449,7 +332,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     if (!_hasAllRequiredPermissions) {
       return 'Permissions required';
     }
-    return 'Protection inactive';
+    return 'Protection Off';
   }
 
   String get _protectionStatusSubtitle {
@@ -567,7 +450,6 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
           onRefresh: () async {
             await _loadPermissions();
             await _loadBilling();
-            await _loadSyncStatus();
             await _loadMonitoringHealth();
           },
           child: SingleChildScrollView(
@@ -587,10 +469,6 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                   _buildOnboardingCard(theme),
                   const SizedBox(height: 16),
                 ],
-                _buildSystemHealthSection(theme),
-                const SizedBox(height: 16),
-                _buildRetentionLoopsSection(theme),
-                const SizedBox(height: 24),
                 Text('Quick Actions', style: theme.textTheme.titleMedium),
                 const SizedBox(height: 10),
                 _buildQuickActions(context),
@@ -623,8 +501,14 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   }
 
   Widget _buildActionCard(ThemeData theme) {
-    final bool canStart =
-        _hasAllRequiredPermissions && !_startingMonitor && !_isProtectionActive;
+    final bool canToggle = !_startingMonitor;
+    final bool isProtected = _isProtectionActive;
+    final Color stateAccent = _startingMonitor
+        ? Colors.lightBlueAccent
+        : (isProtected ? Colors.greenAccent : Colors.amberAccent);
+    final IconData stateIcon = _startingMonitor
+        ? Icons.sync_rounded
+        : (isProtected ? Icons.verified_user_rounded : Icons.gpp_bad_rounded);
 
     return Container(
       decoration: BoxDecoration(
@@ -641,14 +525,20 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
       padding: const EdgeInsets.all(24),
       child: Column(
         children: [
-          Icon(
-            _startingMonitor
-                ? Icons.hourglass_top_rounded
-                : (_isProtectionActive
-                    ? Icons.verified_user_rounded
-                    : Icons.shield_rounded),
-            size: 48,
-            color: Colors.white,
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: stateAccent.withValues(alpha: 0.2),
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: stateAccent.withValues(alpha: 0.65),
+              ),
+            ),
+            child: Icon(
+              stateIcon,
+              size: 34,
+              color: stateAccent,
+            ),
           ),
           const SizedBox(height: 16),
           Text(
@@ -666,28 +556,80 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
           SizedBox(
             width: double.infinity,
             child: ElevatedButton(
-              onPressed: canStart ? _startMonitoring : null,
+              onPressed: canToggle
+                  ? () {
+                      if (_isProtectionActive) {
+                        _stopMonitoring();
+                      } else {
+                        _startMonitoring();
+                      }
+                    }
+                  : null,
               style: ElevatedButton.styleFrom(
-                backgroundColor: theme.colorScheme.tertiary,
-                foregroundColor: theme.primaryColor,
+                backgroundColor: _startingMonitor
+                    ? theme.colorScheme.tertiary
+                    : (isProtected ? Colors.greenAccent : Colors.amberAccent),
+                foregroundColor:
+                    _startingMonitor ? theme.primaryColor : Colors.black87,
                 padding: const EdgeInsets.symmetric(vertical: 16),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(16),
                 ),
               ),
-              child: Text(
-                _startingMonitor
-                    ? 'Starting...'
-                    : (_isProtectionActive
-                        ? 'Protection active'
-                        : 'Start lock protection'),
-                style: const TextStyle(fontWeight: FontWeight.bold),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    _startingMonitor
+                        ? Icons.sync_rounded
+                        : (isProtected
+                            ? Icons.toggle_on_rounded
+                            : Icons.toggle_off_rounded),
+                    size: 20,
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    _startingMonitor
+                        ? 'Updating...'
+                        : (isProtected
+                            ? 'Protected • Tap to turn OFF'
+                            : 'Protection OFF • Tap to turn ON'),
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                ],
               ),
             ),
           ),
         ],
       ),
     );
+  }
+
+  Future<void> _stopMonitoring() async {
+    setState(() => _startingMonitor = true);
+    try {
+      await NativeChannelService.stopMonitoring();
+      if (!context.mounted) {
+        return;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      await _loadMonitoringHealth();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Lock protection turned off.')),
+      );
+    } on PlatformException {
+      if (!context.mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+            content: Text('Could not turn off protection right now.')),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _startingMonitor = false);
+      }
+    }
   }
 
   Widget _buildPermissionsWarning(ThemeData theme) {
@@ -798,256 +740,6 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     );
   }
 
-  Widget _buildSystemHealthSection(ThemeData theme) {
-    return ExpansionTile(
-      title: Text('System Health', style: theme.textTheme.titleMedium),
-      leading: const Icon(Icons.health_and_safety_rounded),
-      childrenPadding: const EdgeInsets.all(16),
-      children: [
-        _buildHealthItem(
-          theme,
-          'Billing',
-          _billingSnapshot != null
-              ? _billingStatusText(_billingSnapshot!.status)
-              : 'Loading...',
-          (_billingSnapshot?.status == BillingStatus.active) &&
-              (_billingSnapshot?.verifiedPurchase == true),
-        ),
-        if (_billingSnapshot != null) ...[
-          const SizedBox(height: 6),
-          Text(_billingSnapshot!.statusMessage,
-              style: theme.textTheme.bodySmall),
-          if (_billingSnapshot!.lastRefundTicketId != null) ...[
-            const SizedBox(height: 4),
-            Text(
-              'Latest refund ticket: ${_billingSnapshot!.lastRefundTicketId}',
-              style: theme.textTheme.bodySmall,
-            ),
-          ],
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              OutlinedButton(
-                onPressed: _restoringPurchase ? null : _restorePurchase,
-                child: Text(
-                    _restoringPurchase ? 'Restoring...' : 'Restore purchase'),
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(0, _buttonHeight),
-                ),
-              ),
-              OutlinedButton(
-                onPressed: _loadBilling,
-                child: const Text('Refresh billing'),
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(0, _buttonHeight),
-                ),
-              ),
-            ],
-          ),
-        ],
-        const SizedBox(height: 8),
-        _buildHealthItem(
-          theme,
-          'Sync Status',
-          _syncStatus == null
-              ? 'Loading...'
-              : _syncStatus!.isOnline
-                  ? (_syncStatus!.pendingCount == 0 ? 'Synced' : 'Pending')
-                  : 'Offline (queueing)',
-          _syncStatus != null &&
-              (_syncStatus!.pendingCount == 0 || !_syncStatus!.isOnline),
-        ),
-        const SizedBox(height: 16),
-        OutlinedButton(
-          onPressed: () {
-            showDialog(
-                context: context,
-                builder: (_) => AlertDialog(
-                      title: const Text('Diagnostics'),
-                      content: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          ..._oemChecklist.entries.map((e) => CheckboxListTile(
-                                title: Text(e.key),
-                                value: e.value,
-                                onChanged: (v) => setState(
-                                    () => _oemChecklist[e.key] = v ?? false),
-                              )),
-                        ],
-                      ),
-                    ));
-          },
-          child: const Text('Advanced Diagnostics'),
-          style: OutlinedButton.styleFrom(
-            minimumSize: const Size(0, _buttonHeight),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildHealthItem(
-      ThemeData theme, String label, String value, bool isGood) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final compact = constraints.maxWidth < 360;
-        final status = Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ConstrainedBox(
-              constraints: BoxConstraints(maxWidth: compact ? 220 : 180),
-              child: Text(
-                value,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontWeight: FontWeight.bold,
-                  color: isGood ? Colors.green : Colors.orange,
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Icon(
-              isGood ? Icons.check_circle_rounded : Icons.warning_rounded,
-              size: 16,
-              color: isGood ? Colors.green : Colors.orange,
-            ),
-          ],
-        );
-
-        if (!compact) {
-          return Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(
-                child: Text(label, style: theme.textTheme.bodyMedium),
-              ),
-              const SizedBox(width: 8),
-              status,
-            ],
-          );
-        }
-
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(label, style: theme.textTheme.bodyMedium),
-            const SizedBox(height: 4),
-            status,
-          ],
-        );
-      },
-    );
-  }
-
-  Widget _buildRetentionLoopsSection(ThemeData theme) {
-    final streak = _weekly.fold<int>(
-        0, (maxValue, item) => item.streak > maxValue ? item.streak : maxValue);
-    final todayQuestions = _today?.questionsAnswered ?? 0;
-    final atRisk = streak > 0 && todayQuestions == 0;
-    final unlockedCount = _achievements.where((a) => a.unlocked).length;
-
-    return Card(
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(_cardRadius),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Retention Loops', style: theme.textTheme.titleMedium),
-            const SizedBox(height: 8),
-            Text(_smartNudge, style: theme.textTheme.bodyMedium),
-            const SizedBox(height: 12),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Text(
-                  'Streak freeze tokens: $_freezeTokens',
-                  style: theme.textTheme.bodyMedium,
-                ),
-                FilledButton.tonal(
-                  onPressed: atRisk ? _consumeFreezeToken : null,
-                  child: const Text('Use streak protection'),
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size(0, _buttonHeight),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 4,
-              runSpacing: 4,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Text(
-                  'Reminders: ${_remindersEnabled ? 'On' : 'Off'} at ${_reminderHour.toString().padLeft(2, '0')}:00',
-                  style: theme.textTheme.bodySmall,
-                ),
-                Switch(
-                  value: _remindersEnabled,
-                  onChanged: _toggleReminders,
-                ),
-                IconButton(
-                  tooltip: 'Earlier',
-                  onPressed:
-                      _remindersEnabled ? () => _adjustReminderHour(-1) : null,
-                  icon: const Icon(Icons.remove_circle_outline_rounded),
-                ),
-                IconButton(
-                  tooltip: 'Later',
-                  onPressed:
-                      _remindersEnabled ? () => _adjustReminderHour(1) : null,
-                  icon: const Icon(Icons.add_circle_outline_rounded),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Text(_weeklyReport, style: theme.textTheme.bodySmall),
-            const SizedBox(height: 10),
-            Text(
-              'Achievements unlocked: $unlockedCount/${_achievements.length}',
-              style: theme.textTheme.bodySmall,
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: _achievements.map((item) {
-                return Chip(
-                  label: Text(item.title),
-                  visualDensity: VisualDensity.compact,
-                  backgroundColor: item.unlocked
-                      ? Colors.green.withValues(alpha: 0.15)
-                      : theme.colorScheme.surfaceContainerHighest,
-                );
-              }).toList(),
-            ),
-            if (_weakTopics.isNotEmpty) ...[
-              const SizedBox(height: 10),
-              Text(
-                'Current weak topics: ${_weakTopics.map((e) => e.topic).join(', ')}',
-                style: theme.textTheme.bodySmall,
-              ),
-            ],
-            if (_typePerformance.any((item) => item.attempts > 0)) ...[
-              const SizedBox(height: 8),
-              Text(
-                'Per-type snapshot: ${_typePerformance.where((item) => item.attempts > 0).map((item) => '${item.type.label} ${(item.accuracy * 100).toStringAsFixed(0)}%').join(' | ')}',
-                style: theme.textTheme.bodySmall,
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget _buildQuickActions(BuildContext context) {
     final t = AppStrings.of(context);
     return Column(
@@ -1118,23 +810,5 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
         onTap: onTap,
       ),
     );
-  }
-
-  String _billingStatusText(BillingStatus status) {
-    switch (status) {
-      case BillingStatus.active:
-        if (_billingSnapshot?.offlineGraceActive == true) {
-          return 'Active (offline grace)';
-        }
-        return 'Active';
-      case BillingStatus.trial:
-        return 'Trial';
-      case BillingStatus.pending:
-        return 'Verification pending';
-      case BillingStatus.canceled:
-        return 'Canceled';
-      case BillingStatus.none:
-        return 'Not verified';
-    }
   }
 }

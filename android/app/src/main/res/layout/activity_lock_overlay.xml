@@ -18,7 +18,7 @@
             android:id="@+id/lockTitle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Quick Unlock Check"
+            android:text="@string/lock_overlay_title"
             android:textAlignment="center"
             android:textColor="#FFFFFF"
             android:textSize="20sp"
@@ -48,7 +48,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:text="Progress: 0/1 correct"
+            android:text="@string/lock_overlay_progress_default"
             android:textAlignment="center"
             android:textColor="#D0D0D0"
             android:textSize="13sp" />
@@ -76,7 +76,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
-            android:text="Back" />
+            android:text="@string/lock_overlay_back" />
 
     </LinearLayout>
 

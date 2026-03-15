@@ -29,6 +29,7 @@ class OnboardingService {
   static const _generatedKey = 'onboarding_generated';
   static const _unlockedKey = 'onboarding_unlocked';
   static const _successShownKey = 'onboarding_success_shown';
+  static const _quizTypeGuidePrefix = 'onboarding_quiz_type_guide_shown_';
 
   static Future<OnboardingProgress> getProgress() async {
     final prefs = await SharedPreferences.getInstance();
@@ -65,6 +66,23 @@ class OnboardingService {
       return false;
     }
     await prefs.setBool(_successShownKey, true);
+    return true;
+  }
+
+  static Future<bool> consumeQuizTypeGuideFlag(String quizTypeId) async {
+    final normalized = quizTypeId.trim().toLowerCase();
+    if (normalized.isEmpty) {
+      return false;
+    }
+
+    final prefs = await SharedPreferences.getInstance();
+    final key = '$_quizTypeGuidePrefix$normalized';
+    final alreadyShown = prefs.getBool(key) ?? false;
+    if (alreadyShown) {
+      return false;
+    }
+
+    await prefs.setBool(key, true);
     return true;
   }
 }

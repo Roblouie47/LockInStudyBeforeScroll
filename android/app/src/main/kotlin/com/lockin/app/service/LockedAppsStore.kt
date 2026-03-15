@@ -7,6 +7,8 @@ object LockedAppsStore {
         val requiredCorrectAnswers: Int,
         val relockIntervalMinutes: Int,
         val quizType: String,
+        val quizTypes: List<String>,
+        val sourceFiles: List<String>,
     )
 
     private const val DEFAULT_REQUIRED_ANSWERS = 1
@@ -22,6 +24,8 @@ object LockedAppsStore {
             requiredCorrectAnswers = DEFAULT_REQUIRED_ANSWERS,
             relockIntervalMinutes = DEFAULT_RELOCK_INTERVAL_MINUTES,
             quizType = DEFAULT_QUIZ_TYPE,
+            quizTypes = listOf(DEFAULT_QUIZ_TYPE),
+            sourceFiles = emptyList(),
         )
     }
 

@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../../core/models/models.dart';
 import '../../../../core/repositories/local_first_repository.dart';
+import '../../../../core/widgets/modern_toast.dart';
 
 class NotesScreen extends StatefulWidget {
   const NotesScreen({super.key});
@@ -158,7 +159,7 @@ class _NotesScreenState extends State<NotesScreen> {
     setState(() => _isSaving = true);
 
     try {
-      int? createdOrUpdatedId;
+      late final int createdOrUpdatedId;
       if (_editingNoteId != null) {
         createdOrUpdatedId = await _repository.replaceNote(
           existingId: _editingNoteId!,
@@ -175,9 +176,7 @@ class _NotesScreenState extends State<NotesScreen> {
       if (_editingNoteId != null) {
         _pinnedIds.remove(_editingNoteId);
       }
-      if (createdOrUpdatedId != null) {
-        _pinnedIds.add(createdOrUpdatedId);
-      }
+      _pinnedIds.add(createdOrUpdatedId);
       await _persistPinnedIds();
 
       _titleController.clear();
@@ -189,37 +188,26 @@ class _NotesScreenState extends State<NotesScreen> {
       if (!mounted) {
         return;
       }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            createdOrUpdatedId != null
-                ? (wasEditing ? 'Updated note.' : 'Saved note.')
-                : 'Saved note.',
-          ),
-        ),
+      ModernToast.show(
+        context,
+        message: wasEditing ? 'Updated note.' : 'Saved note.',
+        type: ToastType.success,
       );
     } catch (_) {
       if (!mounted) {
         return;
       }
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Could not save note right now. Please try again.',
-          ),
-        ),
+      ModernToast.show(
+        context,
+        message: 'Could not save note right now. Please try again.',
+        type: ToastType.error,
+        duration: const Duration(milliseconds: 2400),
       );
     } finally {
       if (mounted) {
         setState(() => _isSaving = false);
       }
     }
-  }
-
-  void _startEdit(NoteModel note) {
-    setState(() => _editingNoteId = note.id);
-    _titleController.text = note.title;
-    _contentController.text = note.content;
   }
 
   Future<void> _deleteNote(NoteModel note) async {
@@ -234,6 +222,14 @@ class _NotesScreenState extends State<NotesScreen> {
       _cancelEditing();
     }
     await _loadNotes();
+    if (!mounted) {
+      return;
+    }
+    ModernToast.show(
+      context,
+      message: 'Deleted note.',
+      type: ToastType.warning,
+    );
   }
 
   void _cancelEditing() {
@@ -265,8 +261,10 @@ class _NotesScreenState extends State<NotesScreen> {
     if (!mounted) {
       return;
     }
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Copied note to clipboard.')),
+    ModernToast.show(
+      context,
+      message: 'Copied note to clipboard.',
+      type: ToastType.info,
     );
   }
 
@@ -329,88 +327,193 @@ class _NotesScreenState extends State<NotesScreen> {
         .length;
   }
 
-  Future<void> _openPreview(NoteModel note) async {
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(_cardRadius)),
-      ),
-      builder: (context) {
-        final theme = Theme.of(context);
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        note.title,
-                        style: theme.textTheme.titleLarge,
+  Future<void> _openPreview(NoteModel note, {bool startInEdit = false}) async {
+    final id = note.id;
+    final titleController = TextEditingController(text: note.title);
+    final contentController = TextEditingController(text: note.content);
+    var isEditing = startInEdit;
+    var isUpdating = false;
+
+    try {
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        shape: const RoundedRectangleBorder(
+          borderRadius:
+              BorderRadius.vertical(top: Radius.circular(_cardRadius)),
+        ),
+        builder: (context) {
+          final theme = Theme.of(context);
+
+          return StatefulBuilder(
+            builder: (context, setSheetState) {
+              Future<void> saveInline() async {
+                if (id == null || isUpdating) {
+                  return;
+                }
+                final nextTitle = titleController.text.trim();
+                final nextContent = contentController.text.trim();
+                if (nextTitle.isEmpty || nextContent.isEmpty) {
+                  ModernToast.show(
+                    context,
+                    message: 'Title and content are required.',
+                    type: ToastType.warning,
+                  );
+                  return;
+                }
+
+                setSheetState(() => isUpdating = true);
+                try {
+                  final updatedId = await _repository.replaceNote(
+                    existingId: id,
+                    title: nextTitle,
+                    content: nextContent,
+                  );
+
+                  _pinnedIds.remove(id);
+                  _pinnedIds.add(updatedId);
+                  await _persistPinnedIds();
+                  await _loadNotes();
+                  if (!mounted) {
+                    return;
+                  }
+                  ModernToast.show(
+                    this.context,
+                    message: 'Updated note.',
+                    type: ToastType.success,
+                  );
+                  if (context.mounted) {
+                    Navigator.of(context).pop();
+                  }
+                } catch (_) {
+                  if (!mounted) {
+                    return;
+                  }
+                  ModernToast.show(
+                    this.context,
+                    message: 'Could not update note right now.',
+                    type: ToastType.error,
+                  );
+                } finally {
+                  if (context.mounted) {
+                    setSheetState(() => isUpdating = false);
+                  }
+                }
+              }
+
+              return SafeArea(
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(16, 12, 16,
+                      16 + MediaQuery.of(context).viewInsets.bottom),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              isEditing ? 'Edit Note' : note.title,
+                              style: theme.textTheme.titleLarge,
+                            ),
+                          ),
+                          if (!isEditing)
+                            IconButton(
+                              onPressed: () =>
+                                  setSheetState(() => isEditing = true),
+                              icon: const Icon(Icons.edit_rounded),
+                            ),
+                        ],
                       ),
-                    ),
-                    IconButton(
-                      onPressed: () {
-                        Navigator.pop(context);
-                        _startEdit(note);
-                      },
-                      icon: const Icon(Icons.edit_rounded),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  'Created ${_formatDate(note.createdAt)} • ${note.sourceType}',
-                  style: theme.textTheme.bodySmall,
-                ),
-                const SizedBox(height: 12),
-                Flexible(
-                  child: SingleChildScrollView(
-                    child: Text(
-                      note.content,
-                      style: theme.textTheme.bodyMedium,
-                    ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Created ${_formatDate(note.createdAt)} • ${note.sourceType}',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                      const SizedBox(height: 12),
+                      if (isEditing) ...[
+                        TextField(
+                          controller: titleController,
+                          decoration: const InputDecoration(
+                            labelText: 'Title',
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        SizedBox(
+                          height: 220,
+                          child: TextField(
+                            controller: contentController,
+                            maxLines: null,
+                            expands: true,
+                            decoration: const InputDecoration(
+                              labelText: 'Write your study note',
+                              alignLabelWithHint: true,
+                              border: OutlineInputBorder(),
+                            ),
+                          ),
+                        ),
+                      ] else
+                        Flexible(
+                          child: SingleChildScrollView(
+                            child: Text(
+                              note.content,
+                              style: theme.textTheme.bodyMedium,
+                            ),
+                          ),
+                        ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: isEditing
+                                  ? () =>
+                                      setSheetState(() => isEditing = false)
+                                  : () => _copyNote(note),
+                              icon: Icon(isEditing
+                                  ? Icons.close_rounded
+                                  : Icons.content_copy_rounded),
+                              label: Text(isEditing ? 'Cancel' : 'Copy'),
+                              style: OutlinedButton.styleFrom(
+                                minimumSize: const Size(0, _buttonHeight),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: FilledButton.icon(
+                              onPressed: isUpdating
+                                  ? null
+                                  : (isEditing
+                                      ? saveInline
+                                      : () =>
+                                          setSheetState(() => isEditing = true)),
+                              icon: Icon(isEditing
+                                  ? Icons.save_rounded
+                                  : Icons.edit_note_rounded),
+                              label: Text(isEditing
+                                  ? (isUpdating ? 'Saving...' : 'Save')
+                                  : 'Edit'),
+                              style: FilledButton.styleFrom(
+                                minimumSize: const Size(0, _buttonHeight),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                   ),
                 ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: () => _copyNote(note),
-                        icon: const Icon(Icons.content_copy_rounded),
-                        label: const Text('Copy'),
-                        style: OutlinedButton.styleFrom(
-                          minimumSize: const Size(0, _buttonHeight),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: FilledButton.icon(
-                        onPressed: () {
-                          Navigator.pop(context);
-                          _startEdit(note);
-                        },
-                        icon: const Icon(Icons.edit_note_rounded),
-                        label: const Text('Edit'),
-                        style: FilledButton.styleFrom(
-                          minimumSize: const Size(0, _buttonHeight),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
+              );
+            },
+          );
+        },
+      );
+    } finally {
+      titleController.dispose();
+      contentController.dispose();
+    }
   }
 
   String _formatDate(DateTime date) {
@@ -723,7 +826,7 @@ class _NotesScreenState extends State<NotesScreen> {
                           return;
                         }
                         if (value == 'edit') {
-                          _startEdit(note);
+                          await _openPreview(note, startInEdit: true);
                           return;
                         }
                         if (value == 'copy') {

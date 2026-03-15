@@ -5,6 +5,7 @@ import '../../../../core/models/models.dart';
 import '../../../../core/models/quiz_type.dart';
 import '../../../../core/services/quiz_personalization_service.dart';
 import '../../../../core/services/lock_flow_service.dart';
+import '../../../../core/services/onboarding_service.dart';
 import '../../../../core/services/sync_queue_service.dart';
 import '../../../../core/theme/app_theme.dart';
 
@@ -48,7 +49,7 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
   bool _configReady = false;
   String _selectedDifficulty = 'medium';
   String? _selectedSourceFile;
-  Set<QuizType> _selectedQuizTypes = allQuizTypes();
+  Set<QuizType> _selectedQuizTypes = <QuizType>{};
   bool _spacedRepetitionMode = false;
   bool _weakTopicFocus = false;
   List<WeakTopicPerformance> _weakTopics = const [];
@@ -124,6 +125,9 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
 
   Future<void> _loadConfigAndQuestions() async {
     final files = await _db.getStudyFiles();
+    final progress = await OnboardingService.getProgress();
+    final isFirstTimeUser =
+        !progress.uploaded && !progress.generated && !progress.unlocked;
     if (!mounted) {
       return;
     }
@@ -132,13 +136,18 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
       _selectedDifficulty =
           (widget.initialDifficulty ?? 'medium').toLowerCase();
       _selectedSourceFile = widget.initialSourceFile;
+      _selectedQuizTypes =
+          isFirstTimeUser ? <QuizType>{} : Set<QuizType>.from(allQuizTypes());
       if (widget.initialQuizTypeIds != null &&
           widget.initialQuizTypeIds!.isNotEmpty) {
         final selected = widget.initialQuizTypeIds!
             .map(QuizTypeX.fromId)
             .whereType<QuizType>()
+            .where((type) => studyQuizTypes().contains(type))
             .toSet();
-        _selectedQuizTypes = selected.isEmpty ? allQuizTypes() : selected;
+        if (selected.isNotEmpty) {
+          _selectedQuizTypes = selected;
+        }
       }
       _configReady = true;
     });
@@ -192,15 +201,7 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
       return;
     }
 
-    final needed =
-        widget.requiredCorrectAnswers <= 0 ? 3 : widget.requiredCorrectAnswers;
-
-    final picked = <QuestionModel>[];
-    if (questions.isNotEmpty) {
-      while (picked.length < needed) {
-        picked.add(questions[picked.length % questions.length]);
-      }
-    }
+    final picked = List<QuestionModel>.from(questions)..shuffle();
 
     setState(() {
       _questions = questions;
@@ -212,6 +213,97 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     });
 
     _animationController.forward(from: 0);
+  }
+
+  void _startNewRound() {
+    final next = List<QuestionModel>.from(_questions)..shuffle();
+    setState(() {
+      _challengeQuestions = next;
+      _correctCount = 0;
+      _questionIndex = 0;
+      _selectedOption = null;
+      _isSubmitting = false;
+      _isCompletingUnlock = false;
+    });
+    _animationController.forward(from: 0);
+  }
+
+  Future<bool> _askTryAgain() async {
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: const Text('All questions answered'),
+          content: Text(
+            'You answered ${_challengeQuestions.length} questions with $_correctCount correct. Would you like to try again?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('No'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('Try again'),
+            ),
+          ],
+        );
+      },
+    );
+    return result == true;
+  }
+
+  Future<void> _handleRoundCompleted() async {
+    final required =
+        widget.requiredCorrectAnswers <= 0 ? 3 : widget.requiredCorrectAnswers;
+    final passed = _correctCount >= required;
+
+    final retry = await _askTryAgain();
+    if (!mounted) {
+      return;
+    }
+    if (retry) {
+      _startNewRound();
+      return;
+    }
+
+    if (passed) {
+      setState(() => _isCompletingUnlock = true);
+      final unlocked = await LockFlowService.completeUnlock(
+        packageName: widget.packageName,
+        requiredCorrectAnswers: widget.requiredCorrectAnswers,
+        providedCorrectAnswers: _correctCount,
+        temporaryUnlockMinutes: _unlockIntervalMinutes,
+      );
+      if (!mounted) {
+        return;
+      }
+      if (!unlocked) {
+        setState(() {
+          _isCompletingUnlock = false;
+          _isSubmitting = false;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+              content: Text('Unlock is already being processed. Please wait.')),
+        );
+        return;
+      }
+      widget.onUnlocked?.call();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+            content: Text('Unlocked for $_unlockIntervalMinutes minutes.')),
+      );
+      Navigator.of(context).pop(true);
+      return;
+    }
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+          content:
+              Text('Not enough correct answers yet. Start another round.')),
+    );
+    _startNewRound();
   }
 
   Future<void> _answer(int selected) async {
@@ -258,41 +350,15 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
 
     if (isCorrect) {
       _correctCount++;
-      _questionIndex++;
     }
+    _questionIndex++;
 
-    if (_correctCount >= widget.requiredCorrectAnswers &&
-        _questionIndex >= widget.requiredCorrectAnswers) {
-      setState(() => _isCompletingUnlock = true);
-      final unlocked = await LockFlowService.completeUnlock(
-        packageName: widget.packageName,
-        requiredCorrectAnswers: widget.requiredCorrectAnswers,
-        providedCorrectAnswers: _correctCount,
-        temporaryUnlockMinutes: _unlockIntervalMinutes,
-      );
-      if (!unlocked) {
-        if (mounted) {
-          setState(() {
-            _isCompletingUnlock = false;
-            _isSubmitting = false;
-          });
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-                content:
-                    Text('Unlock is already being processed. Please wait.')),
-          );
-        }
-        return;
-      }
-      widget.onUnlocked?.call();
-      if (!mounted) {
-        return;
-      }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-            content: Text('Unlocked for $_unlockIntervalMinutes minutes.')),
-      );
-      Navigator.of(context).pop(true);
+    if (_questionIndex >= _challengeQuestions.length) {
+      setState(() {
+        _selectedOption = null;
+        _isSubmitting = false;
+      });
+      await _handleRoundCompleted();
       return;
     }
 
@@ -401,65 +467,74 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     if (_questions.isEmpty || _challengeQuestions.isEmpty) {
       return Scaffold(
         appBar: AppBar(title: const Text('Unlock by Studying')),
-        body: Column(
-          children: [
-            _QuizConfigCard(
-              selectedDifficulty: _selectedDifficulty,
-              selectedSourceFile: _selectedSourceFile,
-              selectedQuizTypes: _selectedQuizTypes,
-              availableFiles: _availableFiles,
-              selectedUnlockMinutes: _unlockIntervalMinutes,
-              spacedRepetitionMode: _spacedRepetitionMode,
-              weakTopicFocus: _weakTopicFocus,
-              weakTopics: _weakTopics,
-              adaptiveDifficultyHint: _adaptiveDifficultyHint,
-              unlockMinutesController: _unlockMinutesController,
-              onDifficultyChanged: (value) async {
-                setState(() => _selectedDifficulty = value);
-                await _refreshAdaptiveSignals();
-                await _loadQuestions();
-              },
-              onSourceFileChanged: (value) async {
-                setState(() => _selectedSourceFile = value);
-                await _loadQuestions();
-              },
-              onQuizTypeToggle: (type) async {
-                setState(() {
-                  if (_selectedQuizTypes.contains(type)) {
-                    _selectedQuizTypes = {..._selectedQuizTypes}..remove(type);
-                  } else {
-                    _selectedQuizTypes = {..._selectedQuizTypes, type};
-                  }
-                });
-                await _loadQuestions();
-              },
-              onSpacedRepetitionChanged: (enabled) async {
-                setState(() => _spacedRepetitionMode = enabled);
-                await _loadQuestions();
-              },
-              onWeakTopicFocusChanged: (enabled) async {
-                setState(() => _weakTopicFocus = enabled);
-                await _loadQuestions();
-              },
-              onUnlockMinutesPresetTap: (value) async {
-                _applyUnlockInterval(value);
-                await LockFlowService.setUnlockIntervalMinutes(value);
-              },
-              onUnlockMinutesSubmitted: _onUnlockMinutesSubmitted,
-            ),
-            const Expanded(
-              child: Center(
+        body: SafeArea(
+          child: ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              _QuizConfigCard(
+                selectedDifficulty: _selectedDifficulty,
+                selectedSourceFile: _selectedSourceFile,
+                selectedQuizTypes: _selectedQuizTypes,
+                availableFiles: _availableFiles,
+                selectedUnlockMinutes: _unlockIntervalMinutes,
+                spacedRepetitionMode: _spacedRepetitionMode,
+                weakTopicFocus: _weakTopicFocus,
+                weakTopics: _weakTopics,
+                adaptiveDifficultyHint: _adaptiveDifficultyHint,
+                unlockMinutesController: _unlockMinutesController,
+                onDifficultyChanged: (value) async {
+                  setState(() => _selectedDifficulty = value);
+                  await _refreshAdaptiveSignals();
+                  await _loadQuestions();
+                },
+                onSourceFileChanged: (value) async {
+                  setState(() => _selectedSourceFile = value);
+                  await _loadQuestions();
+                },
+                onQuizTypeToggle: (type) async {
+                  setState(() {
+                    if (_selectedQuizTypes.contains(type)) {
+                      _selectedQuizTypes = {..._selectedQuizTypes}
+                        ..remove(type);
+                    } else {
+                      _selectedQuizTypes = {..._selectedQuizTypes, type};
+                    }
+                  });
+                  await _loadQuestions();
+                },
+                onSpacedRepetitionChanged: (enabled) async {
+                  setState(() => _spacedRepetitionMode = enabled);
+                  await _loadQuestions();
+                },
+                onWeakTopicFocusChanged: (enabled) async {
+                  setState(() => _weakTopicFocus = enabled);
+                  await _loadQuestions();
+                },
+                onUnlockMinutesPresetTap: (value) async {
+                  _applyUnlockInterval(value);
+                  await LockFlowService.setUnlockIntervalMinutes(value);
+                },
+                onUnlockMinutesSubmitted: _onUnlockMinutesSubmitted,
+              ),
+              const SizedBox(height: 16),
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 24),
+                child: Center(
                   child: Text(
-                      'No questions found for selected source, difficulty, and quiz type.')),
-            ),
-          ],
+                    'No questions found for selected source, difficulty, and quiz type.',
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       );
     }
 
     final q = _challengeQuestions[_questionIndex];
     final progress =
-        ((_questionIndex + 1) / widget.requiredCorrectAnswers).clamp(0.0, 1.0);
+        ((_questionIndex + 1) / _challengeQuestions.length).clamp(0.0, 1.0);
 
     return PopScope(
       canPop: false,
@@ -504,7 +579,7 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  'Question ${_questionIndex + 1}/${widget.requiredCorrectAnswers} · Correct: $_correctCount',
+                  'Question ${_questionIndex + 1}/${_challengeQuestions.length} · Correct: $_correctCount',
                   style: const TextStyle(color: Colors.white70),
                   textAlign: TextAlign.right,
                 ),
@@ -561,6 +636,7 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
                     questionText: q.question,
                     difficulty: q.difficulty,
                     sourceFile: q.sourceFile,
+                    quizType: inferQuizType(q),
                   ),
                 ),
                 const SizedBox(height: 16),
@@ -661,31 +737,283 @@ class _QuestionCard extends StatelessWidget {
     required this.questionText,
     required this.difficulty,
     required this.sourceFile,
+    required this.quizType,
   });
 
   final String questionText;
   final String difficulty;
   final String? sourceFile;
+  final QuizType quizType;
 
   @override
   Widget build(BuildContext context) {
+    final sourceLabel = sourceFile ?? 'Manual note';
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            _QuizTypeAnimatedHeader(quizType: quizType),
+            const SizedBox(height: 10),
             Text('Study Check', style: Theme.of(context).textTheme.labelLarge),
             const SizedBox(height: 6),
             Text(questionText, style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 8),
-            Text(
-              'Difficulty: ${difficulty.toUpperCase()} | Source: ${sourceFile ?? 'Manual note'}',
-              style: Theme.of(context).textTheme.bodySmall,
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                Text(
+                  'Difficulty: ${difficulty.toUpperCase()}',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                Text(
+                  'Source: $sourceLabel',
+                  style: Theme.of(context).textTheme.bodySmall,
+                  softWrap: true,
+                ),
+              ],
             ),
           ],
         ),
       ),
+    );
+  }
+}
+
+class _QuizTypeAnimatedHeader extends StatefulWidget {
+  const _QuizTypeAnimatedHeader({required this.quizType});
+
+  final QuizType quizType;
+
+  @override
+  State<_QuizTypeAnimatedHeader> createState() =>
+      _QuizTypeAnimatedHeaderState();
+}
+
+class _QuizTypeAnimatedHeaderState extends State<_QuizTypeAnimatedHeader>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: _durationForType(widget.quizType),
+    )..repeat(reverse: _reverseForType(widget.quizType));
+  }
+
+  @override
+  void didUpdateWidget(covariant _QuizTypeAnimatedHeader oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.quizType != widget.quizType) {
+      _controller
+        ..duration = _durationForType(widget.quizType)
+        ..reset()
+        ..repeat(reverse: _reverseForType(widget.quizType));
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Duration _durationForType(QuizType type) {
+    switch (type) {
+      case QuizType.identification:
+        return const Duration(milliseconds: 1200);
+      case QuizType.trueFalse:
+        return const Duration(milliseconds: 1100);
+      case QuizType.flashcard:
+        return const Duration(milliseconds: 1400);
+      case QuizType.multipleChoice:
+        return const Duration(milliseconds: 1000);
+      case QuizType.fillInTheBlanks:
+        return const Duration(milliseconds: 1300);
+      case QuizType.matching:
+        return const Duration(milliseconds: 1250);
+      case QuizType.multipleResponse:
+        return const Duration(milliseconds: 950);
+      case QuizType.evaluation:
+        return const Duration(milliseconds: 1500);
+    }
+  }
+
+  bool _reverseForType(QuizType type) {
+    return type != QuizType.trueFalse;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, child) {
+        final t = _controller.value;
+        final cs = Theme.of(context).colorScheme;
+        final labelStyle = Theme.of(context).textTheme.labelMedium;
+
+        Widget visual;
+        switch (widget.quizType) {
+          case QuizType.identification:
+            final scale = 0.9 + (t * 0.22);
+            visual = Transform.scale(
+              scale: scale,
+              child: Icon(Icons.search_rounded, color: cs.primary, size: 22),
+            );
+            break;
+          case QuizType.trueFalse:
+            final trueSide = t < 0.5;
+            visual = AnimatedSwitcher(
+              duration: const Duration(milliseconds: 220),
+              transitionBuilder: (child, animation) {
+                return ScaleTransition(scale: animation, child: child);
+              },
+              child: Container(
+                key: ValueKey<bool>(trueSide),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: trueSide
+                      ? Colors.green.withValues(alpha: 0.16)
+                      : Colors.red.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(trueSide ? 'TRUE' : 'FALSE', style: labelStyle),
+              ),
+            );
+            break;
+          case QuizType.flashcard:
+            final angle = (t - 0.5) * 0.26;
+            visual = Transform.rotate(
+              angle: angle,
+              child: Icon(Icons.style_rounded, color: cs.primary, size: 22),
+            );
+            break;
+          case QuizType.multipleChoice:
+            final active = (t * 3).floor().clamp(0, 2);
+            visual = Row(
+              mainAxisSize: MainAxisSize.min,
+              children: List.generate(3, (i) {
+                return Container(
+                  width: 7,
+                  height: 7,
+                  margin: const EdgeInsets.symmetric(horizontal: 2),
+                  decoration: BoxDecoration(
+                    color: i == active
+                        ? cs.primary
+                        : cs.primary.withValues(alpha: 0.28),
+                    shape: BoxShape.circle,
+                  ),
+                );
+              }),
+            );
+            break;
+          case QuizType.fillInTheBlanks:
+            final width = 12 + (t * 10);
+            visual = Row(
+              mainAxisSize: MainAxisSize.min,
+              children: List.generate(3, (i) {
+                return Container(
+                  width: width,
+                  height: 3,
+                  margin: const EdgeInsets.symmetric(horizontal: 3),
+                  decoration: BoxDecoration(
+                    color: cs.primary.withValues(alpha: 0.75 - (i * 0.15)),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                );
+              }),
+            );
+            break;
+          case QuizType.matching:
+            final offset = (t - 0.5) * 9;
+            visual = SizedBox(
+              width: 38,
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  Container(width: 18, height: 2, color: cs.primary),
+                  Transform.translate(
+                    offset: Offset(-offset, 0),
+                    child: Container(
+                      width: 8,
+                      height: 8,
+                      decoration:
+                          BoxDecoration(color: cs.primary, shape: BoxShape.circle),
+                    ),
+                  ),
+                  Transform.translate(
+                    offset: Offset(offset, 0),
+                    child: Container(
+                      width: 8,
+                      height: 8,
+                      decoration:
+                          BoxDecoration(color: cs.secondary, shape: BoxShape.circle),
+                    ),
+                  ),
+                ],
+              ),
+            );
+            break;
+          case QuizType.multipleResponse:
+            final progress = Curves.easeOut.transform(t);
+            visual = Row(
+              mainAxisSize: MainAxisSize.min,
+              children: List.generate(2, (i) {
+                final visible = progress > (i * 0.3);
+                return AnimatedOpacity(
+                  duration: const Duration(milliseconds: 160),
+                  opacity: visible ? 1 : 0.25,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 2),
+                    child: Icon(Icons.check_rounded,
+                        size: 16,
+                        color: visible
+                            ? cs.primary
+                            : cs.primary.withValues(alpha: 0.25)),
+                  ),
+                );
+              }),
+            );
+            break;
+          case QuizType.evaluation:
+            final h1 = 6 + (t * 6);
+            final h2 = 10 + (t * 10);
+            final h3 = 8 + (t * 8);
+            visual = Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Container(width: 4, height: h1, color: cs.primary),
+                const SizedBox(width: 3),
+                Container(width: 4, height: h2, color: cs.secondary),
+                const SizedBox(width: 3),
+                Container(width: 4, height: h3, color: cs.tertiary),
+              ],
+            );
+            break;
+        }
+
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            color: cs.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              visual,
+              const SizedBox(width: 8),
+              Text(widget.quizType.label, style: labelStyle),
+            ],
+          ),
+        );
+      },
     );
   }
 }
@@ -781,7 +1109,7 @@ class _QuizConfigCard extends StatelessWidget {
             Wrap(
               spacing: 8,
               runSpacing: 8,
-              children: QuizType.values.map((type) {
+              children: studyQuizTypes().map((type) {
                 return FilterChip(
                   label: Text(type.label),
                   selected: selectedQuizTypes.contains(type),
@@ -818,6 +1146,7 @@ class _QuizConfigCard extends StatelessWidget {
             const SizedBox(height: 8),
             DropdownButtonFormField<String?>(
               initialValue: selectedSourceFile,
+              isExpanded: true,
               decoration: const InputDecoration(
                 labelText: 'Source file',
                 border: OutlineInputBorder(),
@@ -830,7 +1159,11 @@ class _QuizConfigCard extends StatelessWidget {
                 ...availableFiles.map(
                   (f) => DropdownMenuItem<String?>(
                     value: f.fileName,
-                    child: Text('${f.fileName} (${f.fileType})'),
+                    child: Text(
+                      '${f.fileName} (${f.fileType})',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                 ),
               ],

@@ -2,6 +2,10 @@ package com.lockin.app.util
 
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
+import org.apache.poi.hslf.extractor.PowerPointExtractor
+import org.apache.poi.hslf.usermodel.HSLFSlideShow
+import org.apache.poi.hwpf.HWPFDocument
+import org.apache.poi.hwpf.extractor.WordExtractor
 import org.apache.poi.xslf.usermodel.XSLFGroupShape
 import org.apache.poi.xslf.usermodel.XSLFShape
 import org.apache.poi.xslf.usermodel.XSLFTextShape
@@ -16,6 +20,7 @@ import java.util.zip.ZipException
 
 object DocumentTextExtractor {
     private const val MAX_PLAIN_TEXT_BYTES = 5 * 1024 * 1024
+    private const val MAX_BINARY_DOC_BYTES = 20 * 1024 * 1024
 
     fun extract(path: String): String {
         return try {
@@ -25,11 +30,18 @@ object DocumentTextExtractor {
             }
 
             val ext = file.extension.lowercase(Locale.US)
+            if ((ext == "pdf" || ext == "docx" || ext == "docm" || ext == "doc" || ext == "pptx" || ext == "pptm" || ext == "ppt") && file.length() > MAX_BINARY_DOC_BYTES) {
+                return ""
+            }
             when (ext) {
                 "txt", "md" -> extractPlainText(file)
                 "pdf" -> extractPdf(file)
                 "docx" -> extractDocx(file)
+                "docm" -> extractDocx(file)
+                "doc" -> extractDoc(file)
                 "pptx" -> extractPptx(file)
+                "pptm" -> extractPptx(file)
+                "ppt" -> extractPpt(file)
                 else -> extractPlainText(file)
             }.sanitize()
         } catch (_: Throwable) {
@@ -111,6 +123,20 @@ object DocumentTextExtractor {
         }
     }
 
+    private fun extractDoc(file: File): String {
+        return try {
+            FileInputStream(file).use { input ->
+                HWPFDocument(input).use { doc ->
+                    WordExtractor(doc).use { extractor ->
+                        extractor.text ?: ""
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
     private fun extractPptx(file: File): String {
         return try {
             FileInputStream(file).use { input ->
@@ -120,6 +146,20 @@ object DocumentTextExtractor {
                             .flatMap { shape -> extractShapeTexts(shape) }
                             .filter { it.isNotBlank() }
                             .joinToString("\n")
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun extractPpt(file: File): String {
+        return try {
+            FileInputStream(file).use { input ->
+                HSLFSlideShow(input).use { slideshow ->
+                    PowerPointExtractor(slideshow).use { extractor ->
+                        extractor.text ?: ""
                     }
                 }
             }

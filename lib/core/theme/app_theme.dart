@@ -37,13 +37,12 @@ class AppTheme {
         primary: primaryColor,
         secondary: secondaryColor,
         tertiary: tertiaryColor,
-        background: backgroundColor,
         surface: surfaceColor,
         error: errorColor,
         brightness: Brightness.light,
       ),
       scaffoldBackgroundColor: backgroundColor,
-      
+
       // Typography
       textTheme: const TextTheme(
         displayLarge: TextStyle(
@@ -99,7 +98,8 @@ class AppTheme {
         elevation: 0, // Flat design with border/shadow
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(20),
-          side: BorderSide(color: tertiaryColor.withOpacity(0.15), width: 1),
+          side: BorderSide(
+              color: tertiaryColor.withValues(alpha: 0.15), width: 1),
         ),
         margin: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
         clipBehavior: Clip.antiAlias,
@@ -111,7 +111,7 @@ class AppTheme {
           backgroundColor: primaryColor,
           foregroundColor: Colors.white,
           elevation: 4,
-          shadowColor: primaryColor.withOpacity(0.4),
+          shadowColor: primaryColor.withValues(alpha: 0.4),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
           ),
@@ -153,16 +153,17 @@ class AppTheme {
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(16),
-          borderSide: BorderSide(color: tertiaryColor.withOpacity(0.2)),
+          borderSide: BorderSide(color: tertiaryColor.withValues(alpha: 0.2)),
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(16),
           borderSide: const BorderSide(color: primaryColor, width: 2),
         ),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
-        labelStyle: TextStyle(color: secondaryColor.withOpacity(0.8)),
+        contentPadding:
+            const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
+        labelStyle: TextStyle(color: secondaryColor.withValues(alpha: 0.8)),
       ),
-      
+
       // Bottom Navigation
       bottomNavigationBarTheme: const BottomNavigationBarThemeData(
         backgroundColor: surfaceColor,
@@ -172,8 +173,10 @@ class AppTheme {
         showUnselectedLabels: true,
         type: BottomNavigationBarType.fixed,
         elevation: 16,
-        selectedLabelStyle: TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
-        unselectedLabelStyle: TextStyle(fontWeight: FontWeight.w500, fontSize: 12),
+        selectedLabelStyle:
+            TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
+        unselectedLabelStyle:
+            TextStyle(fontWeight: FontWeight.w500, fontSize: 12),
       ),
 
       // Dialogs

@@ -166,10 +166,27 @@ class MainActivity : FlutterActivity() {
                                 ((config["quizType"] as? String)?.trim()?.lowercase())
                                     .takeUnless { it.isNullOrBlank() }
                                     ?: "true_false"
+                            val quizTypes =
+                                ((config["quizTypes"] as? List<*>)
+                                    ?.filterIsInstance<String>()
+                                    ?.map { it.trim().lowercase() }
+                                    ?.filter { it.isNotBlank() }
+                                    ?.distinct())
+                                    .takeUnless { it.isNullOrEmpty() }
+                                    ?: listOf(quizType)
+                            val sourceFiles =
+                                ((config["sourceFiles"] as? List<*>)
+                                    ?.filterIsInstance<String>()
+                                    ?.map { it.trim() }
+                                    ?.filter { it.isNotBlank() }
+                                    ?.distinct())
+                                    ?: emptyList()
                             rules[pkg] = LockedAppsStore.LockRule(
                                 requiredCorrectAnswers = requiredCorrectAnswers,
                                 relockIntervalMinutes = relockIntervalMinutes,
                                 quizType = quizType,
+                                quizTypes = quizTypes,
+                                sourceFiles = sourceFiles,
                             )
                         }
 

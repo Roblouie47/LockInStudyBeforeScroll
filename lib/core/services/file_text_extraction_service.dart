@@ -10,6 +10,9 @@ import 'native_channel_service.dart';
 class FileTextExtractionService {
   FileTextExtractionService._();
 
+  static const int _maxProcessableFileBytes = 20 * 1024 * 1024;
+  static const int _maxExtractedChars = 200000;
+
   static const Set<String> _textLikeExtensions = {
     'txt',
     'md',
@@ -28,6 +31,14 @@ class FileTextExtractionService {
   };
 
   static Future<String> extractTextFromFile(String path) async {
+    final source = File(path);
+    if (!await source.exists()) {
+      return '';
+    }
+    if (await source.length() > _maxProcessableFileBytes) {
+      return '';
+    }
+
     final native = await _safeNativeExtract(path);
     if (native.isNotEmpty) {
       return native;
@@ -35,14 +46,14 @@ class FileTextExtractionService {
 
     final ext = _extension(path);
 
-    if (ext == 'docx') {
+    if (ext == 'docx' || ext == 'docm') {
       final docx = await _extractFromDocx(path);
       if (docx.isNotEmpty) {
         return docx;
       }
     }
 
-    if (ext == 'pptx') {
+    if (ext == 'pptx' || ext == 'pptm') {
       final pptx = await _extractFromPptx(path);
       if (pptx.isNotEmpty) {
         return pptx;
@@ -199,12 +210,15 @@ class FileTextExtractionService {
     if (input.isEmpty) {
       return '';
     }
-    final cleaned = input
+    var cleaned = input
         .replaceAll(RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F]'), ' ')
         .replaceAll(RegExp(r'\r\n?'), '\n')
         .replaceAll(RegExp(r'[ \t]+'), ' ')
         .replaceAll(RegExp(r'\n{3,}'), '\n\n')
         .trim();
+    if (cleaned.length > _maxExtractedChars) {
+      cleaned = cleaned.substring(0, _maxExtractedChars);
+    }
     return cleaned;
   }
 

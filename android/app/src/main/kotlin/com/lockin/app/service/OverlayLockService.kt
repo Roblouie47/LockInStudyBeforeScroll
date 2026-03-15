@@ -38,6 +38,8 @@ object OverlayLockService {
             putExtra("required_correct_answers", rule.requiredCorrectAnswers)
             putExtra("relock_interval_minutes", rule.relockIntervalMinutes)
             putExtra("quiz_type", rule.quizType)
+            putStringArrayListExtra("quiz_types", ArrayList(rule.quizTypes))
+            putStringArrayListExtra("source_files", ArrayList(rule.sourceFiles))
         }
         context.startActivity(intent)
     }

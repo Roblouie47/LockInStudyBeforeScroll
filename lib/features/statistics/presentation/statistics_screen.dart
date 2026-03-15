@@ -1,12 +1,10 @@
-import 'package:fl_chart/fl_chart.dart';
+﻿import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 
 import '../../../../core/db/database_helper.dart';
 import '../../../../core/models/models.dart';
 import '../../../../core/models/quiz_type.dart';
 import '../../../../core/services/community_leaderboard_service.dart';
-import '../../../../core/services/launch_metrics_service.dart';
-import '../../../../core/services/native_channel_service.dart';
 import '../../../../core/services/quiz_personalization_service.dart';
 import '../../../../core/theme/layout_tokens.dart';
 import 'widgets/statistics_chart.dart';
@@ -31,8 +29,6 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
   List<StudyStatModel> _weekly = const [];
   // Note: _monthly loading removed as unused currently. Can be re-added for scale toggles.
   List<DifficultyAnalyticsModel> _difficultyAnalytics = const [];
-  MonitoringDiagnosticsModel? _diagnostics;
-  LaunchSuccessMetricsModel? _launchMetrics;
   CommunitySnapshot? _communitySnapshot;
   List<QuizTypePerformance> _quizTypePerformance = const [];
   List<WeakTopicPerformance> _weakTopics = const [];
@@ -49,8 +45,6 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
     final stat = await _db.getTodayStats();
     final weekly = await _db.getStudyStatsRange(days: 7);
     final difficultyAnalytics = await _db.getDifficultyAnalytics();
-    final diagnostics = await NativeChannelService.getMonitoringDiagnostics();
-    final launchMetrics = await LaunchMetricsService.getSnapshot();
     final quizTypePerformance =
         await QuizPersonalizationService.getPerTypePerformance();
     final weakTopics = await QuizPersonalizationService.getWeakTopics();
@@ -63,8 +57,6 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
       _today = stat;
       _weekly = weekly;
       _difficultyAnalytics = difficultyAnalytics;
-      _diagnostics = diagnostics;
-      _launchMetrics = launchMetrics;
       _quizTypePerformance = quizTypePerformance;
       _weakTopics = weakTopics;
       _communitySnapshot = communitySnapshot;
@@ -129,6 +121,26 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
     final todayQuestions = _today?.questionsAnswered ?? 0;
     final todayStreak = _today?.streak ?? 0;
     final todayTime = (_today?.distractionSecondsPrevented ?? 0) / 60.0;
+    final activeTypePerformance = _quizTypePerformance
+        .where((item) => item.attempts > 0)
+        .toList(growable: false);
+    final quizTypeCorrectShares = activeTypePerformance
+        .where((item) => item.correct > 0)
+        .toList(growable: false);
+    final totalCorrectAnswers = quizTypeCorrectShares.fold<int>(
+      0,
+      (sum, item) => sum + item.correct,
+    );
+    const pieColors = <Color>[
+      Color(0xFF4CAF50),
+      Color(0xFF42A5F5),
+      Color(0xFFFFB300),
+      Color(0xFFAB47BC),
+      Color(0xFF26A69A),
+      Color(0xFFEF5350),
+      Color(0xFF8D6E63),
+      Color(0xFF7E57C2),
+    ];
 
     return Scaffold(
       backgroundColor: colorScheme.surface,
@@ -158,7 +170,12 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                 const SizedBox(height: _kSectionTitleGap),
                 LayoutBuilder(
                   builder: (context, constraints) {
-                    final compact = constraints.maxWidth < 420;
+                    const spacing = 12.0;
+                    final cardWidth =
+                        ((constraints.maxWidth - (spacing * 2)) / 3)
+                            .clamp(140.0, 220.0);
+                    final streakColor =
+                        todayStreak >= 1 ? Colors.redAccent : colorScheme.secondary;
                     final cards = [
                       _StatSummaryCard(
                         title: 'Questions',
@@ -170,7 +187,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                         title: 'Streak',
                         value: '$todayStreak',
                         icon: Icons.local_fire_department_rounded,
-                        color: colorScheme.secondary,
+                        color: streakColor,
                       ),
                       _StatSummaryCard(
                         title: 'Time Saved',
@@ -180,30 +197,17 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                       ),
                     ];
 
-                    if (compact) {
-                      return Column(
+                    return SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
                         children: [
-                          Row(
-                            children: [
-                              Expanded(child: cards[0]),
-                              const SizedBox(width: 12),
-                              Expanded(child: cards[1]),
-                            ],
-                          ),
-                          const SizedBox(height: 12),
-                          cards[2],
+                          SizedBox(width: cardWidth, child: cards[0]),
+                          const SizedBox(width: spacing),
+                          SizedBox(width: cardWidth, child: cards[1]),
+                          const SizedBox(width: spacing),
+                          SizedBox(width: cardWidth, child: cards[2]),
                         ],
-                      );
-                    }
-
-                    return Row(
-                      children: [
-                        Expanded(child: cards[0]),
-                        const SizedBox(width: 12),
-                        Expanded(child: cards[1]),
-                        const SizedBox(width: 12),
-                        Expanded(child: cards[2]),
-                      ],
+                      ),
                     );
                   },
                 ),
@@ -222,12 +226,10 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                     child: Column(
                       children: [
                         // Toggles
-                        SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              _ChartFilterChip(
+                        Row(
+                          children: [
+                            Expanded(
+                              child: _ChartFilterChip(
                                 label: 'Questions',
                                 isSelected:
                                     _selectedMetric == ChartMetric.questions,
@@ -235,8 +237,10 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                                 onTap: () => setState(() =>
                                     _selectedMetric = ChartMetric.questions),
                               ),
-                              const SizedBox(width: 8),
-                              _ChartFilterChip(
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: _ChartFilterChip(
                                 label: 'Streak',
                                 isSelected:
                                     _selectedMetric == ChartMetric.streak,
@@ -244,16 +248,18 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                                 onTap: () => setState(
                                     () => _selectedMetric = ChartMetric.streak),
                               ),
-                              const SizedBox(width: 8),
-                              _ChartFilterChip(
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: _ChartFilterChip(
                                 label: 'Time Saved',
                                 isSelected: _selectedMetric == ChartMetric.time,
                                 color: colorScheme.tertiary,
                                 onTap: () => setState(
                                     () => _selectedMetric = ChartMetric.time),
                               ),
-                            ],
-                          ),
+                            ),
+                          ],
                         ),
                         const SizedBox(height: 20),
                         SizedBox(
@@ -349,7 +355,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                   const SizedBox(height: _kSectionGap),
                 ],
 
-                if (_quizTypePerformance.any((item) => item.attempts > 0)) ...[
+                if (activeTypePerformance.isNotEmpty) ...[
                   _buildSectionTitle(
                     theme,
                     colorScheme,
@@ -364,17 +370,11 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                     child: Padding(
                       padding: const EdgeInsets.all(_kCardPadding),
                       child: Column(
-                        children: _quizTypePerformance
-                            .where((item) => item.attempts > 0)
-                            .toList(growable: false)
-                            .asMap()
-                            .entries
-                            .map((entry) {
+                        children:
+                            activeTypePerformance.asMap().entries.map((entry) {
                           final index = entry.key;
                           final item = entry.value;
-                          final visible = _quizTypePerformance
-                              .where((e) => e.attempts > 0)
-                              .length;
+                          final visible = activeTypePerformance.length;
                           final isLast = index == visible - 1;
                           final score = item.accuracy * 100;
                           return Padding(
@@ -430,6 +430,111 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                       ),
                     ),
                   ),
+                  const SizedBox(height: 12),
+                  _buildSectionTitle(
+                    theme,
+                    colorScheme,
+                    'Correct Answers Share by Quiz Type',
+                  ),
+                  const SizedBox(height: _kSectionTitleGap),
+                  Card(
+                    elevation: 0,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(_kCardRadius),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.all(_kCardPadding),
+                      child: quizTypeCorrectShares.isEmpty
+                          ? const Padding(
+                              padding: EdgeInsets.symmetric(vertical: 20),
+                              child: Center(
+                                child: Text(
+                                    'Answer more quizzes to see this pie chart.'),
+                              ),
+                            )
+                          : Column(
+                              children: [
+                                SizedBox(
+                                  height: 220,
+                                  child: PieChart(
+                                    PieChartData(
+                                      centerSpaceRadius: 40,
+                                      sectionsSpace: 2,
+                                      pieTouchData:
+                                          PieTouchData(enabled: false),
+                                      sections: quizTypeCorrectShares
+                                          .asMap()
+                                          .entries
+                                          .map((entry) {
+                                        final index = entry.key;
+                                        final item = entry.value;
+                                        final percent = (item.correct /
+                                                totalCorrectAnswers) *
+                                            100;
+                                        return PieChartSectionData(
+                                          color: pieColors[
+                                              index % pieColors.length],
+                                          value: item.correct.toDouble(),
+                                          title:
+                                              '${percent.toStringAsFixed(0)}%',
+                                          radius: 72,
+                                          titleStyle: const TextStyle(
+                                            color: Colors.white,
+                                            fontWeight: FontWeight.w700,
+                                            fontSize: 12,
+                                          ),
+                                        );
+                                      }).toList(),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 12),
+                                Column(
+                                  children: quizTypeCorrectShares
+                                      .asMap()
+                                      .entries
+                                      .map((entry) {
+                                    final index = entry.key;
+                                    final item = entry.value;
+                                    final percent =
+                                        (item.correct / totalCorrectAnswers) *
+                                            100;
+                                    return Padding(
+                                      padding: const EdgeInsets.only(bottom: 8),
+                                      child: Row(
+                                        children: [
+                                          Container(
+                                            width: 12,
+                                            height: 12,
+                                            decoration: BoxDecoration(
+                                              color: pieColors[
+                                                  index % pieColors.length],
+                                              shape: BoxShape.circle,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: Text(
+                                              item.type.label,
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
+                                          Text(
+                                            '${percent.toStringAsFixed(1)}% (${item.correct} correct)',
+                                            style: const TextStyle(
+                                              fontWeight: FontWeight.w600,
+                                              fontSize: 12,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                  }).toList(),
+                                ),
+                              ],
+                            ),
+                    ),
+                  ),
                   const SizedBox(height: _kSectionGap),
                 ],
 
@@ -463,99 +568,6 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                   ),
                   const SizedBox(height: _kSectionGap),
                 ],
-
-                if (_launchMetrics != null) ...[
-                  _buildSectionTitle(theme, colorScheme, 'Reliability Targets'),
-                  const SizedBox(height: _kSectionTitleGap),
-                  LayoutBuilder(
-                    builder: (context, constraints) {
-                      final width = constraints.maxWidth;
-                      final crossAxisCount = width >= 960
-                          ? 3
-                          : width >= 620
-                              ? 2
-                              : 1;
-                      final childAspectRatio = crossAxisCount == 1 ? 3.1 : 2.05;
-                      return GridView.count(
-                        crossAxisCount: crossAxisCount,
-                        shrinkWrap: true,
-                        physics: const NeverScrollableScrollPhysics(),
-                        mainAxisSpacing: 12,
-                        crossAxisSpacing: 12,
-                        childAspectRatio: childAspectRatio,
-                        children: [
-                          _SloStatusCard(
-                            title: 'Crash-Free Users',
-                            value:
-                                '${_launchMetrics!.crashFreeUsersRate.toStringAsFixed(2)}%',
-                            targetLabel:
-                                '>= ${_launchMetrics!.crashFreeUsersTarget.toStringAsFixed(1)}%',
-                            isMet: _launchMetrics!.isCrashFreeTargetMet,
-                          ),
-                          _SloStatusCard(
-                            title: 'ANR Rate',
-                            value:
-                                '${_launchMetrics!.anrRate.toStringAsFixed(2)}%',
-                            targetLabel:
-                                '< ${_launchMetrics!.anrTargetMax.toStringAsFixed(1)}%',
-                            isMet: _launchMetrics!.isAnrTargetMet,
-                          ),
-                          _SloStatusCard(
-                            title: 'Startup (P95)',
-                            value:
-                                '${_launchMetrics!.p95StartupTimeMs.toStringAsFixed(0)} ms',
-                            targetLabel:
-                                '<= ${_launchMetrics!.startupBudgetMs} ms',
-                            isMet: _launchMetrics!.isStartupBudgetMet,
-                          ),
-                        ],
-                      );
-                    },
-                  ),
-                  const SizedBox(height: _kSectionTitleGap),
-                  Card(
-                    elevation: 0,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(_kCardRadius),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.all(_kCardPadding),
-                      child: Text(
-                        'Long session memory p95: ${_launchMetrics!.longSessionMemoryP95Mb.toStringAsFixed(1)}MB\n'
-                        'Battery drain/hour: ${_launchMetrics!.longSessionBatteryDrainPerHour.toStringAsFixed(1)}%\n'
-                        'Samples: ${_launchMetrics!.sampledSessionCount}',
-                        style: theme.textTheme.bodySmall,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: _kSectionGap),
-                ],
-
-                // Debug Metrics (Collapsible or just minimal)
-                if (_diagnostics != null || _launchMetrics != null) ...[
-                  ExpansionTile(
-                    title: Text('Advanced Diagnostics',
-                        style: theme.textTheme.titleSmall),
-                    tilePadding: EdgeInsets.zero,
-                    children: [
-                      if (_diagnostics != null)
-                        _InfoSection(
-                          title: 'Device Health',
-                          content:
-                              'Battery: ${_diagnostics!.batteryPercent}%\nHeap: ${_diagnostics!.usedHeapMb.toStringAsFixed(1)}MB',
-                        ),
-                      if (_launchMetrics != null)
-                        _InfoSection(
-                          title: 'Metrics',
-                          content:
-                              'D1 Retention: ${_launchMetrics!.day1ActivationRate.toStringAsFixed(1)}%\n'
-                              'Crash Free: ${_launchMetrics!.crashFreeUsersRate.toStringAsFixed(2)}%\n'
-                              'ANR: ${_launchMetrics!.anrRate.toStringAsFixed(2)}%\n'
-                              'Startup Avg/P95: ${_launchMetrics!.averageStartupTimeMs.toStringAsFixed(0)}/${_launchMetrics!.p95StartupTimeMs.toStringAsFixed(0)} ms',
-                        ),
-                    ],
-                  )
-                ]
               ],
             ),
           ),
@@ -608,38 +620,44 @@ class _StatSummaryCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    return Card(
-      elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(_kCardRadius),
-        side: BorderSide(color: colorScheme.outlineVariant),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
-        child: Column(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: color.withValues(alpha: 0.12),
-                shape: BoxShape.circle,
+    return SizedBox(
+      height: 150,
+      child: Card(
+        elevation: 0,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(_kCardRadius),
+          side: BorderSide(color: colorScheme.outlineVariant),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
+          child: Column(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: color.withValues(alpha: 0.12),
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(icon, color: color, size: 20),
               ),
-              child: Icon(icon, color: color, size: 20),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              value,
-              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 20),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              title,
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: colorScheme.onSurfaceVariant,
-                  ),
-              textAlign: TextAlign.center,
-            ),
-          ],
+              const SizedBox(height: 12),
+              Text(
+                value,
+                style:
+                    const TextStyle(fontWeight: FontWeight.bold, fontSize: 20),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                title,
+                style: TextStyle(
+                  color: colorScheme.onSurfaceVariant,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                ),
+                textAlign: TextAlign.center,
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -662,19 +680,35 @@ class _ChartFilterChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    return FilterChip(
-      label: Text(label),
-      selected: isSelected,
-      onSelected: (_) => onTap(),
-      visualDensity: const VisualDensity(horizontal: -2, vertical: -2),
-      side: BorderSide(
-        color: isSelected ? color : colorScheme.outlineVariant,
-      ),
-      selectedColor: color.withValues(alpha: 0.16),
-      checkmarkColor: color,
-      labelStyle: TextStyle(
-        color: isSelected ? color : colorScheme.onSurfaceVariant,
-        fontWeight: FontWeight.w600,
+    return SizedBox(
+      height: 38,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(999),
+          child: Ink(
+            decoration: BoxDecoration(
+              color: isSelected ? color.withValues(alpha: 0.16) : null,
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(
+                color: isSelected ? color : colorScheme.outlineVariant,
+              ),
+            ),
+            child: Center(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: isSelected ? color : colorScheme.onSurfaceVariant,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 12,
+                ),
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -819,100 +853,6 @@ class _LeaderboardRow extends StatelessWidget {
             style: const TextStyle(fontWeight: FontWeight.bold),
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _InfoSection extends StatelessWidget {
-  const _InfoSection({required this.title, required this.content});
-  final String title;
-  final String content;
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-              width: 100,
-              child: Text(title,
-                  style: const TextStyle(fontWeight: FontWeight.bold))),
-          Expanded(
-            child: Text(
-              content,
-              style: TextStyle(color: colorScheme.onSurfaceVariant),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _SloStatusCard extends StatelessWidget {
-  const _SloStatusCard({
-    required this.title,
-    required this.value,
-    required this.targetLabel,
-    required this.isMet,
-  });
-
-  final String title;
-  final String value;
-  final String targetLabel;
-  final bool isMet;
-
-  @override
-  Widget build(BuildContext context) {
-    final color = isMet ? Colors.green : Colors.redAccent;
-    final colorScheme = Theme.of(context).colorScheme;
-    return Card(
-      elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(_kCardRadius),
-        side: BorderSide(color: color.withValues(alpha: 0.35)),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(_kCardPadding),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Text(title,
-                style:
-                    const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
-            const SizedBox(height: 6),
-            Text(value,
-                style:
-                    const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
-            const SizedBox(height: 4),
-            Text(
-              'Target: $targetLabel',
-              style:
-                  TextStyle(color: colorScheme.onSurfaceVariant, fontSize: 12),
-            ),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                Icon(
-                  isMet ? Icons.check_circle_rounded : Icons.error_rounded,
-                  color: color,
-                  size: 16,
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  isMet ? 'On target' : 'Needs action',
-                  style: TextStyle(
-                      color: color, fontWeight: FontWeight.w600, fontSize: 12),
-                ),
-              ],
-            ),
-          ],
-        ),
       ),
     );
   }

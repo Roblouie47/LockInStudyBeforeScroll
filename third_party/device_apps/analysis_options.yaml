@@ -22,7 +22,6 @@ analyzer:
     directives_ordering: error
     empty_constructor_bodies: error
     empty_statements: error
-    iterable_contains_unrelated_type: error
     file_names: error
     hash_and_equals: error
     no_adjacent_strings_in_list: error
@@ -66,7 +65,6 @@ linter:
     - directives_ordering
     - empty_constructor_bodies
     - empty_statements
-    - iterable_contains_unrelated_type
     - file_names
     - hash_and_equals
     - no_adjacent_strings_in_list

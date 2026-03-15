@@ -1,7 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import '../../../core/theme/app_theme.dart';
-import '../../home/presentation/home_modern_dashboard.dart';
 
 class OnboardingScreen extends StatefulWidget {
   final VoidCallback onFinish;
@@ -24,7 +22,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     ),
     _OnboardingPageData(
       title: 'How it Works',
-      description: '1. Select distracting apps to lock.\n2. Upload your study notes.\n3. Answer a quiz to unlock your apps.',
+      description:
+          '1. Select distracting apps to lock.\n2. Upload your study notes.\n3. Answer a quiz to unlock your apps.',
       icon: Icons.quiz_outlined,
     ),
     _OnboardingPageData(
@@ -81,7 +80,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                         decoration: BoxDecoration(
                           color: _currentPage == index
                               ? AppTheme.primaryColor
-                              : AppTheme.tertiaryColor.withOpacity(0.5),
+                              : AppTheme.tertiaryColor.withValues(alpha: 0.5),
                           borderRadius: BorderRadius.circular(4),
                         ),
                       ),
@@ -129,7 +128,7 @@ class _OnboardingPage extends StatelessWidget {
               shape: BoxShape.circle,
               boxShadow: [
                 BoxShadow(
-                  color: AppTheme.primaryColor.withOpacity(0.1),
+                  color: AppTheme.primaryColor.withValues(alpha: 0.1),
                   blurRadius: 20,
                   offset: const Offset(0, 10),
                 ),

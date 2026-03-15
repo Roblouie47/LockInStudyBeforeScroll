@@ -15,17 +15,18 @@ apply plugin: 'com.android.application'
 apply from: "$flutterRoot/packages/flutter_tools/gradle/flutter.gradle"
 
 android {
-    compileSdkVersion 32
+    namespace "fr.g123k.deviceappsexample"
+    compileSdk 34
 
-    lintOptions {
-        disable 'InvalidPackage'
+    lint {
+        disable += ['InvalidPackage']
     }
 
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId "fr.g123k.deviceappsexample"
         minSdkVersion 16
-        targetSdkVersion 32
+        targetSdk 34
         versionCode 1
         versionName "1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"

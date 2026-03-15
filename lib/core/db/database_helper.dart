@@ -68,6 +68,12 @@ class DatabaseHelper {
         .toList();
   }
 
+  Future<void> deleteSourceFileQuizSet(String fileName) async {
+    await _channel.invokeMethod<void>('deleteSourceFileQuizSet', {
+      'fileName': fileName,
+    });
+  }
+
   Future<void> upsertLockedApp(LockedAppModel app) async {
     await _channel.invokeMethod<void>('upsertLockedApp', {
       'lockedApp': app.toMap(),
