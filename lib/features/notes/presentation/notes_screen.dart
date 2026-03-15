@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
-import '../../../../core/db/database_helper.dart';
 import '../../../../core/models/models.dart';
+import '../../../../core/repositories/local_first_repository.dart';
 
 class NotesScreen extends StatefulWidget {
   const NotesScreen({super.key});
@@ -13,7 +13,7 @@ class NotesScreen extends StatefulWidget {
 class _NotesScreenState extends State<NotesScreen> {
   final _titleController = TextEditingController();
   final _contentController = TextEditingController();
-  final _db = DatabaseHelper.instance;
+  final _repository = LocalFirstRepository();
 
   List<NoteModel> _notes = [];
 
@@ -24,7 +24,7 @@ class _NotesScreenState extends State<NotesScreen> {
   }
 
   Future<void> _loadNotes() async {
-    final notes = await _db.getNotes();
+    final notes = await _repository.getNotes();
     if (!mounted) {
       return;
     }
@@ -39,14 +39,7 @@ class _NotesScreenState extends State<NotesScreen> {
     }
 
     try {
-      await _db.insertNote(
-        NoteModel(
-          title: title,
-          content: content,
-          sourceType: 'manual',
-          createdAt: DateTime.now(),
-        ),
-      );
+      await _repository.saveManualNote(title: title, content: content);
 
       _titleController.clear();
       _contentController.clear();
@@ -116,7 +109,7 @@ class _NotesScreenState extends State<NotesScreen> {
                     trailing: IconButton(
                       onPressed: () async {
                         if (note.id != null) {
-                          await _db.deleteNote(note.id!);
+                          await _repository.deleteNote(note.id!);
                           await _loadNotes();
                         }
                       },

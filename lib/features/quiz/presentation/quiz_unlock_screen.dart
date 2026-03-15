@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../../../core/db/database_helper.dart';
 import '../../../../core/models/models.dart';
 import '../../../../core/services/lock_flow_service.dart';
+import '../../../../core/services/sync_queue_service.dart';
 
 class QuizUnlockScreen extends StatefulWidget {
   const QuizUnlockScreen({
@@ -26,6 +27,7 @@ class QuizUnlockScreen extends StatefulWidget {
 
 class _QuizUnlockScreenState extends State<QuizUnlockScreen> {
   final _db = DatabaseHelper.instance;
+  final _sync = SyncQueueService.instance;
 
   List<QuestionModel> _questions = [];
   List<QuestionModel> _challengeQuestions = [];
@@ -116,6 +118,18 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen> {
       correct: isCorrect,
       difficulty: current.difficulty,
       sourceFile: current.sourceFile,
+    );
+    await _sync.enqueueChange(
+      entityType: 'study_attempt',
+      action: 'create',
+      payload: {
+        'id': '${widget.packageName}_${DateTime.now().microsecondsSinceEpoch}',
+        'package_name': widget.packageName,
+        'correct': isCorrect,
+        'difficulty': current.difficulty,
+        'source_file': current.sourceFile,
+        'created_at': DateTime.now().toIso8601String(),
+      },
     );
 
     await Future<void>.delayed(const Duration(milliseconds: 450));

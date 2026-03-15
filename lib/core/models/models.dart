@@ -257,3 +257,81 @@ class LaunchSuccessMetricsModel {
   final List<String> averageRatingTrend;
   final List<String> topComplaintThemes;
 }
+
+class SyncQueueItem {
+  SyncQueueItem({
+    required this.id,
+    required this.entityType,
+    required this.action,
+    required this.payload,
+    required this.createdAt,
+    this.retryCount = 0,
+  });
+
+  final String id;
+  final String entityType;
+  final String action;
+  final Map<String, dynamic> payload;
+  final DateTime createdAt;
+  final int retryCount;
+
+  String? get entityId => payload['id']?.toString();
+
+  SyncQueueItem copyWith({
+    String? id,
+    String? entityType,
+    String? action,
+    Map<String, dynamic>? payload,
+    DateTime? createdAt,
+    int? retryCount,
+  }) {
+    return SyncQueueItem(
+      id: id ?? this.id,
+      entityType: entityType ?? this.entityType,
+      action: action ?? this.action,
+      payload: payload ?? this.payload,
+      createdAt: createdAt ?? this.createdAt,
+      retryCount: retryCount ?? this.retryCount,
+    );
+  }
+
+  Map<String, dynamic> toMap() {
+    return {
+      'id': id,
+      'entity_type': entityType,
+      'action': action,
+      'payload': payload,
+      'created_at': createdAt.toIso8601String(),
+      'retry_count': retryCount,
+    };
+  }
+
+  factory SyncQueueItem.fromMap(Map<String, dynamic> map) {
+    return SyncQueueItem(
+      id: (map['id'] as String?) ?? '',
+      entityType: (map['entity_type'] as String?) ?? 'unknown',
+      action: (map['action'] as String?) ?? 'upsert',
+      payload: Map<String, dynamic>.from((map['payload'] as Map?) ?? <String, dynamic>{}),
+      createdAt: DateTime.tryParse((map['created_at'] as String?) ?? '') ?? DateTime.now(),
+      retryCount: (map['retry_count'] as int?) ?? 0,
+    );
+  }
+}
+
+class SyncStatusModel {
+  const SyncStatusModel({
+    required this.pendingCount,
+    required this.isOnline,
+    required this.isSyncEnabled,
+    required this.isSyncing,
+    this.lastSyncedAt,
+    this.lastError,
+  });
+
+  final int pendingCount;
+  final bool isOnline;
+  final bool isSyncEnabled;
+  final bool isSyncing;
+  final DateTime? lastSyncedAt;
+  final String? lastError;
+}

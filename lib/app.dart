@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'core/services/billing_service.dart';
 import 'core/services/native_channel_service.dart';
+import 'core/services/sync_queue_service.dart';
 import 'features/home/presentation/home_dashboard_screen.dart';
 import 'features/locked_apps/presentation/locked_apps_screen.dart';
 import 'features/notes/presentation/notes_screen.dart';
@@ -35,17 +37,24 @@ class RootNavigationScreen extends StatefulWidget {
 
 class _RootNavigationScreenState extends State<RootNavigationScreen> {
   static const _uploadHintDismissedKey = 'upload_hint_dismissed';
+  static const _guidedSetupCompletedKey = 'guided_setup_completed';
 
   int _index = 0;
   bool _handledInitialLockRequest = false;
   bool _showUploadHint = false;
+  bool _guidedSetupActive = false;
+  bool _guidedSetupCompleted = false;
 
   List<Widget> get _screens => [
         HomeDashboardScreen(
           showUploadHint: _showUploadHint,
           onTapUploadCta: _openUploadTab,
+          onStartGuidedSetup: _startGuidedSetup,
         ),
-        const StudyUploadScreen(),
+        StudyUploadScreen(
+          guidedMode: _guidedSetupActive,
+          onGuidedGenerateComplete: _onGuidedGenerateComplete,
+        ),
         const NotesScreen(),
         const LockedAppsScreen(),
         const StatisticsScreen(),
@@ -54,7 +63,10 @@ class _RootNavigationScreenState extends State<RootNavigationScreen> {
   @override
   void initState() {
     super.initState();
+    BillingService.initialize();
+    SyncQueueService.instance.initialize();
     _loadUploadHintState();
+    _loadGuidedSetupState();
   }
 
   Future<void> _loadUploadHintState() async {
@@ -64,6 +76,106 @@ class _RootNavigationScreenState extends State<RootNavigationScreen> {
       return;
     }
     setState(() => _showUploadHint = !dismissed);
+  }
+
+  Future<void> _loadGuidedSetupState() async {
+    final prefs = await SharedPreferences.getInstance();
+    final completed = prefs.getBool(_guidedSetupCompletedKey) ?? false;
+    if (!mounted) {
+      return;
+    }
+    setState(() => _guidedSetupCompleted = completed);
+    if (!completed) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _showGuidedSetupPrompt();
+        }
+      });
+    }
+  }
+
+  Future<void> _showGuidedSetupPrompt() async {
+    if (_guidedSetupCompleted || _guidedSetupActive) {
+      return;
+    }
+    final start = await showDialog<bool>(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: const Text('2-minute setup'),
+          content: const Text(
+            'Quick walkthrough: Upload -> Generate -> Simulated Unlock. This runs once to verify your setup end-to-end.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Later'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('Start now'),
+            ),
+          ],
+        );
+      },
+    );
+    if (start == true) {
+      await _startGuidedSetup();
+    }
+  }
+
+  Future<void> _startGuidedSetup() async {
+    setState(() {
+      _guidedSetupActive = true;
+      _index = 1;
+    });
+    await _dismissUploadHintIfNeeded();
+    if (!mounted) {
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Guided setup: Step 1/2 on Upload screen.')),
+    );
+  }
+
+  Future<void> _onGuidedGenerateComplete() async {
+    if (!_guidedSetupActive) {
+      return;
+    }
+    setState(() => _index = 0);
+
+    if (!mounted) {
+      return;
+    }
+
+    final unlocked = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => const QuizUnlockScreen(
+          packageName: 'com.zhiliaoapp.musically',
+          requiredCorrectAnswers: 3,
+        ),
+      ),
+    );
+
+    if (unlocked == true) {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_guidedSetupCompletedKey, true);
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _guidedSetupActive = false;
+        _guidedSetupCompleted = true;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('2-minute setup complete.')),
+      );
+      return;
+    }
+
+    if (mounted) {
+      setState(() => _guidedSetupActive = false);
+    }
   }
 
   Future<void> _dismissUploadHintIfNeeded() async {

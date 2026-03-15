@@ -4,7 +4,9 @@ import 'package:flutter/material.dart';
 
 import '../../../../core/db/database_helper.dart';
 import '../../../../core/models/models.dart';
+import '../../../../core/services/billing_service.dart';
 import '../../../../core/services/native_channel_service.dart';
+import '../../../../core/services/sync_queue_service.dart';
 
 class LockedAppsScreen extends StatefulWidget {
   const LockedAppsScreen({super.key});
@@ -15,6 +17,7 @@ class LockedAppsScreen extends StatefulWidget {
 
 class _LockedAppsScreenState extends State<LockedAppsScreen> {
   final _db = DatabaseHelper.instance;
+  final _sync = SyncQueueService.instance;
   final _searchController = TextEditingController();
 
   final List<LockedAppModel> _apps = [];
@@ -22,13 +25,25 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
   final Set<String> _iconLoading = <String>{};
   bool _isLoading = true;
   String _query = '';
+  BillingSnapshot? _billingSnapshot;
 
   @override
   void initState() {
     super.initState();
     _searchController.addListener(_onSearchChanged);
+    _loadBilling();
     _loadInstalledApps();
   }
+
+  Future<void> _loadBilling() async {
+    final snapshot = await BillingService.getSnapshot();
+    if (!mounted) {
+      return;
+    }
+    setState(() => _billingSnapshot = snapshot);
+  }
+
+  bool get _canManageLocks => _billingSnapshot?.verifiedPurchase == true;
 
   @override
   void dispose() {
@@ -99,6 +114,16 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
     );
 
     await _db.upsertLockedApp(updated);
+    await _sync.enqueueChange(
+      entityType: 'locked_app',
+      action: 'upsert',
+      payload: {
+        'id': updated.packageName,
+        'package_name': updated.packageName,
+        'is_locked': shouldLock,
+        'updated_at': DateTime.now().toIso8601String(),
+      },
+    );
 
     if (!mounted) {
       return;
@@ -157,6 +182,16 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
         padding: const EdgeInsets.all(16),
         child: Column(
           children: [
+            if (!_canManageLocks)
+              Card(
+                color: Theme.of(context).colorScheme.errorContainer,
+                child: const Padding(
+                  padding: EdgeInsets.all(12),
+                  child: Text('Premium verification is required to manage locked apps.'),
+                ),
+              ),
+            if (!_canManageLocks)
+              const SizedBox(height: 8),
             Row(
               children: [
                 Expanded(
@@ -209,7 +244,7 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
                               title: Text(app.appName),
                               subtitle: Text(app.packageName),
                               value: app.isLocked,
-                              onChanged: (value) => _toggleLock(app, value),
+                              onChanged: _canManageLocks ? (value) => _toggleLock(app, value) : null,
                             );
                           },
                         ),

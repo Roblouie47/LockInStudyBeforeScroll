@@ -1,21 +1,25 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../../../core/models/models.dart';
 import '../../../../core/services/billing_service.dart';
 import '../../../../core/services/launch_metrics_service.dart';
-import '../../../quiz/presentation/quiz_unlock_screen.dart';
+import '../../quiz/presentation/quiz_unlock_screen.dart';
 import '../../../../core/services/native_channel_service.dart';
 import '../../../../core/services/onboarding_service.dart';
+import '../../../../core/services/sync_queue_service.dart';
 
 class HomeDashboardScreen extends StatefulWidget {
   const HomeDashboardScreen({
     super.key,
     required this.showUploadHint,
     required this.onTapUploadCta,
+    required this.onStartGuidedSetup,
   });
 
   final bool showUploadHint;
   final VoidCallback onTapUploadCta;
+  final Future<void> Function() onStartGuidedSetup;
 
   @override
   State<HomeDashboardScreen> createState() => _HomeDashboardScreenState();
@@ -35,6 +39,14 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     unlocked: false,
   );
   BillingSnapshot? _billingSnapshot;
+  SyncStatusModel? _syncStatus;
+  bool _syncInProgress = false;
+  final Map<String, bool> _oemChecklist = {
+    'Samsung: Unrestricted battery mode enabled': false,
+    'Xiaomi/Redmi: Autostart + no battery restrictions': false,
+    'Oppo: Background activity + startup manager allowlisted': false,
+    'General: LockIn excluded from battery optimization': false,
+  };
 
   static const Map<String, String> _permissionTitles = {
     'usageStats': 'Usage Access',
@@ -63,6 +75,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     _loadOnboarding();
     _loadBilling();
     _loadStabilityChecks();
+    _loadSyncStatus();
   }
 
   @override
@@ -78,6 +91,33 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
       _loadOnboarding();
       _loadBilling();
       _loadStabilityChecks();
+      _loadSyncStatus();
+    }
+  }
+
+  Future<void> _loadSyncStatus() async {
+    final status = await SyncQueueService.instance.getStatus();
+    if (!mounted) {
+      return;
+    }
+    setState(() => _syncStatus = status);
+  }
+
+  Future<void> _retrySyncNow() async {
+    setState(() => _syncInProgress = true);
+    try {
+      await SyncQueueService.instance.flushPending(force: true);
+      await _loadSyncStatus();
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Sync retry completed.')),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _syncInProgress = false);
+      }
     }
   }
 
@@ -498,6 +538,12 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                     icon: const Icon(Icons.upload_file_outlined),
                     label: const Text('Upload Study Material'),
                   ),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed: widget.onStartGuidedSetup,
+                    icon: const Icon(Icons.play_circle_outline),
+                    label: const Text('Start 2-minute guided setup'),
+                  ),
                 ],
               ),
             ),
@@ -611,6 +657,42 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                 ),
               ),
             ),
+          const SizedBox(height: 16),
+          if (_syncStatus != null)
+            SyncStatusCard(
+              status: _syncStatus!,
+              syncInProgress: _syncInProgress,
+              onRetrySync: _retrySyncNow,
+            ),
+          if (_syncStatus != null)
+            const SizedBox(height: 16),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('OEM Reliability Checklist', style: Theme.of(context).textTheme.titleMedium),
+                  const SizedBox(height: 8),
+                  const Text('Complete these device-specific battery/background checks for reliable lock detection:'),
+                  const SizedBox(height: 8),
+                  ..._oemChecklist.keys.map(
+                    (label) => CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      title: Text(label),
+                      value: _oemChecklist[label],
+                      onChanged: (value) {
+                        setState(() => _oemChecklist[label] = value ?? false);
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text('If locks miss events on OEM devices, verify these settings before opening a support ticket.'),
+                ],
+              ),
+            ),
+          ),
           const SizedBox(height: 16),
           Card(
             child: Padding(
@@ -771,6 +853,63 @@ class _TroubleshootItem extends StatelessWidget {
             ),
           )
           .toList(),
+    );
+  }
+}
+
+class SyncStatusCard extends StatelessWidget {
+  const SyncStatusCard({
+    super.key,
+    required this.status,
+    required this.syncInProgress,
+    required this.onRetrySync,
+  });
+
+  final SyncStatusModel status;
+  final bool syncInProgress;
+  final Future<void> Function() onRetrySync;
+
+  String _formatLastSynced(DateTime? value) {
+    if (value == null) {
+      return 'Never';
+    }
+    return '${value.year.toString().padLeft(4, '0')}-${value.month.toString().padLeft(2, '0')}-${value.day.toString().padLeft(2, '0')} ${value.hour.toString().padLeft(2, '0')}:${value.minute.toString().padLeft(2, '0')}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Sync Status', style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 8),
+            Text('Cloud sync: ${status.isSyncEnabled ? 'Enabled' : 'Optional (not configured)'}'),
+            Text('Connection: ${status.isOnline ? 'Online' : 'Offline'}'),
+            Text('Pending changes: ${status.pendingCount}'),
+            Text('Last synced: ${_formatLastSynced(status.lastSyncedAt)}'),
+            if (status.lastError != null) ...[
+              const SizedBox(height: 6),
+              Text('Last error: ${status.lastError}'),
+            ],
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                OutlinedButton(
+                  onPressed: syncInProgress ? null : onRetrySync,
+                  child: Text(syncInProgress ? 'Syncing...' : 'Retry sync'),
+                ),
+                if (!status.isSyncEnabled)
+                  const Chip(label: Text('Local-first mode active')),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

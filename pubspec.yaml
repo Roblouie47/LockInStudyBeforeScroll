@@ -1,5 +1,5 @@
 name: lockin_study_before_scroll
-description: LockIn: Study before scroll
+description: "LockIn: Study before scroll"
 publish_to: "none"
 version: 1.0.0+1
 
@@ -13,6 +13,8 @@ dependencies:
   file_picker: ^8.1.2
   device_apps: ^2.2.0
   shared_preferences: ^2.3.2
+  in_app_purchase: ^3.2.0
+  connectivity_plus: ^6.1.0
 
 dev_dependencies:
   flutter_test:

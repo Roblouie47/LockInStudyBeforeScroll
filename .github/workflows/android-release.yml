@@ -48,6 +48,8 @@ jobs:
   build:
     needs: room_migration_verification
     runs-on: ubuntu-latest
+    env:
+      HAS_ANDROID_KEYSTORE: 'false'
 
     steps:
       - name: Checkout
@@ -73,6 +75,9 @@ jobs:
         run: |
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
             echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/ci-release-keystore.jks
+            echo "HAS_ANDROID_KEYSTORE=true" >> "$GITHUB_ENV"
+          else
+            echo "HAS_ANDROID_KEYSTORE=false" >> "$GITHUB_ENV"
           fi
 
       - name: Analyze
@@ -81,7 +86,16 @@ jobs:
       - name: Run tests
         run: flutter test
 
+      - name: Run Android stability and quality unit tests
+        run: |
+          cd android
+          ./gradlew :app:testDebugUnitTest --tests "com.lockin.app.service.LockSafetyTest" --tests "com.lockin.app.util.nlp.NlpQuestionGeneratorTest"
+
+      - name: Validate monitoring diagnostics snapshot contract
+        run: flutter test test/monitoring_diagnostics_snapshot_test.dart
+
       - name: Build release AAB
+        if: env.HAS_ANDROID_KEYSTORE == 'true'
         env:
           ANDROID_KEYSTORE_PATH: android/ci-release-keystore.jks
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -90,6 +104,7 @@ jobs:
         run: flutter build appbundle --release
 
       - name: Build release APK
+        if: env.HAS_ANDROID_KEYSTORE == 'true'
         env:
           ANDROID_KEYSTORE_PATH: android/ci-release-keystore.jks
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -97,13 +112,17 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: flutter build apk --release
 
+      - name: Build unsigned APK fallback (no keystore secret)
+        if: env.HAS_ANDROID_KEYSTORE != 'true'
+        run: flutter build apk --debug
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: android-release-artifacts
           path: |
-            build/app/outputs/flutter-apk/app-release.apk
-            build/app/outputs/bundle/release/app-release.aab
+            build/app/outputs/flutter-apk/
+            build/app/outputs/bundle/release/
 
   publish_play_store:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -129,8 +148,10 @@ jobs:
         run: flutter pub get
 
       - name: Prepare Android release keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 --decode > android/ci-release-keystore.jks
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/ci-release-keystore.jks
 
       - name: Build AAB for publishing
         env:
