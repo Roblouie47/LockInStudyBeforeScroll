@@ -1,0 +1,122 @@
+plugins {
+    id "com.android.application"
+    id "org.jetbrains.kotlin.android"
+    id "com.google.devtools.ksp"
+    id "dev.flutter.flutter-gradle-plugin"
+}
+
+def keystoreProperties = new Properties()
+def keystorePropertiesFile = rootProject.file("key.properties")
+if (keystorePropertiesFile.exists()) {
+    keystorePropertiesFile.withInputStream { stream ->
+        keystoreProperties.load(stream)
+    }
+}
+def hasReleaseSigningConfig = keystorePropertiesFile.exists() || System.getenv("ANDROID_KEYSTORE_PATH")
+
+android {
+    namespace = "com.lockin.app"
+    compileSdk = flutter.compileSdkVersion
+    ndkVersion = flutter.ndkVersion
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    defaultConfig {
+        applicationId = "com.lockin.app"
+        minSdk = 24
+        targetSdk = flutter.targetSdkVersion
+        versionCode = flutter.versionCode
+        versionName = flutter.versionName
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        release {
+            def fromFile = keystorePropertiesFile.exists()
+            storeFile fromFile
+                ? file(keystoreProperties["storeFile"])
+                : (System.getenv("ANDROID_KEYSTORE_PATH") ? file(System.getenv("ANDROID_KEYSTORE_PATH")) : null)
+            storePassword fromFile
+                ? keystoreProperties["storePassword"]
+                : System.getenv("ANDROID_KEYSTORE_PASSWORD")
+            keyAlias fromFile
+                ? keystoreProperties["keyAlias"]
+                : System.getenv("ANDROID_KEY_ALIAS")
+            keyPassword fromFile
+                ? keystoreProperties["keyPassword"]
+                : System.getenv("ANDROID_KEY_PASSWORD")
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig = hasReleaseSigningConfig ? signingConfigs.release : signingConfigs.debug
+            minifyEnabled false
+            shrinkResources false
+        }
+    }
+
+    testOptions {
+        unitTests {
+            returnDefaultValues = true
+        }
+    }
+
+    sourceSets {
+        main.java.srcDirs += "src/main/kotlin"
+    }
+}
+
+dependencies {
+    implementation "androidx.core:core-ktx:1.13.1"
+    implementation "androidx.room:room-runtime:2.6.1"
+    implementation "androidx.room:room-ktx:2.6.1"
+    ksp "androidx.room:room-compiler:2.6.1"
+
+    implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1"
+
+    implementation "com.tom-roush:pdfbox-android:2.0.27.0"
+    implementation "org.apache.poi:poi-ooxml:5.2.5"
+
+    testImplementation "junit:junit:4.13.2"
+    testImplementation "androidx.room:room-testing:2.6.1"
+
+    androidTestImplementation "androidx.test.ext:junit:1.2.1"
+    androidTestImplementation "androidx.test:core:1.6.1"
+    androidTestImplementation "androidx.test:runner:1.6.2"
+    androidTestImplementation "androidx.test:rules:1.6.1"
+    androidTestImplementation "androidx.sqlite:sqlite-framework:2.4.0"
+    androidTestImplementation "androidx.room:room-testing:2.6.1"
+}
+
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
+}
+
+flutter {
+    source = "../.."
+}
+
+tasks.register("verifyRoomMigrationAssets") {
+    group = "verification"
+    description = "Ensures Room schema export and migration tests are present."
+    doLast {
+        def migrationTest = file("$projectDir/src/androidTest/kotlin/com/lockin/app/data/room/LockInDatabaseMigrationTest.kt")
+        if (!migrationTest.exists()) {
+            throw new RuntimeException("Missing LockInDatabaseMigrationTest.kt")
+        }
+    }
+}
+
+tasks.register("verifyRoomMigrations") {
+    group = "verification"
+    description = "Runs Room migration asset checks and unit tests."
+    dependsOn("verifyRoomMigrationAssets", "testDebugUnitTest")
+}

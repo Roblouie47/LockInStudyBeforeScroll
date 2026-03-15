@@ -1,0 +1,51 @@
+package com.lockin.app.service
+
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.AppOpsManager
+import android.content.Context
+import android.os.Build
+import android.provider.Settings
+import android.view.accessibility.AccessibilityManager
+
+object PermissionUtils {
+    fun permissionStatus(context: Context): Map<String, Boolean> {
+        return mapOf(
+            "usageStats" to hasUsageStatsPermission(context),
+            "overlay" to canDrawOverlays(context),
+            "accessibility" to isAccessibilityEnabled(context)
+        )
+    }
+
+    fun missingRequiredPermissions(context: Context): List<String> {
+        return permissionStatus(context)
+            .filterValues { granted -> !granted }
+            .keys
+            .toList()
+    }
+
+    fun hasAllRequiredPermissions(context: Context): Boolean {
+        return missingRequiredPermissions(context).isEmpty()
+    }
+
+    fun hasUsageStatsPermission(context: Context): Boolean {
+        val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+        val mode = appOps.unsafeCheckOpNoThrow(
+            AppOpsManager.OPSTR_GET_USAGE_STATS,
+            android.os.Process.myUid(),
+            context.packageName
+        )
+        return mode == AppOpsManager.MODE_ALLOWED
+    }
+
+    fun canDrawOverlays(context: Context): Boolean {
+        return Settings.canDrawOverlays(context)
+    }
+
+    fun isAccessibilityEnabled(context: Context): Boolean {
+        val manager = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager
+        val enabledServices = manager.getEnabledAccessibilityServiceList(
+            AccessibilityServiceInfo.FEEDBACK_ALL_MASK
+        )
+        return enabledServices.any { it.resolveInfo.serviceInfo.packageName == context.packageName }
+    }
+}

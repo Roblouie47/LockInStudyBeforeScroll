@@ -1,0 +1,8 @@
+# Copy this file to android/local.properties and update paths for your machine.
+# Required for local Android/Gradle builds when FLUTTER_ROOT is not set.
+
+# Example Android SDK path (Windows):
+# sdk.dir=C:\\Users\\<you>\\AppData\\Local\\Android\\Sdk
+
+# Example Flutter SDK path (Windows):
+# flutter.sdk=C:\\src\\flutter

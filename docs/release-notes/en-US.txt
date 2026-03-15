@@ -1,0 +1,9 @@
+LockIn release updates:
+- Improved onboarding speed and setup guidance.
+- Enhanced lock reliability safeguards for system/emergency contexts.
+- Added performance diagnostics, stability checks, and support center.
+- Improved question generation quality thresholds and fallback behavior.
+
+Known limitations:
+- Reliability may vary by device brand and battery/background restrictions.
+- After Android force-stop, monitoring resumes when app is opened again.

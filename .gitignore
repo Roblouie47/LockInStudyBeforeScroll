@@ -1,0 +1,16 @@
+# Flutter/Dart
+.dart_tool/
+.packages
+build/
+
+# Android
+android/.gradle/
+android/local.properties
+android/key.properties
+android/keystore/*.jks
+android/keystore/*.keystore
+
+# IDE
+.vscode/
+.idea/
+*.iml
