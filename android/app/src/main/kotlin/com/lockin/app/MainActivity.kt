@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.lockin.app.data.LockInRepository
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -89,6 +90,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        PDFBoxResourceLoader.init(applicationContext)
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
             .setMethodCallHandler { call, result ->
@@ -345,9 +347,10 @@ class MainActivity : FlutterActivity() {
                     "extractTextFromFile" -> {
                         val args = call.arguments as? Map<*, *>
                         val path = args?.get("path") as? String ?: ""
+                        val fileNameHint = args?.get("fileNameHint") as? String
                         val text = try {
                             runBlocking(Dispatchers.IO) {
-                                DocumentTextExtractor.extract(path)
+                                DocumentTextExtractor.extract(path, fileNameHint)
                             }
                         } catch (t: Throwable) {
                             result.error(

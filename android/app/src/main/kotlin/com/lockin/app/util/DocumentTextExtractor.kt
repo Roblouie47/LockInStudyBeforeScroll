@@ -22,14 +22,14 @@ object DocumentTextExtractor {
     private const val MAX_PLAIN_TEXT_BYTES = 5 * 1024 * 1024
     private const val MAX_BINARY_DOC_BYTES = 20 * 1024 * 1024
 
-    fun extract(path: String): String {
+    fun extract(path: String, fileNameHint: String? = null): String {
         return try {
             val file = File(path)
             if (!file.exists() || !file.isFile) {
                 return ""
             }
 
-            val ext = file.extension.lowercase(Locale.US)
+            val ext = resolveExtension(file, fileNameHint)
             if ((ext == "pdf" || ext == "docx" || ext == "docm" || ext == "doc" || ext == "pptx" || ext == "pptm" || ext == "ppt") && file.length() > MAX_BINARY_DOC_BYTES) {
                 return ""
             }
@@ -47,6 +47,22 @@ object DocumentTextExtractor {
         } catch (_: Throwable) {
             ""
         }
+    }
+
+    private fun resolveExtension(file: File, fileNameHint: String?): String {
+        val direct = file.extension.lowercase(Locale.US)
+        if (direct.isNotBlank()) {
+            return direct
+        }
+        val hint = fileNameHint?.trim().orEmpty()
+        if (hint.isBlank()) {
+            return ""
+        }
+        val dot = hint.lastIndexOf('.')
+        if (dot < 0 || dot == hint.lastIndex) {
+            return ""
+        }
+        return hint.substring(dot + 1).lowercase(Locale.US)
     }
 
     private fun extractPlainText(file: File): String {

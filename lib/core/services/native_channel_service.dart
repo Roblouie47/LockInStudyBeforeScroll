@@ -73,9 +73,14 @@ class NativeChannelService {
     return Map<String, dynamic>.from(raw as Map);
   }
 
-  static Future<String> extractTextFromFile(String path) async {
+  static Future<String> extractTextFromFile(
+    String path, {
+    String? fileNameHint,
+  }) async {
     final raw = await _channel.invokeMethod<String>('extractTextFromFile', {
       'path': path,
+      if (fileNameHint != null && fileNameHint.trim().isNotEmpty)
+        'fileNameHint': fileNameHint,
     });
     return raw ?? '';
   }

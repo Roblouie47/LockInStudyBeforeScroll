@@ -102,15 +102,19 @@ object NlpQuestionGenerator {
         }
 
         if (questions.size < requiredCount) {
-            val synthetic = buildSyntheticQuestions(
+            val topUp = buildSourceAnchoredTopUp(
                 noteId = noteId,
+                sentences = sentences,
                 rankedTerms = rankedTermStrings,
+                globalDistractors = globalDistractors,
                 existing = questions,
                 requiredCount = requiredCount,
                 rng = rng,
-                seenKeys = seenQuestionKeys
+                seenKeys = seenQuestionKeys,
+                difficulty = difficulty,
+                sourceFile = sourceFile
             )
-            questions.addAll(synthetic)
+            questions.addAll(topUp)
         }
 
         return questions
@@ -256,36 +260,50 @@ object NlpQuestionGenerator {
         return dp[a.length][b.length]
     }
 
-    private fun buildSyntheticQuestions(
+    private fun buildSourceAnchoredTopUp(
         noteId: Int,
+        sentences: List<String>,
         rankedTerms: List<String>,
+        globalDistractors: List<String>,
         existing: List<Map<String, Any?>>,
         requiredCount: Int,
         rng: Random,
-        seenKeys: MutableSet<String>
+        seenKeys: MutableSet<String>,
+        difficulty: String,
+        sourceFile: String?
     ): List<Map<String, Any?>> {
         val out = mutableListOf<Map<String, Any?>>()
-        val termPool = rankedTerms.distinct().filter { it.length >= 4 }
-        if (termPool.size < 4) {
+        if (sentences.isEmpty()) {
             return out
         }
 
         var pointer = 0
-        while ((existing.size + out.size) < requiredCount && pointer < termPool.size * 3) {
-            val answer = termPool[pointer % termPool.size]
+        while ((existing.size + out.size) < requiredCount && pointer < sentences.size * 6) {
+            val sentence = sentences[pointer % sentences.size]
             pointer++
 
-            val questionText = "Which term from your notes best matches this key concept: $answer?"
+            val sentenceTerms = extractTerms(sentence).distinct()
+            if (sentenceTerms.size < 2) {
+                continue
+            }
+
+            val answer = sentenceTerms
+                .firstOrNull { term -> rankedTerms.any { it.equals(term, ignoreCase = true) } }
+                ?: sentenceTerms.first()
+
+            val questionText = buildClozeQuestion(sentence, answer) ?: continue
             val key = normalizeQuestionKey(questionText)
             if (!seenKeys.add(key)) {
                 continue
             }
 
-            val distractors = termPool
-                .filterNot { it.equals(answer, ignoreCase = true) }
-                .filterNot { isTooSimilar(it, answer) }
-                .shuffled(rng)
-                .take(3)
+            val distractors = selectDistractors(
+                answer = answer,
+                sentence = sentence,
+                pool = globalDistractors,
+                rng = rng,
+                needed = 3
+            )
 
             if (distractors.size < 3) {
                 seenKeys.remove(key)
@@ -300,14 +318,14 @@ object NlpQuestionGenerator {
             out.add(
                 mapOf(
                     "note_id" to noteId,
-                    "question_text" to adaptQuestionByDifficulty(questionText, "medium"),
+                    "question_text" to adaptQuestionByDifficulty(questionText, difficulty),
                     "option_a" to options[0],
                     "option_b" to options[1],
                     "option_c" to options[2],
                     "option_d" to options[3],
                     "correct_option" to correctIndex,
-                    "difficulty" to "medium",
-                    "source_file" to null
+                    "difficulty" to difficulty,
+                    "source_file" to sourceFile
                 )
             )
         }
@@ -321,24 +339,27 @@ object NlpQuestionGenerator {
         sourceFile: String?
     ): List<Map<String, Any?>> {
         val sentences = splitSentences(noteText)
-        val explicitQuestions = noteText
-            .split(Regex("(?<=[!?])\\s+"))
-            .map { it.trim() }
-            .filter { it.endsWith("?") && it.length >= 12 }
+            .filter { it.length >= 24 }
+            .take(140)
+        if (sentences.isEmpty()) {
+            return emptyList()
+        }
 
-        val candidateQuestions = if (explicitQuestions.isNotEmpty()) explicitQuestions else sentences.take(80)
         val terms = rankKeyTerms(sentences).map { it.first }
+        val globalDistractors = terms.take(120)
         val rng = Random(noteText.hashCode() + 31)
         val out = mutableListOf<Map<String, Any?>>()
         val seen = mutableSetOf<String>()
 
-        for (q in candidateQuestions) {
+        for (sentence in sentences) {
             if (out.size >= requiredCount) break
-            val key = normalizeQuestionKey(q)
+
+            val answer = selectAnswerTerm(sentence, terms) ?: continue
+            val questionText = buildClozeQuestion(sentence, answer) ?: continue
+            val key = normalizeQuestionKey(questionText)
             if (!seen.add(key)) continue
 
-            val answer = selectAnswerTerm(q, terms) ?: continue
-            val distractors = selectDistractors(answer, q, terms, rng, 3)
+            val distractors = selectDistractors(answer, sentence, globalDistractors, rng, 3)
             if (distractors.size < 3) continue
 
             val options = mutableListOf(answer)
@@ -348,7 +369,7 @@ object NlpQuestionGenerator {
             out.add(
                 mapOf(
                     "note_id" to noteId,
-                    "question_text" to q,
+                    "question_text" to "Exact mode: $questionText",
                     "option_a" to options[0],
                     "option_b" to options[1],
                     "option_c" to options[2],

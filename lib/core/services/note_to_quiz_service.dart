@@ -172,7 +172,6 @@ class NoteToQuizService {
         targetCount: requiredQuestionCount,
         difficulty: normalizedDifficulty,
         sourceFile: sourceFileName,
-        quizTypes: normalizedQuizTypes,
       );
       questions = _applyQualityFilter(
         _filterDuplicateQuestions([...questions, ...topup]),
@@ -343,38 +342,69 @@ class NoteToQuizService {
     required int targetCount,
     required String difficulty,
     required String? sourceFile,
-    required Set<QuizType> quizTypes,
   }) {
     final existingKeys =
         existing.map((q) => _normalizeQuestion(q.question)).toSet();
-    final terms = noteText
+    final sentences = noteText
+        .split(RegExp(r'(?<=[\.!?])\s+|\n+'))
+        .map((e) => e.trim())
+        .where((e) => e.length >= 24)
+        .take(220)
+        .toList();
+
+    final out = <QuestionModel>[];
+    if (sentences.isEmpty) {
+      return out;
+    }
+
+    final globalTerms = noteText
         .split(RegExp(r'[^A-Za-z0-9+]'))
         .map((e) => e.trim())
         .where((e) => e.length >= 4)
         .where((e) => !RegExp(r'^\d+$').hasMatch(e))
+        .map((e) => e.toLowerCase())
         .toSet()
-        .take(120)
+        .take(220)
         .toList();
-
-    final out = <QuestionModel>[];
-    if (terms.length < 4) {
+    if (globalTerms.length < 4) {
       return out;
     }
 
     var pointer = 0;
-    final typeCycle = quizTypes.isEmpty
-        ? studyQuizTypes().toList(growable: false)
-        : quizTypes.toList(growable: false);
 
     while (existing.length + out.length < targetCount &&
-        pointer < terms.length * 3) {
-      final answer = terms[pointer % terms.length];
+        pointer < sentences.length * 6) {
+      final sentence = sentences[pointer % sentences.length];
       pointer++;
 
-      final distractors = terms
-          .where((e) => e.toLowerCase() != answer.toLowerCase())
-          .where((e) => !e.toLowerCase().contains(answer.toLowerCase()))
-          .take(12)
+      final sentenceTerms = sentence
+          .split(RegExp(r'[^A-Za-z0-9+]'))
+          .map((e) => e.trim())
+          .where((e) => e.length >= 4)
+          .where((e) => !RegExp(r'^\d+$').hasMatch(e))
+          .toList();
+
+      if (sentenceTerms.length < 2) {
+        continue;
+      }
+
+      final answer = sentenceTerms.first;
+      final answerRegex = RegExp(
+        '\\b${RegExp.escape(answer)}\\b',
+        caseSensitive: false,
+      );
+      if (!answerRegex.hasMatch(sentence)) {
+        continue;
+      }
+
+      final questionTextByType =
+          'Based on your uploaded text, fill in the blank: ${sentence.replaceFirst(answerRegex, '_____')}';
+
+      final distractors = globalTerms
+          .where((e) => e != answer.toLowerCase())
+          .where((e) => !e.contains(answer.toLowerCase()))
+          .where((e) => !answer.toLowerCase().contains(e))
+          .take(40)
           .toList()
         ..shuffle();
 
@@ -382,97 +412,13 @@ class NoteToQuizService {
         continue;
       }
 
-      final selectedType = typeCycle[out.length % typeCycle.length];
-
-      late final String questionTextByType;
-      late final List<String> optionsByType;
-      late final String correctAnswer;
-
-      switch (selectedType) {
-        case QuizType.multipleChoice:
-          questionTextByType =
-              'Multiple Choice: Based on your notes, which statement is most accurate about "$answer"?';
-          optionsByType = [
-            '$answer is directly supported by your source notes.',
-            '$answer is unrelated to your source notes.',
-            '$answer is only a formatting artifact.',
-            '$answer appears as a random typo with no meaning.',
-          ]..shuffle();
-          correctAnswer = '$answer is directly supported by your source notes.';
-          break;
-        case QuizType.fillInTheBlanks:
-          questionTextByType =
-              'Fill in the blank: The missing key term from your notes is ____ ($answer).';
-          optionsByType = [
-            answer,
-            distractors[0],
-            distractors[1],
-            distractors[2]
-          ]..shuffle();
-          correctAnswer = answer;
-          break;
-        case QuizType.matching:
-          questionTextByType =
-              'Matching: Which pair correctly links "$answer" with a related note term?';
-          optionsByType = [
-            '$answer -> ${distractors[0]}',
-            '${distractors[1]} -> $answer',
-            '$answer -> ${distractors[2]}',
-            '$answer -> $answer',
-          ]..shuffle();
-          correctAnswer = '$answer -> $answer';
-          break;
-        case QuizType.multipleResponse:
-          questionTextByType =
-              'Multiple Response: Select the option that includes all valid terms from your notes around "$answer".';
-          optionsByType = [
-            '$answer, ${distractors[0]}, ${distractors[1]}',
-            '$answer, ${distractors[0]}',
-            '$answer',
-            '${distractors[2]}, ${distractors[1]}',
-          ]..shuffle();
-          correctAnswer = '$answer, ${distractors[0]}, ${distractors[1]}';
-          break;
-        case QuizType.identification:
-          questionTextByType =
-              'Identify the key term from your notes that best matches this concept: $answer';
-          optionsByType = [
-            answer,
-            distractors[0],
-            distractors[1],
-            distractors[2]
-          ]..shuffle();
-          correctAnswer = answer;
-          break;
-        case QuizType.evaluation:
-          questionTextByType =
-              'Which statement is the best evaluation of "$answer" based on your notes?';
-          optionsByType = [
-            '$answer is directly supported by your source notes.',
-            '$answer is unrelated to your source notes.',
-            '$answer is only a formatting artifact.',
-            '$answer appears as a random typo with no meaning.',
-          ]..shuffle();
-          correctAnswer = '$answer is directly supported by your source notes.';
-          break;
-        case QuizType.trueFalse:
-          questionTextByType =
-              'True or False: $answer is a key term in your current notes.';
-          optionsByType = const ['True', 'False'];
-          correctAnswer = 'True';
-          break;
-        case QuizType.flashcard:
-          questionTextByType =
-              'Flashcard: Which key term best matches this clue? "$answer"';
-          optionsByType = [
-            answer,
-            distractors[0],
-            distractors[1],
-            distractors[2]
-          ]..shuffle();
-          correctAnswer = answer;
-          break;
-      }
+      final optionsByType = [
+        answer,
+        distractors[0],
+        distractors[1],
+        distractors[2],
+      ]..shuffle();
+      final correctAnswer = answer;
 
       final key = _normalizeQuestion(questionTextByType);
       if (existingKeys.contains(key) ||

@@ -448,8 +448,10 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
         setState(() => _setupStatus = 'Extracting readable text from file...');
       }
 
-      final extracted =
-          await FileTextExtractionService.extractTextFromFile(file.path!);
+      final extracted = await FileTextExtractionService.extractTextFromFile(
+        file.path!,
+        fileNameHint: file.name,
+      );
       if (!mounted) {
         return;
       }

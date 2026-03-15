@@ -726,7 +726,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
             ),
             const SizedBox(height: 16),
             FilledButton.icon(
-              onPressed: widget.onStartGuidedSetup,
+              onPressed: widget.onTapUploadCta,
               icon: const Icon(Icons.play_circle_fill_rounded),
               label: const Text('Continue setup'),
               style: FilledButton.styleFrom(

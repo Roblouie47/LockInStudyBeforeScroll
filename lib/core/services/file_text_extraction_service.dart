@@ -30,7 +30,10 @@ class FileTextExtractionService {
     'cfg',
   };
 
-  static Future<String> extractTextFromFile(String path) async {
+  static Future<String> extractTextFromFile(
+    String path, {
+    String? fileNameHint,
+  }) async {
     final source = File(path);
     if (!await source.exists()) {
       return '';
@@ -39,12 +42,12 @@ class FileTextExtractionService {
       return '';
     }
 
-    final native = await _safeNativeExtract(path);
+    final native = await _safeNativeExtract(path, fileNameHint: fileNameHint);
     if (native.isNotEmpty) {
       return native;
     }
 
-    final ext = _extension(path);
+    final ext = _resolveExtension(path, fileNameHint: fileNameHint);
 
     if (ext == 'docx' || ext == 'docm') {
       final docx = await _extractFromDocx(path);
@@ -70,9 +73,15 @@ class FileTextExtractionService {
     return _extractGenericReadableText(path);
   }
 
-  static Future<String> _safeNativeExtract(String path) async {
+  static Future<String> _safeNativeExtract(
+    String path, {
+    String? fileNameHint,
+  }) async {
     try {
-      final text = await NativeChannelService.extractTextFromFile(path);
+      final text = await NativeChannelService.extractTextFromFile(
+        path,
+        fileNameHint: fileNameHint,
+      );
       return _normalize(text);
     } on PlatformException {
       return '';
@@ -150,11 +159,18 @@ class FileTextExtractionService {
         }
 
         final content = entry.content;
-        if (content is! List<int>) {
+        if (content is List<int>) {
+          out.add(utf8.decode(content, allowMalformed: true));
           continue;
         }
-
-        out.add(utf8.decode(content, allowMalformed: true));
+        if (content is Uint8List) {
+          out.add(utf8.decode(content, allowMalformed: true));
+          continue;
+        }
+        if (content is String) {
+          out.add(content);
+          continue;
+        }
       }
       return out;
     } catch (_) {
@@ -246,5 +262,19 @@ class FileTextExtractionService {
       return '';
     }
     return last.substring(dot + 1).toLowerCase();
+  }
+
+  static String _resolveExtension(
+    String path, {
+    String? fileNameHint,
+  }) {
+    final pathExt = _extension(path);
+    if (pathExt.isNotEmpty) {
+      return pathExt;
+    }
+    if (fileNameHint == null || fileNameHint.trim().isEmpty) {
+      return '';
+    }
+    return _extension(fileNameHint.trim());
   }
 }
