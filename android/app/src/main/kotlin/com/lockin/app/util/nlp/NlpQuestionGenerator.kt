@@ -21,7 +21,7 @@ object NlpQuestionGenerator {
         difficulty: String = "medium",
         sourceFile: String? = null,
         exactMode: Boolean = false
-    ): List<Map<String, Any>> {
+    ): List<Map<String, Any?>> {
         val requiredCount = max(targetCount, MIN_QUESTION_COUNT)
         val normalized = noteText
             .replace(Regex("\\s+"), " ")
@@ -53,7 +53,7 @@ object NlpQuestionGenerator {
         val rankedTermStrings = rankedTerms.map { it.first }
 
         val rng = Random(noteText.hashCode())
-        val questions = mutableListOf<Map<String, Any>>()
+        val questions = mutableListOf<Map<String, Any?>>()
         val seenQuestionKeys = mutableSetOf<String>()
         var sentenceIndex = 0
 
@@ -259,12 +259,12 @@ object NlpQuestionGenerator {
     private fun buildSyntheticQuestions(
         noteId: Int,
         rankedTerms: List<String>,
-        existing: List<Map<String, Any>>,
+        existing: List<Map<String, Any?>>,
         requiredCount: Int,
         rng: Random,
         seenKeys: MutableSet<String>
-    ): List<Map<String, Any>> {
-        val out = mutableListOf<Map<String, Any>>()
+    ): List<Map<String, Any?>> {
+        val out = mutableListOf<Map<String, Any?>>()
         val termPool = rankedTerms.distinct().filter { it.length >= 4 }
         if (termPool.size < 4) {
             return out
@@ -319,7 +319,7 @@ object NlpQuestionGenerator {
         noteText: String,
         requiredCount: Int,
         sourceFile: String?
-    ): List<Map<String, Any>> {
+    ): List<Map<String, Any?>> {
         val sentences = splitSentences(noteText)
         val explicitQuestions = noteText
             .split(Regex("(?<=[!?])\\s+"))
@@ -329,7 +329,7 @@ object NlpQuestionGenerator {
         val candidateQuestions = if (explicitQuestions.isNotEmpty()) explicitQuestions else sentences.take(80)
         val terms = rankKeyTerms(sentences).map { it.first }
         val rng = Random(noteText.hashCode() + 31)
-        val out = mutableListOf<Map<String, Any>>()
+        val out = mutableListOf<Map<String, Any?>>()
         val seen = mutableSetOf<String>()
 
         for (q in candidateQuestions) {

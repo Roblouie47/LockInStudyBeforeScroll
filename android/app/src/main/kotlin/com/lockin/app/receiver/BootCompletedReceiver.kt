@@ -9,7 +9,11 @@ import com.lockin.app.service.PermissionUtils
 
 class BootCompletedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        if (intent?.action != Intent.ACTION_BOOT_COMPLETED) {
+        val action = intent?.action
+        val validAction = action == Intent.ACTION_BOOT_COMPLETED ||
+            action == Intent.ACTION_LOCKED_BOOT_COMPLETED ||
+            action == "android.intent.action.QUICKBOOT_POWERON"
+        if (!validAction) {
             return
         }
         if (!PermissionUtils.hasAllRequiredPermissions(context)) {

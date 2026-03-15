@@ -24,6 +24,10 @@ class NativeChannelService {
     await _channel.invokeMethod<void>('openAccessibilitySettings');
   }
 
+  static Future<void> openBatteryOptimizationSettings() async {
+    await _channel.invokeMethod<void>('openBatteryOptimizationSettings');
+  }
+
   static Future<void> startMonitoring() async {
     await _channel.invokeMethod<void>('startMonitoring');
   }
@@ -33,9 +37,16 @@ class NativeChannelService {
   }
 
   static Future<MonitoringDiagnosticsModel> getMonitoringDiagnostics() async {
-    final raw = await _channel.invokeMethod<dynamic>('getMonitoringDiagnostics');
+    final raw =
+        await _channel.invokeMethod<dynamic>('getMonitoringDiagnostics');
     final map = Map<String, Object?>.from((raw as Map?) ?? <String, Object?>{});
     return MonitoringDiagnosticsModel.fromMap(map);
+  }
+
+  static Future<MonitoringHealthModel> getMonitoringHealth() async {
+    final raw = await _channel.invokeMethod<dynamic>('getMonitoringHealth');
+    final map = Map<String, Object?>.from((raw as Map?) ?? <String, Object?>{});
+    return MonitoringHealthModel.fromMap(map);
   }
 
   static Future<Map<String, dynamic>> getStabilityChecks() async {
@@ -43,14 +54,19 @@ class NativeChannelService {
     return Map<String, dynamic>.from((raw as Map?) ?? <String, dynamic>{});
   }
 
-  static Future<void> syncLockedApps(List<String> packageNames) async {
+  static Future<void> syncLockedApps(
+    List<String> packageNames, {
+    Map<String, Map<String, dynamic>>? configs,
+  }) async {
     await _channel.invokeMethod<void>('syncLockedApps', {
       'packageNames': packageNames,
+      if (configs != null) 'configs': configs,
     });
   }
 
   static Future<Map<String, dynamic>?> consumePendingLockRequest() async {
-    final raw = await _channel.invokeMethod<dynamic>('consumePendingLockRequest');
+    final raw =
+        await _channel.invokeMethod<dynamic>('consumePendingLockRequest');
     if (raw == null) {
       return null;
     }
@@ -72,7 +88,8 @@ class NativeChannelService {
     String? sourceFile,
     bool exactMode = false,
   }) async {
-    final raw = await _channel.invokeMethod<dynamic>('generateQuestionsFromText', {
+    final raw =
+        await _channel.invokeMethod<dynamic>('generateQuestionsFromText', {
       'noteId': noteId,
       'noteText': noteText,
       'targetCount': targetCount,

@@ -107,6 +107,11 @@ class LockInRepository(context: Context) {
         }
     }
 
+    suspend fun deleteSourceFileQuizSet(fileName: String) {
+        db.questionDao().deleteBySourceFile(fileName)
+        db.studyFileDao().deleteByFileName(fileName)
+    }
+
     suspend fun upsertLockedApp(raw: Map<String, Any?>) {
         db.lockedAppDao().upsert(
             LockedAppEntity(

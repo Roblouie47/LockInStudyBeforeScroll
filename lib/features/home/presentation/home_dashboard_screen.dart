@@ -40,12 +40,53 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   );
   BillingSnapshot? _billingSnapshot;
   SyncStatusModel? _syncStatus;
+  MonitoringHealthModel? _monitoringHealth;
   bool _syncInProgress = false;
-  final Map<String, bool> _oemChecklist = {
-    'Samsung: Unrestricted battery mode enabled': false,
-    'Xiaomi/Redmi: Autostart + no battery restrictions': false,
-    'Oppo: Background activity + startup manager allowlisted': false,
-    'General: LockIn excluded from battery optimization': false,
+  bool _checkingMonitoringHealth = false;
+  DateTime? _lastAutoRecoverAttemptAt;
+  bool _permissionCoachRunning = false;
+  bool _permissionCoachInitialized = false;
+  static const List<String> _targetOems = [
+    'samsung',
+    'xiaomi',
+    'redmi',
+    'oppo',
+    'realme',
+    'vivo',
+    'google',
+    'oneplus',
+    'motorola',
+  ];
+
+  static const Map<String, List<String>> _oemGuidance = {
+    'Samsung': [
+      'Set battery mode to Unrestricted for LockIn.',
+      'Allow auto-launch in Device Care when available.',
+    ],
+    'Xiaomi/Redmi': [
+      'Enable Autostart for LockIn.',
+      'Set battery saver to No restrictions.',
+    ],
+    'Oppo/Realme': [
+      'Allow background activity for LockIn.',
+      'Add LockIn to startup manager allowlist.',
+    ],
+    'Vivo': [
+      'Enable background permissions for LockIn.',
+      'Disable aggressive battery optimization for LockIn.',
+    ],
+    'Pixel': [
+      'Turn off battery optimization for LockIn.',
+      'Confirm Usage Access and Overlay remain enabled.',
+    ],
+    'OnePlus': [
+      'Set battery optimization to Don\'t optimize.',
+      'Allow app auto-launch/background activity.',
+    ],
+    'Motorola': [
+      'Disable adaptive battery limits for LockIn.',
+      'Allow run in background without restrictions.',
+    ],
   };
 
   static const Map<String, String> _permissionTitles = {
@@ -71,10 +112,11 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     LaunchMetricsService.markAppOpened();
-    _loadPermissions();
+    _loadPermissions(runCoach: true);
     _loadOnboarding();
     _loadBilling();
     _loadStabilityChecks();
+    _refreshMonitoringHealth(runAutoRecover: true);
     _loadSyncStatus();
   }
 
@@ -87,10 +129,11 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      _loadPermissions();
+      _loadPermissions(runCoach: true);
       _loadOnboarding();
       _loadBilling();
       _loadStabilityChecks();
+      _refreshMonitoringHealth(runAutoRecover: true);
       _loadSyncStatus();
     }
   }
@@ -178,15 +221,15 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   String _billingStatusMessage(BillingStatus status) {
     switch (status) {
       case BillingStatus.active:
-        return 'All paid features are available.';
+        return 'All features are unlocked with your one-time Play Store app purchase.';
       case BillingStatus.trial:
-        return 'Trial is active. You will see exact paid benefits before purchasing.';
+        return 'Trial mode is not used in this build.';
       case BillingStatus.pending:
-        return 'Payment is pending. Access may be limited until confirmation.';
+        return 'Payment verification is in progress.';
       case BillingStatus.canceled:
-        return 'Subscription was canceled. Paid access remains until period end.';
+        return 'No active app purchase detected.';
       case BillingStatus.none:
-        return 'No purchase found. Restore if you already paid.';
+        return 'No Play Store purchase found for this install.';
     }
   }
 
@@ -372,12 +415,172 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     await LaunchMetricsService.logRatingSample(picked);
   }
 
-  Future<void> _loadPermissions() async {
+  Future<void> _loadPermissions({bool runCoach = false}) async {
     final result = await NativeChannelService.checkPermissions();
     if (!mounted) {
       return;
     }
     setState(() => _permissions = result);
+
+    if (runCoach) {
+      await _runPermissionCoachIfNeeded();
+    }
+  }
+
+  Future<void> _refreshMonitoringHealth({bool runAutoRecover = false}) async {
+    if (!mounted) {
+      return;
+    }
+
+    setState(() => _checkingMonitoringHealth = true);
+    final health = await NativeChannelService.getMonitoringHealth();
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _monitoringHealth = health;
+      _checkingMonitoringHealth = false;
+    });
+
+    if (runAutoRecover) {
+      await _autoRecoverMonitoringIfNeeded();
+    }
+  }
+
+  Future<void> _autoRecoverMonitoringIfNeeded() async {
+    if (!mounted) {
+      return;
+    }
+    if (!_hasAllRequiredPermissions || _isProtectionActive) {
+      return;
+    }
+
+    final now = DateTime.now();
+    if (_lastAutoRecoverAttemptAt != null &&
+        now.difference(_lastAutoRecoverAttemptAt!) < const Duration(seconds: 30)) {
+      return;
+    }
+
+    _lastAutoRecoverAttemptAt = now;
+    try {
+      await NativeChannelService.startMonitoring();
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      await _loadStabilityChecks();
+      final health = await NativeChannelService.getMonitoringHealth();
+      if (!mounted) {
+        return;
+      }
+      setState(() => _monitoringHealth = health);
+      if (_isProtectionActive) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Protection auto-recovered on resume.')),
+        );
+      }
+    } catch (_) {
+      // Silent fail: user can still use one-tap repair action.
+    }
+  }
+
+  Future<void> _runPermissionCoachIfNeeded() async {
+    if (!mounted || _permissionCoachRunning) {
+      return;
+    }
+
+    final missing = _missingPermissions;
+    if (missing.isEmpty) {
+      _permissionCoachInitialized = true;
+      return;
+    }
+
+    // Start once on app open and continue on resume while permissions are missing.
+    if (!_permissionCoachInitialized) {
+      _permissionCoachInitialized = true;
+    }
+
+    _permissionCoachRunning = true;
+    try {
+      while (mounted && _missingPermissions.isNotEmpty) {
+        final currentMissing = _missingPermissions.first;
+        final title = _permissionTitles[currentMissing] ?? currentMissing;
+        final reason = _permissionReasons[currentMissing] ??
+            'Required for LockIn core protection.';
+        final consequence = _permissionIfDenied[currentMissing] ??
+            'Core lock behavior will be limited.';
+
+        final action = await showDialog<_PermissionCoachAction>(
+          context: context,
+          barrierDismissible: false,
+          builder: (context) {
+            return PopScope(
+              canPop: false,
+              child: AlertDialog(
+                title: const Text('Enable required permission'),
+                content: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('$title is required before LockIn can protect your focus.'),
+                    const SizedBox(height: 10),
+                    Text('Why: $reason'),
+                    const SizedBox(height: 6),
+                    Text('If skipped: $consequence'),
+                    const SizedBox(height: 10),
+                    Text(
+                      'Missing now: ${_missingPermissions.length} permission(s)',
+                      style: Theme.of(context).textTheme.labelMedium,
+                    ),
+                  ],
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(_PermissionCoachAction.refresh),
+                    child: const Text('I enabled it'),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.of(context).pop(_PermissionCoachAction.openSettings),
+                    child: const Text('Open settings'),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+
+        if (!mounted) {
+          return;
+        }
+
+        if (action == _PermissionCoachAction.openSettings) {
+          switch (currentMissing) {
+            case 'usageStats':
+              await NativeChannelService.openUsageAccessSettings();
+              break;
+            case 'overlay':
+              await NativeChannelService.openOverlaySettings();
+              break;
+            case 'accessibility':
+              await NativeChannelService.openAccessibilitySettings();
+              break;
+            default:
+              break;
+          }
+        }
+
+        final refreshed = await NativeChannelService.checkPermissions();
+        if (!mounted) {
+          return;
+        }
+        setState(() => _permissions = refreshed);
+      }
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('All required permissions are active. LockIn is ready.')),
+        );
+      }
+    } finally {
+      _permissionCoachRunning = false;
+    }
   }
 
   bool get _hasAllRequiredPermissions =>
@@ -385,9 +588,66 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
       _permissions['overlay'] == true &&
       _permissions['accessibility'] == true;
 
+  bool get _isProtectionActive =>
+      _monitoringHealth?.isHealthy() == true;
+
+  String get _protectionStatusText {
+    if (!_hasAllRequiredPermissions) {
+      return 'Protection not active: required permissions are missing.';
+    }
+    if (_checkingMonitoringHealth) {
+      return 'Checking monitoring health...';
+    }
+    if (_isProtectionActive) {
+      return 'Protection active: app monitoring is healthy.';
+    }
+    return 'Protection not active: monitor is not healthy or not running.';
+  }
+
   List<String> get _missingPermissions => _permissionTitles.keys
       .where((key) => _permissions[key] != true)
       .toList(growable: false);
+
+  String get _deviceManufacturer =>
+      ((_stabilityChecks['device_manufacturer'] as String?) ?? 'unknown').toLowerCase();
+
+  String get _deviceModel => (_stabilityChecks['device_model'] as String?) ?? 'unknown';
+
+  bool get _isTargetOemDevice =>
+      _targetOems.any((brand) => _deviceManufacturer.contains(brand));
+
+  List<_ReliabilitySignal> get _reliabilitySignals {
+    return [
+      _ReliabilitySignal(
+        label: 'Usage access consistency',
+        healthy: _permissions['usageStats'] == true,
+        detail: 'Foreground app detection permission state',
+      ),
+      _ReliabilitySignal(
+        label: 'Overlay behavior',
+        healthy: _permissions['overlay'] == true,
+        detail: 'Overlay permission required for immediate lock screen',
+      ),
+      _ReliabilitySignal(
+        label: 'Accessibility fallback',
+        healthy: _permissions['accessibility'] == true,
+        detail: 'Backup detection path for OEM event delays',
+      ),
+      _ReliabilitySignal(
+        label: 'Battery optimization exclusion',
+        healthy: _stabilityChecks['battery_optimization_ignored'] == true,
+        detail: 'Prevents background monitor throttling',
+      ),
+      _ReliabilitySignal(
+        label: 'Reboot persistence',
+        healthy: _stabilityChecks['boot_receiver_enabled'] == true,
+        detail: 'Boot receiver should restart monitor after device reboot',
+      ),
+    ];
+  }
+
+  int get _healthySignalCount =>
+      _reliabilitySignals.where((item) => item.healthy).length;
 
   Future<void> _openPermissionSettingsWithRationale(String permissionKey) async {
     final title = _permissionTitles[permissionKey] ?? permissionKey;
@@ -447,12 +707,13 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('App detection started. Lock protection is active.')),
       );
+      await _refreshMonitoringHealth();
     } on PlatformException catch (e) {
       if (!context.mounted) {
         return;
       }
 
-      await _loadPermissions();
+      await _loadPermissions(runCoach: true);
       final missing = _missingPermissions.map((p) => _permissionTitles[p] ?? p).join(', ');
       final message = e.code == 'MISSING_PERMISSIONS' && missing.isNotEmpty
           ? 'Cannot start yet. Missing: $missing.'
@@ -465,6 +726,16 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
         setState(() => _startingMonitor = false);
       }
     }
+  }
+
+  Future<void> _repairProtectionNow() async {
+    await _loadPermissions(runCoach: true);
+    if (!_hasAllRequiredPermissions || !mounted) {
+      return;
+    }
+    await _startMonitoring();
+    await _loadStabilityChecks();
+    await _refreshMonitoringHealth();
   }
 
   @override
@@ -583,6 +854,53 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
             const SizedBox(height: 16),
           ],
           Card(
+            color: _isProtectionActive
+                ? Theme.of(context).colorScheme.primaryContainer
+                : Theme.of(context).colorScheme.errorContainer,
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Protection Status',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Icon(
+                        _isProtectionActive ? Icons.verified_user : Icons.warning_amber_rounded,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(child: Text(_protectionStatusText)),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton.icon(
+                        onPressed: _repairProtectionNow,
+                        icon: const Icon(Icons.build_circle_outlined),
+                        label: const Text('Repair protection'),
+                      ),
+                      OutlinedButton(
+                        onPressed: () async {
+                          await _loadStabilityChecks();
+                          await _refreshMonitoringHealth();
+                        },
+                        child: const Text('Re-check health'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          Card(
             child: Padding(
               padding: const EdgeInsets.all(16),
               child: Column(
@@ -672,49 +990,82 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('OEM Reliability Checklist', style: Theme.of(context).textTheme.titleMedium),
+                  Text('OEM Reliability Verification', style: Theme.of(context).textTheme.titleMedium),
                   const SizedBox(height: 8),
-                  const Text('Complete these device-specific battery/background checks for reliable lock detection:'),
+                  Text(
+                    'Device: ${_deviceManufacturer.toUpperCase()} $_deviceModel',
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    _isTargetOemDevice
+                        ? 'Target OEM detected: run full reliability verification.'
+                        : 'Non-target OEM detected: still complete all reliability checks.',
+                  ),
                   const SizedBox(height: 8),
-                  ..._oemChecklist.keys.map(
-                    (label) => CheckboxListTile(
-                      contentPadding: EdgeInsets.zero,
-                      dense: true,
-                      title: Text(label),
-                      value: _oemChecklist[label],
-                      onChanged: (value) {
-                        setState(() => _oemChecklist[label] = value ?? false);
-                      },
+                  LinearProgressIndicator(
+                    value: _reliabilitySignals.isEmpty
+                        ? 0
+                        : _healthySignalCount / _reliabilitySignals.length,
+                    minHeight: 8,
+                  ),
+                  const SizedBox(height: 6),
+                  Text('Passed $_healthySignalCount/${_reliabilitySignals.length} reliability checks'),
+                  const SizedBox(height: 8),
+                  ..._reliabilitySignals.map((signal) => _ReliabilityRow(signal: signal)),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton(
+                        onPressed: () => _openPermissionSettingsWithRationale('usageStats'),
+                        child: const Text('Fix usage access'),
+                      ),
+                      OutlinedButton(
+                        onPressed: () => _openPermissionSettingsWithRationale('overlay'),
+                        child: const Text('Fix overlay'),
+                      ),
+                      OutlinedButton(
+                        onPressed: () => _openPermissionSettingsWithRationale('accessibility'),
+                        child: const Text('Fix accessibility'),
+                      ),
+                      OutlinedButton(
+                        onPressed: NativeChannelService.openBatteryOptimizationSettings,
+                        child: const Text('Battery optimization settings'),
+                      ),
+                      OutlinedButton(
+                        onPressed: () async {
+                          await _loadPermissions();
+                          await _loadStabilityChecks();
+                        },
+                        child: const Text('Re-run verification'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  const Text('OEM action guide (public launch matrix)'),
+                  const SizedBox(height: 4),
+                  ..._oemGuidance.entries.map(
+                    (entry) => ExpansionTile(
+                      tilePadding: EdgeInsets.zero,
+                      title: Text(entry.key),
+                      children: entry.value
+                          .map(
+                            (step) => Align(
+                              alignment: Alignment.centerLeft,
+                              child: Padding(
+                                padding: const EdgeInsets.only(left: 8, right: 8, bottom: 8),
+                                child: Text('• $step'),
+                              ),
+                            ),
+                          )
+                          .toList(),
                     ),
                   ),
                   const SizedBox(height: 6),
-                  const Text('If locks miss events on OEM devices, verify these settings before opening a support ticket.'),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Release Stability Checks', style: Theme.of(context).textTheme.titleMedium),
-                  const SizedBox(height: 8),
-                  Text(
-                    'Permission toggles: ${_stabilityChecks['permissions_healthy'] == true ? 'Healthy' : 'Needs review'}',
-                  ),
-                  Text(
-                    'Reboot auto-start: ${_stabilityChecks['boot_receiver_enabled'] == true ? 'Configured' : 'Missing'}',
-                  ),
                   Text(
                     'Force-stop behavior: ${_stabilityChecks['force_stop_requires_manual_restart'] == true ? 'Manual restart required by Android policy' : 'Unknown'}',
-                  ),
-                  const SizedBox(height: 8),
-                  OutlinedButton(
-                    onPressed: _loadStabilityChecks,
-                    child: const Text('Re-run stability checks'),
                   ),
                 ],
               ),
@@ -771,6 +1122,46 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
             ),
           ),
           const SizedBox(height: 16),
+          Card(
+            color: Theme.of(context).colorScheme.surfaceContainerHighest,
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Anti-bypass Safeguards', style: Theme.of(context).textTheme.titleMedium),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Force-stop handling: Android can block all apps after force-stop. Open LockIn and tap Repair protection to restore monitoring immediately.',
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Reboot enforcement: Boot receiver is ${_stabilityChecks['boot_receiver_enabled'] == true ? 'configured' : 'not configured'}; if lock does not trigger after reboot, use one-tap repair below.',
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton.icon(
+                        onPressed: _repairProtectionNow,
+                        icon: const Icon(Icons.shield_outlined),
+                        label: const Text('Repair protection now'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: _loadStabilityChecks,
+                        icon: const Icon(Icons.restart_alt),
+                        label: const Text('Re-check reboot readiness'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
           FilledButton.icon(
             onPressed: _startingMonitor || !_hasAllRequiredPermissions ? null : _startMonitoring,
             icon: const Icon(Icons.play_arrow),
@@ -780,6 +1171,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
           OutlinedButton.icon(
             onPressed: () async {
               await NativeChannelService.stopMonitoring();
+              await _refreshMonitoringHealth();
               if (!context.mounted) {
                 return;
               }
@@ -810,6 +1202,11 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   }
 }
 
+enum _PermissionCoachAction {
+  openSettings,
+  refresh,
+}
+
 class _OnboardingStepChip extends StatelessWidget {
   const _OnboardingStepChip({
     required this.label,
@@ -824,6 +1221,43 @@ class _OnboardingStepChip extends StatelessWidget {
     return Chip(
       avatar: Icon(done ? Icons.check_circle : Icons.radio_button_unchecked, size: 16),
       label: Text(label),
+    );
+  }
+}
+
+class _ReliabilitySignal {
+  const _ReliabilitySignal({
+    required this.label,
+    required this.healthy,
+    required this.detail,
+  });
+
+  final String label;
+  final bool healthy;
+  final String detail;
+}
+
+class _ReliabilityRow extends StatelessWidget {
+  const _ReliabilityRow({required this.signal});
+
+  final _ReliabilitySignal signal;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = signal.healthy ? Colors.green : Theme.of(context).colorScheme.error;
+    return ListTile(
+      dense: true,
+      contentPadding: EdgeInsets.zero,
+      leading: Icon(
+        signal.healthy ? Icons.check_circle : Icons.error_outline,
+        color: color,
+      ),
+      title: Text(signal.label),
+      subtitle: Text(signal.detail),
+      trailing: Text(
+        signal.healthy ? 'PASS' : 'FAIL',
+        style: TextStyle(color: color, fontWeight: FontWeight.w600),
+      ),
     );
   }
 }

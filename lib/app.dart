@@ -1,14 +1,21 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'core/i18n/app_strings.dart';
 import 'core/services/billing_service.dart';
+import 'core/services/launch_metrics_service.dart';
 import 'core/services/native_channel_service.dart';
 import 'core/services/sync_queue_service.dart';
-import 'features/home/presentation/home_dashboard_screen.dart';
+import 'core/theme/app_theme.dart';
+import 'features/home/presentation/home_modern_dashboard.dart';
 import 'features/locked_apps/presentation/locked_apps_screen.dart';
 import 'features/notes/presentation/notes_screen.dart';
 import 'features/quiz/presentation/quiz_unlock_screen.dart';
 import 'features/statistics/presentation/statistics_screen.dart';
+import 'features/trust/presentation/data_trust_center_screen.dart';
 import 'features/upload/presentation/study_upload_screen.dart';
 
 class LockInApp extends StatelessWidget {
@@ -18,11 +25,16 @@ class LockInApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
-      title: 'LockIn: Study before scroll',
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
-        useMaterial3: true,
-      ),
+      locale: const Locale('en'),
+      onGenerateTitle: (context) => AppStrings.of(context).tr('appTitle'),
+      theme: AppTheme.lightTheme,
+      supportedLocales: AppStrings.supportedLocales,
+      localizationsDelegates: const [
+        AppStrings.delegate,
+        GlobalMaterialLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+      ],
       home: const RootNavigationScreen(),
     );
   }
@@ -35,15 +47,19 @@ class RootNavigationScreen extends StatefulWidget {
   State<RootNavigationScreen> createState() => _RootNavigationScreenState();
 }
 
-class _RootNavigationScreenState extends State<RootNavigationScreen> {
+class _RootNavigationScreenState extends State<RootNavigationScreen>
+    with WidgetsBindingObserver {
   static const _uploadHintDismissedKey = 'upload_hint_dismissed';
   static const _guidedSetupCompletedKey = 'guided_setup_completed';
 
   int _index = 0;
-  bool _handledInitialLockRequest = false;
+  bool _consumingLockRequest = false;
   bool _showUploadHint = false;
   bool _guidedSetupActive = false;
   bool _guidedSetupCompleted = false;
+  final Stopwatch _startupStopwatch = Stopwatch();
+  bool _startupLogged = false;
+  Timer? _lockRequestPoller;
 
   List<Widget> get _screens => [
         HomeDashboardScreen(
@@ -58,15 +74,68 @@ class _RootNavigationScreenState extends State<RootNavigationScreen> {
         const NotesScreen(),
         const LockedAppsScreen(),
         const StatisticsScreen(),
+        const DataTrustCenterScreen(),
       ];
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _startupStopwatch.start();
     BillingService.initialize();
     SyncQueueService.instance.initialize();
     _loadUploadHintState();
     _loadGuidedSetupState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _recordStartupTimeIfNeeded();
+      _consumePendingLockRequest();
+    });
+    _startLockRequestPolling();
+  }
+
+  @override
+  void dispose() {
+    _stopLockRequestPolling();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _startLockRequestPolling();
+      _consumePendingLockRequest();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.detached) {
+      _stopLockRequestPolling();
+    }
+  }
+
+  void _startLockRequestPolling() {
+    _lockRequestPoller?.cancel();
+    _lockRequestPoller = Timer.periodic(
+      const Duration(milliseconds: 800),
+      (_) => _consumePendingLockRequest(),
+    );
+  }
+
+  void _stopLockRequestPolling() {
+    _lockRequestPoller?.cancel();
+    _lockRequestPoller = null;
+  }
+
+  Future<void> _recordStartupTimeIfNeeded() async {
+    if (_startupLogged) {
+      return;
+    }
+    _startupLogged = true;
+    if (_startupStopwatch.isRunning) {
+      _startupStopwatch.stop();
+    }
+    await LaunchMetricsService.markStartupCompleted(
+      startupMs: _startupStopwatch.elapsedMilliseconds,
+    );
   }
 
   Future<void> _loadUploadHintState() async {
@@ -202,43 +271,43 @@ class _RootNavigationScreenState extends State<RootNavigationScreen> {
     }
   }
 
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _consumeLockRequestOnce();
-  }
-
-  Future<void> _consumeLockRequestOnce() async {
-    if (_handledInitialLockRequest) {
+  Future<void> _consumePendingLockRequest() async {
+    if (_consumingLockRequest) {
       return;
     }
-    _handledInitialLockRequest = true;
+    _consumingLockRequest = true;
 
-    final payload = await NativeChannelService.consumePendingLockRequest();
-    if (!mounted || payload == null || payload['showLockOverlay'] != true) {
-      return;
-    }
+    try {
+      final payload = await NativeChannelService.consumePendingLockRequest();
+      if (!mounted || payload == null || payload['showLockOverlay'] != true) {
+        return;
+      }
 
-    final packageName = (payload['lockedPackage'] as String?) ?? '';
-    final requiredCorrectAnswers = (payload['requiredCorrectAnswers'] as int?) ?? 3;
+      final packageName = (payload['lockedPackage'] as String?) ?? '';
+      final requiredCorrectAnswers =
+          (payload['requiredCorrectAnswers'] as int?) ?? 3;
 
-    if (packageName.isEmpty) {
-      return;
-    }
+      if (packageName.isEmpty) {
+        return;
+      }
 
-    await Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => QuizUnlockScreen(
-          packageName: packageName,
-          requiredCorrectAnswers: requiredCorrectAnswers,
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => QuizUnlockScreen(
+            packageName: packageName,
+            requiredCorrectAnswers: requiredCorrectAnswers,
+          ),
+          fullscreenDialog: true,
         ),
-        fullscreenDialog: true,
-      ),
-    );
+      );
+    } finally {
+      _consumingLockRequest = false;
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    final t = AppStrings.of(context);
     return Scaffold(
       body: IndexedStack(
         index: _index,
@@ -247,12 +316,23 @@ class _RootNavigationScreenState extends State<RootNavigationScreen> {
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
         onDestinationSelected: _onDestinationSelected,
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.home_outlined), label: 'Home'),
-          NavigationDestination(icon: Icon(Icons.upload_file_outlined), label: 'Upload'),
-          NavigationDestination(icon: Icon(Icons.note_alt_outlined), label: 'Notes'),
-          NavigationDestination(icon: Icon(Icons.lock_outline), label: 'Locked Apps'),
-          NavigationDestination(icon: Icon(Icons.bar_chart_outlined), label: 'Stats'),
+        destinations: [
+          NavigationDestination(
+              icon: const Icon(Icons.home_rounded), label: t.tr('navHome')),
+          NavigationDestination(
+              icon: const Icon(Icons.upload_file_rounded),
+              label: t.tr('navUpload')),
+          NavigationDestination(
+              icon: const Icon(Icons.note_alt_rounded),
+              label: t.tr('navNotes')),
+          NavigationDestination(
+              icon: const Icon(Icons.app_blocking_rounded),
+              label: t.tr('navLockedApps')),
+          NavigationDestination(
+              icon: const Icon(Icons.query_stats_rounded),
+              label: t.tr('navStats')),
+          NavigationDestination(
+              icon: const Icon(Icons.shield_rounded), label: t.tr('navTrust')),
         ],
       ),
     );

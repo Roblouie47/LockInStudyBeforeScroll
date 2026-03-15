@@ -234,12 +234,56 @@ class MonitoringDiagnosticsModel {
   }
 }
 
+class MonitoringHealthModel {
+  MonitoringHealthModel({
+    required this.isRunning,
+    required this.lastHeartbeatAtMs,
+  });
+
+  final bool isRunning;
+  final int lastHeartbeatAtMs;
+
+  DateTime? get lastHeartbeatAt {
+    if (lastHeartbeatAtMs <= 0) {
+      return null;
+    }
+    return DateTime.fromMillisecondsSinceEpoch(lastHeartbeatAtMs);
+  }
+
+  bool isHealthy({Duration maxHeartbeatAge = const Duration(seconds: 20)}) {
+    if (!isRunning) {
+      return false;
+    }
+    final heartbeat = lastHeartbeatAt;
+    if (heartbeat == null) {
+      return false;
+    }
+    final age = DateTime.now().difference(heartbeat);
+    return age <= maxHeartbeatAge;
+  }
+
+  factory MonitoringHealthModel.fromMap(Map<String, Object?> map) {
+    return MonitoringHealthModel(
+      isRunning: (map['is_running'] as bool?) ?? false,
+      lastHeartbeatAtMs: (map['last_heartbeat_at_ms'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
 class LaunchSuccessMetricsModel {
   LaunchSuccessMetricsModel({
     required this.day1ActivationRate,
     required this.firstSessionSuccessRate,
     required this.crashFreeUsersRate,
     required this.anrRate,
+    required this.crashFreeUsersTarget,
+    required this.anrTargetMax,
+    required this.startupBudgetMs,
+    required this.averageStartupTimeMs,
+    required this.p95StartupTimeMs,
+    required this.longSessionMemoryP95Mb,
+    required this.longSessionBatteryDrainPerHour,
+    required this.sampledSessionCount,
     required this.retention7DayPaidRate,
     required this.refundRate,
     required this.topRefundReasons,
@@ -251,11 +295,25 @@ class LaunchSuccessMetricsModel {
   final double firstSessionSuccessRate;
   final double crashFreeUsersRate;
   final double anrRate;
+  final double crashFreeUsersTarget;
+  final double anrTargetMax;
+  final int startupBudgetMs;
+  final double averageStartupTimeMs;
+  final double p95StartupTimeMs;
+  final double longSessionMemoryP95Mb;
+  final double longSessionBatteryDrainPerHour;
+  final int sampledSessionCount;
   final double retention7DayPaidRate;
   final double refundRate;
   final List<String> topRefundReasons;
   final List<String> averageRatingTrend;
   final List<String> topComplaintThemes;
+
+  bool get isCrashFreeTargetMet => crashFreeUsersRate >= crashFreeUsersTarget;
+
+  bool get isAnrTargetMet => anrRate < anrTargetMax;
+
+  bool get isStartupBudgetMet => p95StartupTimeMs <= startupBudgetMs;
 }
 
 class SyncQueueItem {

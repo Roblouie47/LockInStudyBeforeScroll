@@ -1,35 +1,202 @@
 package com.lockin.app.overlay
 
 import android.app.Activity
-import android.content.Intent
 import android.os.Bundle
+import android.view.View
 import android.widget.Button
 import android.widget.TextView
-import com.lockin.app.MainActivity
+import android.widget.Toast
 import com.lockin.app.R
+import com.lockin.app.data.LockInRepository
+import com.lockin.app.service.LockedAppsStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import java.time.Instant
+import kotlin.random.Random
 
 class LockOverlayActivity : Activity() {
+    private data class Challenge(
+        val prompt: String,
+        val options: List<String>,
+        val correctIndex: Int,
+    )
+
+    private lateinit var packageNameTarget: String
+    private var requiredCorrectAnswers: Int = 1
+    private var relockIntervalMinutes: Int = 2
+    private var quizType: String = "true_false"
+    private var correctCount: Int = 0
+
+    private lateinit var questionText: TextView
+    private lateinit var progressText: TextView
+    private lateinit var answerA: Button
+    private lateinit var answerB: Button
+    private lateinit var answerC: Button
+    private var currentChallenge: Challenge? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_lock_overlay)
 
-        val packageName = intent.getStringExtra("locked_package") ?: "Unknown App"
+        packageNameTarget = intent.getStringExtra("locked_package") ?: "Unknown App"
+        requiredCorrectAnswers = intent.getIntExtra("required_correct_answers", 1).coerceIn(1, 10)
+        relockIntervalMinutes = intent.getIntExtra("relock_interval_minutes", 2).coerceIn(1, 60)
+        quizType = (intent.getStringExtra("quiz_type") ?: "true_false").trim().lowercase()
+
+        questionText = findViewById(R.id.questionText)
+        progressText = findViewById(R.id.progressText)
+        answerA = findViewById(R.id.answerA)
+        answerB = findViewById(R.id.answerB)
+        answerC = findViewById(R.id.answerC)
 
         findViewById<TextView>(R.id.lockMessage).text =
-            "$packageName is locked. Answer study questions to continue."
+            "$packageNameTarget is locked. Answer $requiredCorrectAnswers question(s) to continue."
 
-        findViewById<Button>(R.id.openQuizButton).setOnClickListener {
-            val intent = Intent(this, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                putExtra("open_quiz", true)
-                putExtra("locked_package", packageName)
-            }
-            startActivity(intent)
-            finish()
-        }
+        bindChallenge(nextChallengeByType())
+        updateProgressText()
 
         findViewById<Button>(R.id.backButton).setOnClickListener {
             finish()
         }
+
+        answerA.setOnClickListener { checkAnswer(0) }
+        answerB.setOnClickListener { checkAnswer(1) }
+        answerC.setOnClickListener { checkAnswer(2) }
+    }
+
+    private fun nextChallengeMath(): Challenge {
+        val left = Random.nextInt(2, 16)
+        val right = Random.nextInt(2, 12)
+        val useMultiply = Random.nextBoolean()
+        val prompt = if (useMultiply) {
+            "What is $left x $right?"
+        } else {
+            "What is $left + $right?"
+        }
+        val correct = if (useMultiply) left * right else left + right
+
+        val delta1 = Random.nextInt(1, 4)
+        val delta2 = Random.nextInt(4, 8)
+        val wrong1 = (correct + delta1)
+        val wrong2 = (correct - delta2).coerceAtLeast(0)
+        val choices = listOf(correct, wrong1, wrong2).shuffled()
+        val correctIndex = choices.indexOf(correct)
+        return Challenge(
+            prompt = prompt,
+            options = choices.map { it.toString() },
+            correctIndex = correctIndex,
+        )
+    }
+
+    private fun nextChallengeTrueFalse(): Challenge {
+        val left = Random.nextInt(2, 16)
+        val right = Random.nextInt(2, 12)
+        val expected = left + right
+        val shown = if (Random.nextBoolean()) expected else expected + Random.nextInt(1, 4)
+        val isTrue = shown == expected
+        return Challenge(
+            prompt = "True or False: $left + $right = $shown",
+            options = listOf("True", "False"),
+            correctIndex = if (isTrue) 0 else 1,
+        )
+    }
+
+    private fun nextChallengeIdentification(): Challenge {
+        val left = Random.nextInt(4, 15)
+        val right = Random.nextInt(2, 10)
+        val total = left + right
+        val prompt = "Identify the missing value: $left + ? = $total"
+        val correct = right
+        val options = listOf(
+            correct,
+            (correct + Random.nextInt(1, 3)).coerceAtMost(20),
+            (correct - Random.nextInt(1, 3)).coerceAtLeast(1),
+        ).shuffled()
+        return Challenge(
+            prompt = prompt,
+            options = options.map { it.toString() },
+            correctIndex = options.indexOf(correct),
+        )
+    }
+
+    private fun nextChallengeEvaluation(): Challenge {
+        val prompt = "Evaluation: What is the best next step when you open a locked distractor app?"
+        val options = listOf(
+            "Answer the unlock quiz first",
+            "Keep scrolling and ignore study goals",
+            "Disable lock protection immediately",
+        )
+        return Challenge(prompt = prompt, options = options, correctIndex = 0)
+    }
+
+    private fun nextChallengeFlashcard(): Challenge {
+        val prompt = "Flashcard: Which choice best matches 'streak' in LockIn?"
+        val options = listOf(
+            "Consecutive days with study activity",
+            "The number of installed apps",
+            "How bright the screen is",
+        )
+        return Challenge(prompt = prompt, options = options, correctIndex = 0)
+    }
+
+    private fun nextChallengeByType(): Challenge {
+        return when (quizType) {
+            "true_false" -> nextChallengeTrueFalse()
+            "identification" -> nextChallengeIdentification()
+            "evaluation" -> nextChallengeEvaluation()
+            "flashcard" -> nextChallengeFlashcard()
+            else -> nextChallengeMath()
+        }
+    }
+
+    private fun bindChallenge(challenge: Challenge) {
+        currentChallenge = challenge
+        questionText.text = challenge.prompt
+        answerA.text = challenge.options[0]
+        answerB.text = challenge.options[1]
+        if (challenge.options.size >= 3) {
+            answerC.visibility = View.VISIBLE
+            answerC.text = challenge.options[2]
+        } else {
+            answerC.visibility = View.GONE
+        }
+    }
+
+    private fun checkAnswer(selectedIndex: Int) {
+        val challenge = currentChallenge ?: return
+        if (selectedIndex == challenge.correctIndex) {
+            correctCount += 1
+            if (correctCount >= requiredCorrectAnswers) {
+                grantTemporaryUnlock()
+                Toast.makeText(
+                    this,
+                    "Unlocked for $relockIntervalMinutes minute(s)",
+                    Toast.LENGTH_SHORT,
+                ).show()
+                finish()
+                return
+            }
+
+            updateProgressText()
+            Toast.makeText(this, "Correct. Keep going!", Toast.LENGTH_SHORT).show()
+            bindChallenge(nextChallengeByType())
+            return
+        }
+
+        Toast.makeText(this, "Not quite. Try one more.", Toast.LENGTH_SHORT).show()
+        bindChallenge(nextChallengeByType())
+    }
+
+    private fun updateProgressText() {
+        progressText.text = "Progress: $correctCount/$requiredCorrectAnswers correct"
+    }
+
+    private fun grantTemporaryUnlock() {
+        val untilIso = Instant.now().plusSeconds(relockIntervalMinutes * 60L).toString()
+        runBlocking(Dispatchers.IO) {
+            LockInRepository(this@LockOverlayActivity)
+                .setTemporaryUnlock(packageNameTarget, untilIso)
+        }
+        LockedAppsStore.setTemporaryUnlock(packageNameTarget, untilIso)
     }
 }

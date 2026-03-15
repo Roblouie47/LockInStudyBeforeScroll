@@ -8,6 +8,8 @@ import android.provider.Settings
 import android.view.accessibility.AccessibilityManager
 
 object PermissionUtils {
+    private val criticalPermissionKeys = setOf("usageStats", "overlay")
+
     fun permissionStatus(context: Context): Map<String, Boolean> {
         return mapOf(
             "usageStats" to hasUsageStatsPermission(context),
@@ -20,6 +22,7 @@ object PermissionUtils {
         return permissionStatus(context)
             .filterValues { granted -> !granted }
             .keys
+            .filter { key -> key in criticalPermissionKeys }
             .toList()
     }
 

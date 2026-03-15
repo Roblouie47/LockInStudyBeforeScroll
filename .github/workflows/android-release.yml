@@ -72,9 +72,15 @@ jobs:
       - name: Prepare Android release keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        shell: bash
         run: |
+          set -euo pipefail
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/ci-release-keystore.jks
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/ci-release-keystore.jks
+            if [ ! -s android/ci-release-keystore.jks ]; then
+              echo "Keystore decode failed: output file is empty."
+              exit 1
+            fi
             echo "HAS_ANDROID_KEYSTORE=true" >> "$GITHUB_ENV"
           else
             echo "HAS_ANDROID_KEYSTORE=false" >> "$GITHUB_ENV"
@@ -150,8 +156,18 @@ jobs:
       - name: Prepare Android release keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        shell: bash
         run: |
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/ci-release-keystore.jks
+          set -euo pipefail
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "Missing ANDROID_KEYSTORE_BASE64 secret. Cannot publish signed release."
+            exit 1
+          fi
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/ci-release-keystore.jks
+          if [ ! -s android/ci-release-keystore.jks ]; then
+            echo "Keystore decode failed: output file is empty."
+            exit 1
+          fi
 
       - name: Build AAB for publishing
         env:

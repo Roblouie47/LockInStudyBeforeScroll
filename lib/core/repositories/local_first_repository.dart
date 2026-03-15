@@ -41,6 +41,19 @@ class LocalFirstRepository {
     return noteId;
   }
 
+  Future<int> replaceNote({
+    required int existingId,
+    required String title,
+    required String content,
+  }) async {
+    final newId = await saveManualNote(
+      title: title,
+      content: content,
+    );
+    await deleteNote(existingId);
+    return newId;
+  }
+
   Future<void> deleteNote(int id) async {
     await _database.deleteNote(id);
     await _syncQueue.enqueueChange(

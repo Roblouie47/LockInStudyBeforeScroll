@@ -21,4 +21,7 @@ interface QuestionDao {
                 """
         )
         suspend fun getQuestions(noteId: Int?, difficulty: String?, sourceFile: String?): List<QuestionEntity>
+
+        @Query("DELETE FROM Questions WHERE source_file = :sourceFile")
+        suspend fun deleteBySourceFile(sourceFile: String)
 }

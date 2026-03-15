@@ -1,5 +1,7 @@
 import '../db/database_helper.dart';
 import '../models/models.dart';
+import '../models/quiz_type.dart';
+import 'file_text_extraction_service.dart';
 import 'native_channel_service.dart';
 import 'quiz_generator_service.dart';
 
@@ -36,12 +38,14 @@ class NoteToQuizService {
     String? filePath,
     String difficulty = 'medium',
     bool exactMode = false,
+    Set<QuizType> quizTypes = const {},
   }) async {
     final inputText = (rawNoteText ?? '').trim();
 
     String content = inputText;
     if (content.isEmpty && filePath != null && filePath.trim().isNotEmpty) {
-      content = await NativeChannelService.extractTextFromFile(filePath.trim());
+      content =
+          await FileTextExtractionService.extractTextFromFile(filePath.trim());
     }
 
     if (content.trim().isEmpty) {
@@ -50,8 +54,10 @@ class NoteToQuizService {
 
     _assertSourceQuality(content);
 
-    final sourceType = _resolveSourceType(filePath: filePath, hasRawText: inputText.isNotEmpty);
+    final sourceType = _resolveSourceType(
+        filePath: filePath, hasRawText: inputText.isNotEmpty);
     final normalizedDifficulty = exactMode ? 'exact' : difficulty.toLowerCase();
+    final normalizedQuizTypes = quizTypes.isEmpty ? allQuizTypes() : quizTypes;
     final sourceFileName = _extractFileName(filePath);
 
     if (sourceFileName != null) {
@@ -74,7 +80,8 @@ class NoteToQuizService {
       ),
     );
 
-    final nativeGenerated = await NativeChannelService.generateQuestionsFromText(
+    final nativeGenerated =
+        await NativeChannelService.generateQuestionsFromText(
       noteId: noteId,
       noteText: content,
       targetCount: _minimumQuestionCount + 2,
@@ -92,6 +99,9 @@ class NoteToQuizService {
         noteId: noteId,
         noteText: content,
         targetCount: _minimumQuestionCount + 2,
+        quizTypes: normalizedQuizTypes,
+        difficulty: normalizedDifficulty,
+        sourceFile: sourceFileName,
       );
       questions = [
         ...questions,
@@ -117,6 +127,9 @@ class NoteToQuizService {
         noteId: noteId,
         noteText: content,
         targetCount: _minimumQuestionCount + 2,
+        quizTypes: normalizedQuizTypes,
+        difficulty: normalizedDifficulty,
+        sourceFile: sourceFileName,
       );
       questions = _applyQualityFilter(
         _filterDuplicateQuestions([
@@ -143,6 +156,7 @@ class NoteToQuizService {
         existing: questions,
         difficulty: normalizedDifficulty,
         sourceFile: sourceFileName,
+        quizTypes: normalizedQuizTypes,
       );
       questions = _applyQualityFilter(
         _filterDuplicateQuestions([...questions, ...topup]),
@@ -177,7 +191,8 @@ class NoteToQuizService {
         .where((w) => w.length >= 4)
         .toSet();
 
-    if (words.length < _minimumWordCount || distinctTerms.length < _minimumDistinctTerms) {
+    if (words.length < _minimumWordCount ||
+        distinctTerms.length < _minimumDistinctTerms) {
       throw StateError(
         'Source content is too short or repetitive for high-quality quiz generation. Add more detailed notes and try again.',
       );
@@ -222,9 +237,7 @@ class NoteToQuizService {
     if (input.isEmpty) {
       return 0;
     }
-    final total = input
-        .map(_questionQualityScore)
-        .reduce((a, b) => a + b);
+    final total = input.map(_questionQualityScore).reduce((a, b) => a + b);
     return total / input.length;
   }
 
@@ -285,12 +298,16 @@ class NoteToQuizService {
       }
     }
 
-    return comparisons == 0 ? 0.0 : (dissimilarity / comparisons).clamp(0.0, 1.0);
+    return comparisons == 0
+        ? 0.0
+        : (dissimilarity / comparisons).clamp(0.0, 1.0);
   }
 
   double _jaccardSimilarity(String a, String b) {
-    final sa = a.split(RegExp(r'[^a-z0-9]+')).where((e) => e.isNotEmpty).toSet();
-    final sb = b.split(RegExp(r'[^a-z0-9]+')).where((e) => e.isNotEmpty).toSet();
+    final sa =
+        a.split(RegExp(r'[^a-z0-9]+')).where((e) => e.isNotEmpty).toSet();
+    final sb =
+        b.split(RegExp(r'[^a-z0-9]+')).where((e) => e.isNotEmpty).toSet();
     if (sa.isEmpty && sb.isEmpty) {
       return 1.0;
     }
@@ -309,8 +326,10 @@ class NoteToQuizService {
     required List<QuestionModel> existing,
     required String difficulty,
     required String? sourceFile,
+    required Set<QuizType> quizTypes,
   }) {
-    final existingKeys = existing.map((q) => _normalizeQuestion(q.question)).toSet();
+    final existingKeys =
+        existing.map((q) => _normalizeQuestion(q.question)).toSet();
     final terms = noteText
         .split(RegExp(r'[^A-Za-z0-9+]'))
         .map((e) => e.trim())
@@ -326,17 +345,13 @@ class NoteToQuizService {
     }
 
     var pointer = 0;
+    final typeCycle =
+        quizTypes.isEmpty ? QuizType.values : quizTypes.toList(growable: false);
+
     while (existing.length + out.length < _minimumQuestionCount &&
         pointer < terms.length * 3) {
       final answer = terms[pointer % terms.length];
       pointer++;
-
-      final questionText =
-          'Select the key term from your notes that best matches this concept: $answer';
-      final key = _normalizeQuestion(questionText);
-      if (existingKeys.contains(key) || out.any((q) => _normalizeQuestion(q.question) == key)) {
-        continue;
-      }
 
       final distractors = terms
           .where((e) => e.toLowerCase() != answer.toLowerCase())
@@ -349,14 +364,67 @@ class NoteToQuizService {
         continue;
       }
 
-      final options = [answer, distractors[0], distractors[1], distractors[2]]..shuffle();
-      final correctIndex = options.indexOf(answer);
+      final selectedType = typeCycle[out.length % typeCycle.length];
+
+      late final String questionTextByType;
+      late final List<String> optionsByType;
+      late final String correctAnswer;
+
+      switch (selectedType) {
+        case QuizType.identification:
+          questionTextByType =
+              'Identify the key term from your notes that best matches this concept: $answer';
+          optionsByType = [
+            answer,
+            distractors[0],
+            distractors[1],
+            distractors[2]
+          ]..shuffle();
+          correctAnswer = answer;
+          break;
+        case QuizType.evaluation:
+          questionTextByType =
+              'Which statement is the best evaluation of "$answer" based on your notes?';
+          optionsByType = [
+            '$answer is directly supported by your source notes.',
+            '$answer is unrelated to your source notes.',
+            '$answer is only a formatting artifact.',
+            '$answer appears as a random typo with no meaning.',
+          ]..shuffle();
+          correctAnswer = '$answer is directly supported by your source notes.';
+          break;
+        case QuizType.trueFalse:
+          questionTextByType =
+              'True or False: $answer is a key term in your current notes.';
+          optionsByType = const ['True', 'False'];
+          correctAnswer = 'True';
+          break;
+        case QuizType.flashcard:
+          questionTextByType =
+              'Flashcard: Which key term best matches this clue? "$answer"';
+          optionsByType = [
+            answer,
+            distractors[0],
+            distractors[1],
+            distractors[2]
+          ]..shuffle();
+          correctAnswer = answer;
+          break;
+      }
+
+      final key = _normalizeQuestion(questionTextByType);
+      if (existingKeys.contains(key) ||
+          out.any((q) => _normalizeQuestion(q.question) == key)) {
+        continue;
+      }
+
+      final correctIndex = optionsByType.indexOf(correctAnswer);
 
       out.add(
         QuestionModel(
           noteId: noteId,
-          question: questionText,
-          options: options,
+          question: questionTextByType,
+          options: optionsByType,
           correctIndex: correctIndex,
           difficulty: difficulty,
           sourceFile: sourceFile,
@@ -367,7 +435,8 @@ class NoteToQuizService {
     return out;
   }
 
-  String _resolveSourceType({required String? filePath, required bool hasRawText}) {
+  String _resolveSourceType(
+      {required String? filePath, required bool hasRawText}) {
     if (hasRawText) {
       return 'manual';
     }

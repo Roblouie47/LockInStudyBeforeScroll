@@ -2,29 +2,65 @@ package com.lockin.app.util
 
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
+import org.apache.poi.xslf.usermodel.XSLFGroupShape
+import org.apache.poi.xslf.usermodel.XSLFShape
 import org.apache.poi.xslf.usermodel.XSLFTextShape
 import org.apache.poi.xslf.usermodel.XMLSlideShow
 import org.apache.poi.xwpf.usermodel.XWPFDocument
 import java.io.File
 import java.io.FileInputStream
+import java.nio.charset.Charset
+import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.zip.ZipException
 
 object DocumentTextExtractor {
-    fun extract(path: String): String {
-        val file = File(path)
-        if (!file.exists()) {
-            return ""
-        }
+    private const val MAX_PLAIN_TEXT_BYTES = 5 * 1024 * 1024
 
-        val ext = file.extension.lowercase(Locale.US)
-        return when (ext) {
-            "txt", "md" -> file.readText()
-            "pdf" -> extractPdf(file)
-            "docx" -> extractDocx(file)
-            "pptx" -> extractPptx(file)
-            else -> file.readText()
-        }.sanitize()
+    fun extract(path: String): String {
+        return try {
+            val file = File(path)
+            if (!file.exists() || !file.isFile) {
+                return ""
+            }
+
+            val ext = file.extension.lowercase(Locale.US)
+            when (ext) {
+                "txt", "md" -> extractPlainText(file)
+                "pdf" -> extractPdf(file)
+                "docx" -> extractDocx(file)
+                "pptx" -> extractPptx(file)
+                else -> extractPlainText(file)
+            }.sanitize()
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    private fun extractPlainText(file: File): String {
+        return try {
+            if (file.length() > MAX_PLAIN_TEXT_BYTES) {
+                ""
+            } else {
+                val bytes = file.readBytes()
+                val candidates = listOf(
+                    StandardCharsets.UTF_8,
+                    StandardCharsets.UTF_16,
+                    StandardCharsets.UTF_16LE,
+                    StandardCharsets.UTF_16BE,
+                    Charset.forName("windows-1252"),
+                    StandardCharsets.ISO_8859_1
+                )
+                candidates
+                    .mapNotNull { charset ->
+                        runCatching { bytes.toString(charset).trim() }.getOrNull()
+                    }
+                    .maxByOrNull { it.length }
+                    ?: ""
+            }
+        } catch (_: Exception) {
+            ""
+        }
     }
 
     private fun extractPdf(file: File): String {
@@ -41,7 +77,31 @@ object DocumentTextExtractor {
         return try {
             FileInputStream(file).use { input ->
                 XWPFDocument(input).use { doc ->
-                    doc.paragraphs.joinToString("\n") { it.text }
+                    buildString {
+                        doc.paragraphs
+                            .mapNotNull { it.text?.trim() }
+                            .filter { it.isNotEmpty() }
+                            .forEach { appendLine(it) }
+
+                        doc.tables
+                            .flatMap { table -> table.rows }
+                            .flatMap { row -> row.tableCells }
+                            .mapNotNull { it.text?.trim() }
+                            .filter { it.isNotEmpty() }
+                            .forEach { appendLine(it) }
+
+                        doc.headerList
+                            .flatMap { it.paragraphs }
+                            .mapNotNull { it.text?.trim() }
+                            .filter { it.isNotEmpty() }
+                            .forEach { appendLine(it) }
+
+                        doc.footerList
+                            .flatMap { it.paragraphs }
+                            .mapNotNull { it.text?.trim() }
+                            .filter { it.isNotEmpty() }
+                            .forEach { appendLine(it) }
+                    }
                 }
             }
         } catch (_: ZipException) {
@@ -56,9 +116,10 @@ object DocumentTextExtractor {
             FileInputStream(file).use { input ->
                 XMLSlideShow(input).use { slideshow ->
                     slideshow.slides.joinToString("\n") { slide ->
-                        slide.shapes.joinToString("\n") { shape ->
-                            (shape as? XSLFTextShape)?.text ?: ""
-                        }
+                        slide.shapes
+                            .flatMap { shape -> extractShapeTexts(shape) }
+                            .filter { it.isNotBlank() }
+                            .joinToString("\n")
                     }
                 }
             }
@@ -67,9 +128,18 @@ object DocumentTextExtractor {
         }
     }
 
+    private fun extractShapeTexts(shape: XSLFShape): List<String> {
+        return when (shape) {
+            is XSLFTextShape -> listOf(shape.text ?: "")
+            is XSLFGroupShape -> shape.shapes.flatMap { extractShapeTexts(it) }
+            else -> emptyList()
+        }
+    }
+
     private fun String.sanitize(): String {
         return replace("\u0000", "")
-            .replace(Regex("\\s+"), " ")
+            .replace(Regex("[\\t\\x0B\\f\\r ]+"), " ")
+            .replace(Regex("\\n{3,}"), "\n\n")
             .trim()
     }
 }

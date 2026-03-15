@@ -20,11 +20,26 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import java.util.concurrent.atomic.AtomicLong
 
 class ForegroundAppMonitorService : Service() {
     companion object {
         private const val CHANNEL_ID = "lockin_monitor_channel"
         private const val NOTIFICATION_ID = 1001
+
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+
+        private val lastHeartbeatAtMs = AtomicLong(0L)
+
+        fun currentHealthSnapshot(): Map<String, Any?> {
+            val heartbeat = lastHeartbeatAtMs.get()
+            return mapOf(
+                "is_running" to isRunning,
+                "last_heartbeat_at_ms" to heartbeat,
+            )
+        }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -36,6 +51,7 @@ class ForegroundAppMonitorService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        isRunning = true
         hydrateLockStore()
         startAsForegroundService()
         lastEventTime = System.currentTimeMillis() - 1000L
@@ -43,6 +59,7 @@ class ForegroundAppMonitorService : Service() {
             while (isActive) {
                 detectForegroundApp()
                 MonitoringDiagnostics.recordLoop(pollDelayMs)
+                lastHeartbeatAtMs.set(System.currentTimeMillis())
                 delay(pollDelayMs)
             }
         }
@@ -75,7 +92,7 @@ class ForegroundAppMonitorService : Service() {
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("LockIn protection is active")
             .setContentText("Blocking distracting apps until quiz unlock")
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(android.R.drawable.ic_lock_lock)
             .setOngoing(true)
             .build()
         startForeground(NOTIFICATION_ID, notification)
@@ -101,7 +118,8 @@ class ForegroundAppMonitorService : Service() {
     private fun detectForegroundApp() {
         val manager = getSystemService(USAGE_STATS_SERVICE) as UsageStatsManager
         val now = System.currentTimeMillis()
-        val events = manager.queryEvents(lastEventTime, now)
+        val queryStart = (lastEventTime - 1500L).coerceAtLeast(now - 12_000L)
+        val events = manager.queryEvents(queryStart, now)
         var currentPackage: String? = null
         val event = UsageEvents.Event()
 
@@ -141,6 +159,7 @@ class ForegroundAppMonitorService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        isRunning = false
         scope.cancel()
         super.onDestroy()
     }

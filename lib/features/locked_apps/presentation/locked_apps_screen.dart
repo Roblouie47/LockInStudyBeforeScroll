@@ -1,12 +1,76 @@
 import 'package:device_apps/device_apps.dart';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'dart:convert';
 
 import '../../../../core/db/database_helper.dart';
 import '../../../../core/models/models.dart';
+import '../../../../core/models/quiz_type.dart';
 import '../../../../core/services/billing_service.dart';
 import '../../../../core/services/native_channel_service.dart';
 import '../../../../core/services/sync_queue_service.dart';
+
+class _LockRuleConfig {
+  const _LockRuleConfig({
+    required this.requiredCorrectAnswers,
+    required this.relockIntervalMinutes,
+    required this.quizTypeId,
+  });
+
+  static const _defaultRequiredCorrectAnswers = 1;
+  static const _defaultRelockIntervalMinutes = 2;
+  static const _defaultQuizTypeId = 'true_false';
+
+  final int requiredCorrectAnswers;
+  final int relockIntervalMinutes;
+  final String quizTypeId;
+
+  static const defaultValue = _LockRuleConfig(
+    requiredCorrectAnswers: _defaultRequiredCorrectAnswers,
+    relockIntervalMinutes: _defaultRelockIntervalMinutes,
+    quizTypeId: _defaultQuizTypeId,
+  );
+
+  String get quizTypeLabel =>
+      QuizTypeX.fromId(quizTypeId)?.label ?? 'True/False';
+
+  Map<String, dynamic> toMap() {
+    return {
+      'requiredCorrectAnswers': requiredCorrectAnswers,
+      'relockIntervalMinutes': relockIntervalMinutes,
+      'quizType': quizTypeId,
+    };
+  }
+
+  factory _LockRuleConfig.fromMap(Map<String, dynamic> map) {
+    final required = (map['requiredCorrectAnswers'] as num?)?.toInt() ??
+        _defaultRequiredCorrectAnswers;
+    final relock = (map['relockIntervalMinutes'] as num?)?.toInt() ??
+        _defaultRelockIntervalMinutes;
+    final quizType = (map['quizType'] as String?)?.trim().toLowerCase();
+
+    return _LockRuleConfig(
+      requiredCorrectAnswers: required.clamp(1, 10),
+      relockIntervalMinutes: relock.clamp(1, 60),
+      quizTypeId: QuizTypeX.fromId(quizType ?? '')?.id ?? _defaultQuizTypeId,
+    );
+  }
+
+  _LockRuleConfig copyWith({
+    int? requiredCorrectAnswers,
+    int? relockIntervalMinutes,
+    String? quizTypeId,
+  }) {
+    return _LockRuleConfig(
+      requiredCorrectAnswers:
+          requiredCorrectAnswers ?? this.requiredCorrectAnswers,
+      relockIntervalMinutes:
+          relockIntervalMinutes ?? this.relockIntervalMinutes,
+      quizTypeId: quizTypeId ?? this.quizTypeId,
+    );
+  }
+}
 
 class LockedAppsScreen extends StatefulWidget {
   const LockedAppsScreen({super.key});
@@ -16,11 +80,14 @@ class LockedAppsScreen extends StatefulWidget {
 }
 
 class _LockedAppsScreenState extends State<LockedAppsScreen> {
+  static const _lockRulesPrefsKey = 'locked_app_quiz_rules_v1';
+
   final _db = DatabaseHelper.instance;
   final _sync = SyncQueueService.instance;
   final _searchController = TextEditingController();
 
   final List<LockedAppModel> _apps = [];
+  final Map<String, _LockRuleConfig> _ruleConfigs = <String, _LockRuleConfig>{};
   final Map<String, Uint8List?> _iconCache = <String, Uint8List?>{};
   final Set<String> _iconLoading = <String>{};
   bool _isLoading = true;
@@ -36,14 +103,20 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
   }
 
   Future<void> _loadBilling() async {
-    final snapshot = await BillingService.getSnapshot();
+    final hasAccess = await BillingService.hasEntitlementAccess();
+    final snapshot =
+        await BillingService.getSnapshot(refreshIfStale: !hasAccess);
     if (!mounted) {
       return;
     }
     setState(() => _billingSnapshot = snapshot);
   }
 
-  bool get _canManageLocks => _billingSnapshot?.verifiedPurchase == true;
+  bool get _canManageLocks =>
+      _billingSnapshot != null &&
+      _billingSnapshot!.verifiedPurchase &&
+      (_billingSnapshot!.storeAvailable ||
+          _billingSnapshot!.offlineGraceActive);
 
   @override
   void dispose() {
@@ -67,6 +140,8 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
       setState(() => _isLoading = true);
     }
 
+    await _loadRuleConfigs();
+
     final installed = await DeviceApps.getInstalledApplications(
       includeAppIcons: false,
       includeSystemApps: false,
@@ -88,7 +163,8 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
         temporaryUnlockUntil: existing?.temporaryUnlockUntil,
       );
     }).toList()
-      ..sort((a, b) => a.appName.toLowerCase().compareTo(b.appName.toLowerCase()));
+      ..sort(
+          (a, b) => a.appName.toLowerCase().compareTo(b.appName.toLowerCase()));
 
     if (!mounted) {
       return;
@@ -102,6 +178,46 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
     });
 
     await _syncLockedPackages();
+  }
+
+  Future<void> _loadRuleConfigs() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_lockRulesPrefsKey);
+    if (raw == null || raw.isEmpty) {
+      _ruleConfigs.clear();
+      return;
+    }
+
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) {
+        _ruleConfigs.clear();
+        return;
+      }
+      _ruleConfigs
+        ..clear()
+        ..addAll(
+          decoded.map((key, value) {
+            final map = value is Map<String, dynamic>
+                ? value
+                : Map<String, dynamic>.from(value as Map);
+            return MapEntry(key, _LockRuleConfig.fromMap(map));
+          }),
+        );
+    } catch (_) {
+      _ruleConfigs.clear();
+    }
+  }
+
+  Future<void> _persistRuleConfigs() async {
+    final prefs = await SharedPreferences.getInstance();
+    final payload =
+        _ruleConfigs.map((key, value) => MapEntry(key, value.toMap()));
+    await prefs.setString(_lockRulesPrefsKey, jsonEncode(payload));
+  }
+
+  _LockRuleConfig _ruleFor(String packageName) {
+    return _ruleConfigs[packageName] ?? _LockRuleConfig.defaultValue;
   }
 
   Future<void> _toggleLock(LockedAppModel app, bool shouldLock) async {
@@ -142,11 +258,138 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
   Future<void> _syncLockedPackages() async {
     await NativeChannelService.syncLockedApps(
       _apps.where((e) => e.isLocked).map((e) => e.packageName).toList(),
+      configs: {
+        for (final app in _apps.where((e) => e.isLocked))
+          app.packageName: _ruleFor(app.packageName).toMap(),
+      },
     );
   }
 
+  Future<void> _openRuleEditor(LockedAppModel app) async {
+    final current = _ruleFor(app.packageName);
+    var draft = current;
+
+    final saved = await showModalBottomSheet<_LockRuleConfig>(
+      context: context,
+      isScrollControlled: true,
+      builder: (context) {
+        return StatefulBuilder(
+          builder: (context, setModalState) {
+            return SafeArea(
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  16,
+                  16,
+                  16 + MediaQuery.of(context).viewInsets.bottom,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Lock Quiz Settings',
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      app.appName,
+                      style: Theme.of(context).textTheme.bodySmall,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 14),
+                    DropdownButtonFormField<String>(
+                      initialValue: draft.quizTypeId,
+                      decoration: const InputDecoration(
+                        labelText: 'Quiz type',
+                        border: OutlineInputBorder(),
+                      ),
+                      items: QuizType.values
+                          .map(
+                            (type) => DropdownMenuItem<String>(
+                              value: type.id,
+                              child: Text(type.label),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (value) {
+                        if (value == null) return;
+                        setModalState(() {
+                          draft = draft.copyWith(quizTypeId: value);
+                        });
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                        'Required correct answers: ${draft.requiredCorrectAnswers}'),
+                    Slider(
+                      value: draft.requiredCorrectAnswers.toDouble(),
+                      min: 1,
+                      max: 10,
+                      divisions: 9,
+                      label: '${draft.requiredCorrectAnswers}',
+                      onChanged: (value) {
+                        setModalState(() {
+                          draft = draft.copyWith(
+                              requiredCorrectAnswers: value.round());
+                        });
+                      },
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                        'Quiz reappears every ${draft.relockIntervalMinutes} minute(s)'),
+                    Slider(
+                      value: draft.relockIntervalMinutes.toDouble(),
+                      min: 1,
+                      max: 60,
+                      divisions: 59,
+                      label: '${draft.relockIntervalMinutes}m',
+                      onChanged: (value) {
+                        setModalState(() {
+                          draft = draft.copyWith(
+                              relockIntervalMinutes: value.round());
+                        });
+                      },
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        TextButton(
+                          onPressed: () => Navigator.of(context).pop(),
+                          child: const Text('Cancel'),
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton(
+                          onPressed: () => Navigator.of(context).pop(draft),
+                          child: const Text('Save'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+
+    if (saved == null) {
+      return;
+    }
+
+    setState(() {
+      _ruleConfigs[app.packageName] = saved;
+    });
+    await _persistRuleConfigs();
+    await _syncLockedPackages();
+  }
+
   Future<void> _loadIconIfNeeded(String packageName) async {
-    if (_iconCache.containsKey(packageName) || _iconLoading.contains(packageName)) {
+    if (_iconCache.containsKey(packageName) ||
+        _iconLoading.contains(packageName)) {
       return;
     }
     _iconLoading.add(packageName);
@@ -185,13 +428,15 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
             if (!_canManageLocks)
               Card(
                 color: Theme.of(context).colorScheme.errorContainer,
-                child: const Padding(
-                  padding: EdgeInsets.all(12),
-                  child: Text('Premium verification is required to manage locked apps.'),
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Text(
+                    _billingSnapshot?.statusMessage ??
+                        'Entitlement verification is required to manage locked apps.',
+                  ),
                 ),
               ),
-            if (!_canManageLocks)
-              const SizedBox(height: 8),
+            if (!_canManageLocks) const SizedBox(height: 8),
             Row(
               children: [
                 Expanded(
@@ -234,17 +479,47 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
                           itemCount: visibleApps.length,
                           itemBuilder: (context, index) {
                             final app = visibleApps[index];
-                            return SwitchListTile(
-                              dense: true,
-                              secondary: _AppIcon(
-                                packageName: app.packageName,
-                                bytes: _iconCache[app.packageName],
-                                onVisible: _loadIconIfNeeded,
+                            final rule = _ruleFor(app.packageName);
+                            return Card(
+                              margin: const EdgeInsets.only(bottom: 8),
+                              child: ListTile(
+                                leading: _AppIcon(
+                                  packageName: app.packageName,
+                                  bytes: _iconCache[app.packageName],
+                                  onVisible: _loadIconIfNeeded,
+                                ),
+                                title: Text(
+                                  app.appName,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                subtitle: Text(
+                                  '${rule.quizTypeLabel} • ${rule.requiredCorrectAnswers} items • ${rule.relockIntervalMinutes}m interval',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                trailing: SizedBox(
+                                  width: 108,
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.end,
+                                    children: [
+                                      IconButton(
+                                        onPressed: _canManageLocks
+                                            ? () => _openRuleEditor(app)
+                                            : null,
+                                        icon: const Icon(Icons.edit_outlined),
+                                        tooltip: 'Edit lock quiz settings',
+                                      ),
+                                      Switch(
+                                        value: app.isLocked,
+                                        onChanged: _canManageLocks
+                                            ? (value) => _toggleLock(app, value)
+                                            : null,
+                                      ),
+                                    ],
+                                  ),
+                                ),
                               ),
-                              title: Text(app.appName),
-                              subtitle: Text(app.packageName),
-                              value: app.isLocked,
-                              onChanged: _canManageLocks ? (value) => _toggleLock(app, value) : null,
                             );
                           },
                         ),

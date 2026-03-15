@@ -3,8 +3,27 @@ package com.lockin.app.service
 import java.time.Instant
 
 object LockedAppsStore {
+    data class LockRule(
+        val requiredCorrectAnswers: Int,
+        val relockIntervalMinutes: Int,
+        val quizType: String,
+    )
+
+    private const val DEFAULT_REQUIRED_ANSWERS = 1
+    private const val DEFAULT_RELOCK_INTERVAL_MINUTES = 2
+    private const val DEFAULT_QUIZ_TYPE = "true_false"
+
     private val lockedPackages: MutableSet<String> = mutableSetOf()
     private val temporaryUnlockUntilIso: MutableMap<String, String> = mutableMapOf()
+    private val lockRulesByPackage: MutableMap<String, LockRule> = mutableMapOf()
+
+    private fun defaultRule(): LockRule {
+        return LockRule(
+            requiredCorrectAnswers = DEFAULT_REQUIRED_ANSWERS,
+            relockIntervalMinutes = DEFAULT_RELOCK_INTERVAL_MINUTES,
+            quizType = DEFAULT_QUIZ_TYPE,
+        )
+    }
 
     @Synchronized
     fun lockedCount(): Int {
@@ -17,9 +36,14 @@ object LockedAppsStore {
     }
 
     @Synchronized
-    fun replace(packages: List<String>) {
+    fun replace(packages: List<String>, rules: Map<String, LockRule> = emptyMap()) {
         lockedPackages.clear()
         lockedPackages.addAll(packages)
+
+        lockRulesByPackage.clear()
+        lockedPackages.forEach { pkg ->
+            lockRulesByPackage[pkg] = rules[pkg] ?: defaultRule()
+        }
     }
 
     @Synchronized
@@ -31,9 +55,22 @@ object LockedAppsStore {
     fun setLocked(packageName: String, isLocked: Boolean) {
         if (isLocked) {
             lockedPackages.add(packageName)
+            if (!lockRulesByPackage.containsKey(packageName)) {
+                lockRulesByPackage[packageName] = defaultRule()
+            }
             return
         }
         lockedPackages.remove(packageName)
+    }
+
+    @Synchronized
+    fun setRule(packageName: String, rule: LockRule) {
+        lockRulesByPackage[packageName] = rule
+    }
+
+    @Synchronized
+    fun getRule(packageName: String): LockRule {
+        return lockRulesByPackage[packageName] ?: defaultRule()
     }
 
     @Synchronized

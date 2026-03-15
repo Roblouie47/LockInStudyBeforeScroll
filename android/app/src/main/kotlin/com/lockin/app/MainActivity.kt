@@ -4,6 +4,8 @@ import android.content.Intent
 import android.net.Uri
 import android.content.ComponentName
 import android.content.pm.PackageManager
+import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import com.lockin.app.data.LockInRepository
 import io.flutter.embedding.android.FlutterActivity
@@ -54,6 +56,8 @@ class MainActivity : FlutterActivity() {
 
     private fun buildStabilityChecks(): Map<String, Any?> {
         val hasAll = PermissionUtils.hasAllRequiredPermissions(this)
+        val powerManager = getSystemService(POWER_SERVICE) as PowerManager
+        val batteryOptimizationIgnored = powerManager.isIgnoringBatteryOptimizations(packageName)
         val receiverEnabled = try {
             val info = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
                 packageManager.getReceiverInfo(
@@ -74,6 +78,9 @@ class MainActivity : FlutterActivity() {
 
         return mapOf(
             "permissions_healthy" to hasAll,
+            "battery_optimization_ignored" to batteryOptimizationIgnored,
+            "device_manufacturer" to Build.MANUFACTURER,
+            "device_model" to Build.MODEL,
             "boot_receiver_enabled" to receiverEnabled,
             "monitor_start_allowed" to hasAll,
             "force_stop_requires_manual_restart" to true
@@ -105,6 +112,11 @@ class MainActivity : FlutterActivity() {
                         startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                         result.success(true)
                     }
+                    "openBatteryOptimizationSettings" -> {
+                        val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                        startActivity(intent)
+                        result.success(true)
+                    }
                     "startMonitoring" -> {
                         val missing = PermissionUtils.missingRequiredPermissions(this)
                         if (missing.isNotEmpty()) {
@@ -128,6 +140,9 @@ class MainActivity : FlutterActivity() {
                     "getMonitoringDiagnostics" -> {
                         result.success(MonitoringDiagnostics.snapshot(this))
                     }
+                    "getMonitoringHealth" -> {
+                        result.success(ForegroundAppMonitorService.currentHealthSnapshot())
+                    }
                     "getStabilityChecks" -> {
                         result.success(buildStabilityChecks())
                     }
@@ -136,7 +151,29 @@ class MainActivity : FlutterActivity() {
                         val packageNames = (args?.get("packageNames") as? List<*>)
                             ?.filterIsInstance<String>()
                             ?: emptyList()
-                        LockedAppsStore.replace(packageNames)
+                        val configsRaw = args?.get("configs") as? Map<*, *>
+                        val rules = mutableMapOf<String, LockedAppsStore.LockRule>()
+                        configsRaw?.forEach { (pkgAny, configAny) ->
+                            val pkg = pkgAny as? String ?: return@forEach
+                            val config = configAny as? Map<*, *> ?: return@forEach
+                            val requiredCorrectAnswers =
+                                ((config["requiredCorrectAnswers"] as? Number)?.toInt() ?: 1)
+                                    .coerceIn(1, 10)
+                            val relockIntervalMinutes =
+                                ((config["relockIntervalMinutes"] as? Number)?.toInt() ?: 2)
+                                    .coerceIn(1, 60)
+                            val quizType =
+                                ((config["quizType"] as? String)?.trim()?.lowercase())
+                                    .takeUnless { it.isNullOrBlank() }
+                                    ?: "true_false"
+                            rules[pkg] = LockedAppsStore.LockRule(
+                                requiredCorrectAnswers = requiredCorrectAnswers,
+                                relockIntervalMinutes = relockIntervalMinutes,
+                                quizType = quizType,
+                            )
+                        }
+
+                        LockedAppsStore.replace(packageNames, rules)
                         result.success(true)
                     }
                     "consumePendingLockRequest" -> {
@@ -198,6 +235,19 @@ class MainActivity : FlutterActivity() {
                             repository.getStudyFiles()
                         }
                         result.success(rows)
+                    }
+                    "deleteSourceFileQuizSet" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val fileName = (args?.get("fileName") as? String)?.trim().orEmpty()
+                        if (fileName.isBlank()) {
+                            result.success(false)
+                            return@setMethodCallHandler
+                        }
+
+                        runBlocking(Dispatchers.IO) {
+                            repository.deleteSourceFileQuizSet(fileName)
+                        }
+                        result.success(true)
                     }
                     "upsertLockedApp" -> {
                         val args = call.arguments as? Map<*, *>
@@ -278,8 +328,17 @@ class MainActivity : FlutterActivity() {
                     "extractTextFromFile" -> {
                         val args = call.arguments as? Map<*, *>
                         val path = args?.get("path") as? String ?: ""
-                        val text = runBlocking(Dispatchers.IO) {
-                            DocumentTextExtractor.extract(path)
+                        val text = try {
+                            runBlocking(Dispatchers.IO) {
+                                DocumentTextExtractor.extract(path)
+                            }
+                        } catch (t: Throwable) {
+                            result.error(
+                                "EXTRACT_TEXT_FAILED",
+                                t.message ?: "Failed to extract text from file.",
+                                null
+                            )
+                            return@setMethodCallHandler
                         }
                         result.success(text)
                     }

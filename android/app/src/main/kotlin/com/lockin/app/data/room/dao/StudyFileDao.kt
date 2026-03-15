@@ -13,4 +13,7 @@ interface StudyFileDao {
 
     @Query("SELECT * FROM StudyFiles ORDER BY id DESC")
     suspend fun getAll(): List<StudyFileEntity>
+
+    @Query("DELETE FROM StudyFiles WHERE file_name = :fileName")
+    suspend fun deleteByFileName(fileName: String)
 }
