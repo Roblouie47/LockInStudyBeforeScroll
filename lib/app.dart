@@ -4,10 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'core/db/database_helper.dart';
 import 'core/i18n/app_strings.dart';
 import 'core/services/billing_service.dart';
 import 'core/services/launch_metrics_service.dart';
 import 'core/services/native_channel_service.dart';
+import 'core/services/operational_event_service.dart';
 import 'core/services/sync_queue_service.dart';
 import 'core/theme/app_theme.dart';
 import 'core/widgets/modern_toast.dart';
@@ -57,10 +59,11 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
   bool _consumingLockRequest = false;
   bool _showUploadHint = false;
   bool _guidedSetupActive = false;
-  bool _guidedSetupCompleted = false;
   final Stopwatch _startupStopwatch = Stopwatch();
   bool _startupLogged = false;
   Timer? _lockRequestPoller;
+  final _db = DatabaseHelper.instance;
+  bool _hasQuizSets = false;
 
   List<Widget> get _screens => [
         HomeDashboardScreen(
@@ -77,6 +80,39 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
         const StatisticsScreen(),
         const DataTrustCenterScreen(),
       ];
+
+  static const List<_RootNavItem> _navItems = [
+    _RootNavItem(
+      label: 'Home',
+      icon: Icons.home_outlined,
+      selectedIcon: Icons.home_rounded,
+    ),
+    _RootNavItem(
+      label: 'Upload',
+      icon: Icons.upload_file_outlined,
+      selectedIcon: Icons.upload_file_rounded,
+    ),
+    _RootNavItem(
+      label: 'Notes',
+      icon: Icons.sticky_note_2_outlined,
+      selectedIcon: Icons.sticky_note_2_rounded,
+    ),
+    _RootNavItem(
+      label: 'Locked\nApps',
+      icon: Icons.lock_outline_rounded,
+      selectedIcon: Icons.lock_rounded,
+    ),
+    _RootNavItem(
+      label: 'Stats',
+      icon: Icons.query_stats_outlined,
+      selectedIcon: Icons.query_stats_rounded,
+    ),
+    _RootNavItem(
+      label: 'Trust',
+      icon: Icons.shield_outlined,
+      selectedIcon: Icons.shield_rounded,
+    ),
+  ];
 
   @override
   void initState() {
@@ -106,6 +142,7 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
     if (state == AppLifecycleState.resumed) {
       _startLockRequestPolling();
       _consumePendingLockRequest();
+      _refreshGuidedSetupEligibility();
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive ||
         state == AppLifecycleState.detached) {
@@ -151,11 +188,90 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
   Future<void> _loadGuidedSetupState() async {
     final prefs = await SharedPreferences.getInstance();
     final completed = prefs.getBool(_guidedSetupCompletedKey) ?? false;
+    final hasQuizSets = await _computeHasQuizSetsWithFallback(
+      fallbackIfError: _hasQuizSets || completed,
+    );
     if (!mounted) {
       return;
     }
-    setState(() => _guidedSetupCompleted = completed);
-    if (!completed) {
+    setState(() {
+      _hasQuizSets = hasQuizSets;
+    });
+    if (!hasQuizSets) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _showGuidedSetupPrompt();
+        }
+      });
+    }
+  }
+
+  bool _looksLikeValidQuizSet(String fileName, String extractedText) {
+    final normalizedName = fileName.trim();
+    if (normalizedName.isEmpty) {
+      return false;
+    }
+    // Treat blank placeholders as invalid, but allow either extracted text
+    // or persisted questions to qualify as a usable quiz set.
+    return extractedText.trim().isNotEmpty;
+  }
+
+  Future<bool> _computeHasQuizSets() async {
+    final studyFiles = await _db.getStudyFiles();
+    if (studyFiles.isEmpty) {
+      return false;
+    }
+
+    for (final file in studyFiles) {
+      final fileName = file.fileName.trim();
+      if (fileName.isEmpty) {
+        continue;
+      }
+
+      final validByContent =
+          _looksLikeValidQuizSet(file.fileName, file.extractedText);
+      if (validByContent) {
+        return true;
+      }
+
+      final questions = await _db.getQuestionsBySourceFile(fileName);
+      if (questions.isNotEmpty) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  Future<bool> _computeHasQuizSetsWithFallback({
+    required bool fallbackIfError,
+  }) async {
+    try {
+      final firstPass = await _computeHasQuizSets();
+      if (firstPass) {
+        return true;
+      }
+      // Double-check once to avoid transient reads showing a false empty state.
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      return await _computeHasQuizSets();
+    } catch (_) {
+      return fallbackIfError;
+    }
+  }
+
+  Future<void> _refreshGuidedSetupEligibility() async {
+    final previous = _hasQuizSets;
+    final hasQuizSets = await _computeHasQuizSetsWithFallback(
+      fallbackIfError: previous,
+    );
+    if (!mounted) {
+      return;
+    }
+    if (previous == hasQuizSets) {
+      return;
+    }
+    setState(() => _hasQuizSets = hasQuizSets);
+    if (!hasQuizSets) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
           _showGuidedSetupPrompt();
@@ -165,7 +281,11 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
   }
 
   Future<void> _showGuidedSetupPrompt() async {
-    if (_guidedSetupCompleted || _guidedSetupActive) {
+    if (_guidedSetupActive || _hasQuizSets) {
+      return;
+    }
+    // Do not interrupt active flows on non-Home tabs (e.g., Upload step 4).
+    if (_index != 0) {
       return;
     }
     final start = await showDialog<bool>(
@@ -237,7 +357,6 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
       }
       setState(() {
         _guidedSetupActive = false;
-        _guidedSetupCompleted = true;
       });
       ModernToast.show(
         context,
@@ -296,6 +415,14 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
         return;
       }
 
+      await OperationalEventService.logEvent(
+        'lock_overlay_shown',
+        fields: {
+          'package_name_hash': packageName.hashCode.abs().toString(),
+          'required_correct_answers': requiredCorrectAnswers,
+        },
+      );
+
       await Navigator.of(context).push(
         MaterialPageRoute(
           builder: (_) => QuizUnlockScreen(
@@ -312,34 +439,101 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
 
   @override
   Widget build(BuildContext context) {
-    final t = AppStrings.of(context);
     return Scaffold(
       body: IndexedStack(
         index: _index,
         children: _screens,
       ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _index,
-        onDestinationSelected: _onDestinationSelected,
-        destinations: [
-          NavigationDestination(
-              icon: const Icon(Icons.home_rounded), label: t.tr('navHome')),
-          NavigationDestination(
-              icon: const Icon(Icons.upload_file_rounded),
-              label: t.tr('navUpload')),
-          NavigationDestination(
-              icon: const Icon(Icons.note_alt_rounded),
-              label: t.tr('navNotes')),
-          NavigationDestination(
-              icon: const Icon(Icons.app_blocking_rounded),
-              label: t.tr('navLockedApps')),
-          NavigationDestination(
-              icon: const Icon(Icons.query_stats_rounded),
-              label: t.tr('navStats')),
-          NavigationDestination(
-              icon: const Icon(Icons.shield_rounded), label: t.tr('navTrust')),
-        ],
+      bottomNavigationBar: SafeArea(
+        top: false,
+        child: Container(
+          height: 108,
+          color: const Color(0xFFF1EEF7),
+          padding: const EdgeInsets.fromLTRB(8, 8, 8, 10),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (var i = 0; i < _navItems.length; i++)
+                Expanded(
+                  child: _BottomNavItem(
+                    item: _navItems[i],
+                    selected: _index == i,
+                    onTap: () => _onDestinationSelected(i),
+                  ),
+                ),
+            ],
+          ),
+        ),
       ),
     );
   }
+}
+
+class _BottomNavItem extends StatelessWidget {
+  const _BottomNavItem({
+    required this.item,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final _RootNavItem item;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    const selectedColor = Color(0xFF2C2A3A);
+    const unselectedColor = Color(0xFF4A4957);
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(22),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 2),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 104,
+              height: 58,
+              decoration: BoxDecoration(
+                color: selected ? const Color(0xFFE5E1F4) : Colors.transparent,
+                borderRadius: BorderRadius.circular(22),
+              ),
+              alignment: Alignment.center,
+              child: Icon(
+                selected ? item.selectedIcon : item.icon,
+                size: 36,
+                color: selected ? selectedColor : unselectedColor,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              item.label,
+              maxLines: 2,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                height: 1.1,
+                fontSize: 17,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: selected ? selectedColor : unselectedColor,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _RootNavItem {
+  const _RootNavItem({
+    required this.label,
+    required this.icon,
+    required this.selectedIcon,
+  });
+
+  final String label;
+  final IconData icon;
+  final IconData selectedIcon;
 }

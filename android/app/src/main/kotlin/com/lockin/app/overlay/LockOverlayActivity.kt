@@ -42,6 +42,7 @@ class LockOverlayActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        setFinishOnTouchOutside(false)
         setContentView(R.layout.activity_lock_overlay)
 
         packageNameTarget = intent.getStringExtra("locked_package") ?: ""
@@ -83,6 +84,11 @@ class LockOverlayActivity : Activity() {
         answerA.setOnClickListener { checkAnswer(0) }
         answerB.setOnClickListener { checkAnswer(1) }
         answerC.setOnClickListener { checkAnswer(2) }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        // Keep the lock overlay active until the challenge flow decides completion.
     }
 
     private fun nextChallengeMath(): Challenge {

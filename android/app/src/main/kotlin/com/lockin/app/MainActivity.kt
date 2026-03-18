@@ -218,6 +218,16 @@ class MainActivity : FlutterActivity() {
                         runBlocking(Dispatchers.IO) { repository.deleteNote(id) }
                         result.success(true)
                     }
+                    "updateNote" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val note = (args?.get("note") as? Map<*, *>)
+                            ?.let { toStringKeyMap(it) }
+                            ?: emptyMap<String, Any?>()
+                        val updated = runBlocking(Dispatchers.IO) {
+                            repository.updateNote(note)
+                        }
+                        result.success(updated)
+                    }
                     "insertQuestions" -> {
                         val args = call.arguments as? Map<*, *>
                         val questions = (args?.get("questions") as? List<*>)
@@ -239,6 +249,28 @@ class MainActivity : FlutterActivity() {
                         }
                         result.success(rows)
                     }
+                    "getQuestionsBySourceFile" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val sourceFile = (args?.get("sourceFile") as? String)?.trim().orEmpty()
+                        if (sourceFile.isBlank()) {
+                            result.success(emptyList<Map<String, Any?>>())
+                            return@setMethodCallHandler
+                        }
+                        val rows = runBlocking(Dispatchers.IO) {
+                            repository.getQuestionsBySourceFile(sourceFile)
+                        }
+                        result.success(rows)
+                    }
+                    "updateQuestion" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val question = (args?.get("question") as? Map<*, *>)
+                            ?.let { toStringKeyMap(it) }
+                            ?: emptyMap<String, Any?>()
+                        val updated = runBlocking(Dispatchers.IO) {
+                            repository.updateQuestion(question)
+                        }
+                        result.success(updated)
+                    }
                     "insertStudyFile" -> {
                         val args = call.arguments as? Map<*, *>
                         val studyFile = (args?.get("studyFile") as? Map<*, *>)
@@ -254,6 +286,16 @@ class MainActivity : FlutterActivity() {
                             repository.getStudyFiles()
                         }
                         result.success(rows)
+                    }
+                    "updateStudyFileQuizSet" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val studyFile = (args?.get("studyFile") as? Map<*, *>)
+                            ?.let { toStringKeyMap(it) }
+                            ?: emptyMap<String, Any?>()
+                        val updated = runBlocking(Dispatchers.IO) {
+                            repository.updateStudyFileQuizSet(studyFile)
+                        }
+                        result.success(updated)
                     }
                     "deleteSourceFileQuizSet" -> {
                         val args = call.arguments as? Map<*, *>

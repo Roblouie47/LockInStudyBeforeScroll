@@ -58,10 +58,20 @@ This document provides copy-ready justifications for high-scrutiny Android permi
 - Core feature dependency: Re-establishes monitoring after device reboot when required permissions are already granted.
 - User value: Maintains protection continuity without requiring manual restart after reboot.
 
+## 7) POST_NOTIFICATIONS
+- Permission: `android.permission.POST_NOTIFICATIONS`
+- Where used: `android/app/src/main/AndroidManifest.xml` foreground-monitor notification flow.
+- Core feature dependency: Required on Android 13+ to show foreground service notifications while lock monitoring is active.
+- User value: Keeps monitoring state visible and transparent while LockIn is enforcing lock rules.
+- Data handling statement:
+  - Notification permission is used for lock-monitoring status only.
+  - It is not used for marketing spam notifications.
+- If denied: Foreground monitoring visibility is reduced and Android may restrict monitoring reliability.
+
 ## User Disclosure Copy (In-app)
 Recommended concise disclosure shown before permission onboarding:
 
-"LockIn needs Usage Access, Overlay, and optional Accessibility access to detect when selected distracting apps open and show your unlock quiz. LockIn uses this only for lock enforcement and does not sell your app activity data."
+"LockIn needs app visibility, Usage Access, Overlay, and optional Accessibility access to detect when selected distracting apps open and show your unlock quiz. On Android 13+, notification permission keeps lock monitoring visible. LockIn uses this only for lock enforcement and does not sell your app activity data."
 
 ## Review Notes for Play Submission
 - Provide a short demo video showing:

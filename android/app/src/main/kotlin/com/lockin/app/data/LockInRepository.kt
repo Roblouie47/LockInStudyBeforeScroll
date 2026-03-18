@@ -43,6 +43,23 @@ class LockInRepository(context: Context) {
         db.noteDao().deleteById(id)
     }
 
+    suspend fun updateNote(noteMap: Map<String, Any?>): Boolean {
+        val id = (noteMap["id"] as? Number)?.toInt() ?: return false
+        val title = (noteMap["title"] as? String)?.trim().orEmpty()
+        val content = (noteMap["content"] as? String)?.trim().orEmpty()
+        if (title.isBlank() || content.isBlank()) {
+            return false
+        }
+        val sourceType = (noteMap["source_type"] as? String)?.trim().orEmpty().ifBlank { "manual" }
+        val updated = db.noteDao().updateById(
+            id = id,
+            title = title,
+            content = content,
+            sourceType = sourceType,
+        )
+        return updated > 0
+    }
+
     suspend fun insertQuestions(rawQuestions: List<Map<String, Any?>>) {
         val entities = rawQuestions.map {
             val options = listOf(
@@ -83,6 +100,39 @@ class LockInRepository(context: Context) {
         }
     }
 
+    suspend fun getQuestionsBySourceFile(sourceFile: String): List<Map<String, Any?>> {
+        return db.questionDao().getBySourceFile(sourceFile).map {
+            mapOf(
+                "id" to it.id,
+                "note_id" to it.noteId,
+                "question_text" to it.questionText,
+                "option_a" to it.optionA,
+                "option_b" to it.optionB,
+                "option_c" to it.optionC,
+                "option_d" to it.optionD,
+                "correct_option" to it.correctOption,
+                "difficulty" to it.difficulty,
+                "source_file" to it.sourceFile
+            )
+        }
+    }
+
+    suspend fun updateQuestion(raw: Map<String, Any?>): Boolean {
+        val id = (raw["id"] as? Number)?.toInt() ?: return false
+        val updated = db.questionDao().updateQuestionById(
+            id = id,
+            questionText = raw["question_text"] as? String ?: "",
+            optionA = raw["option_a"] as? String ?: "",
+            optionB = raw["option_b"] as? String ?: "",
+            optionC = raw["option_c"] as? String ?: "",
+            optionD = raw["option_d"] as? String ?: "",
+            correctOption = ((raw["correct_option"] as? Number)?.toInt() ?: 0).coerceIn(0, 3),
+            difficulty = (raw["difficulty"] as? String ?: "medium").lowercase(),
+            sourceFile = raw["source_file"] as? String
+        )
+        return updated > 0
+    }
+
     suspend fun insertStudyFile(raw: Map<String, Any?>): Int {
         val id = db.studyFileDao().insert(
             StudyFileEntity(
@@ -107,9 +157,39 @@ class LockInRepository(context: Context) {
         }
     }
 
+    suspend fun updateStudyFileQuizSet(raw: Map<String, Any?>): Boolean {
+        val id = (raw["id"] as? Number)?.toInt() ?: return false
+        val oldFileName = (raw["old_file_name"] as? String)?.trim().orEmpty()
+        val newFileName = (raw["file_name"] as? String)?.trim().orEmpty()
+        if (newFileName.isBlank()) {
+            return false
+        }
+        val fileType = (raw["file_type"] as? String)?.trim().orEmpty().ifBlank { "text" }
+        val extractedText = (raw["extracted_text"] as? String) ?: ""
+
+        val updated = db.studyFileDao().updateById(
+            id = id,
+            fileName = newFileName,
+            fileType = fileType,
+            extractedText = extractedText
+        )
+
+        if (updated <= 0) {
+            return false
+        }
+
+        if (oldFileName.isNotBlank() && !oldFileName.equals(newFileName, ignoreCase = false)) {
+            db.questionDao().renameSourceFile(oldFileName, newFileName)
+        }
+
+        return true
+    }
+
     suspend fun deleteSourceFileQuizSet(fileName: String) {
         db.questionDao().deleteBySourceFile(fileName)
+        db.questionDao().deleteBySourceFileNormalized(fileName)
         db.studyFileDao().deleteByFileName(fileName)
+        db.studyFileDao().deleteByFileNameNormalized(fileName)
     }
 
     suspend fun upsertLockedApp(raw: Map<String, Any?>) {

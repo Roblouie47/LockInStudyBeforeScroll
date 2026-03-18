@@ -18,18 +18,18 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     _OnboardingPageData(
       title: 'Welcome to LockIn',
       description: 'Master your focus. Study before you scroll.',
-      icon: Icons.lock_clock_outlined,
+      icon: Icons.timer_rounded,
     ),
     _OnboardingPageData(
       title: 'How it Works',
       description:
           '1. Select distracting apps to lock.\n2. Upload your study notes.\n3. Answer a quiz to unlock your apps.',
-      icon: Icons.quiz_outlined,
+      icon: Icons.auto_awesome_rounded,
     ),
     _OnboardingPageData(
       title: 'Get Started',
       description: 'Grant permissions to let LockIn protect your study time.',
-      icon: Icons.shield_outlined,
+      icon: Icons.verified_user_rounded,
     ),
   ];
 
@@ -116,44 +116,51 @@ class _OnboardingPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.all(32.0),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Container(
-            padding: const EdgeInsets.all(32),
-            decoration: BoxDecoration(
-              color: AppTheme.surfaceColor,
-              shape: BoxShape.circle,
-              boxShadow: [
-                BoxShadow(
-                  color: AppTheme.primaryColor.withValues(alpha: 0.1),
-                  blurRadius: 20,
-                  offset: const Offset(0, 10),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        return SingleChildScrollView(
+          padding: const EdgeInsets.all(32),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: constraints.maxHeight - 24),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(32),
+                  decoration: BoxDecoration(
+                    color: AppTheme.surfaceColor,
+                    shape: BoxShape.circle,
+                    boxShadow: [
+                      BoxShadow(
+                        color: AppTheme.primaryColor.withValues(alpha: 0.1),
+                        blurRadius: 20,
+                        offset: const Offset(0, 10),
+                      ),
+                    ],
+                  ),
+                  child: Icon(
+                    data.icon,
+                    size: 80,
+                    color: AppTheme.primaryColor,
+                  ),
+                ),
+                const SizedBox(height: 40),
+                Text(
+                  data.title,
+                  style: Theme.of(context).textTheme.displayMedium,
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  data.description,
+                  style: Theme.of(context).textTheme.bodyLarge,
+                  textAlign: TextAlign.center,
                 ),
               ],
             ),
-            child: Icon(
-              data.icon,
-              size: 80,
-              color: AppTheme.primaryColor,
-            ),
           ),
-          const SizedBox(height: 40),
-          Text(
-            data.title,
-            style: Theme.of(context).textTheme.displayMedium,
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 16),
-          Text(
-            data.description,
-            style: Theme.of(context).textTheme.bodyLarge,
-            textAlign: TextAlign.center,
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 }

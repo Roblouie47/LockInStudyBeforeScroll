@@ -1,6 +1,9 @@
+import 'dart:io';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../core/db/database_helper.dart';
 import '../../../core/models/models.dart';
@@ -14,6 +17,7 @@ import '../../../core/services/onboarding_service.dart';
 import '../../../core/services/quiz_personalization_service.dart';
 import '../../../core/services/sync_queue_service.dart';
 import '../../quiz/presentation/quiz_unlock_screen.dart';
+import 'quiz_set_editor_screen.dart';
 
 class StudyUploadScreen extends StatefulWidget {
   const StudyUploadScreen({
@@ -41,6 +45,33 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
   static const _guidedStepQuizType = 2;
   static const _guidedStepContent = 3;
   static const _guidedStepGenerate = 4;
+  static const _aiOnlyModeKey = 'ai_only_generation_mode';
+  static const Set<String> _supportedUploadExtensions = {
+    'pdf',
+    'doc',
+    'docx',
+    'docm',
+    'docs',
+    'gdoc',
+    'ppt',
+    'pptx',
+    'pptm',
+    'txt',
+    'text',
+    'md',
+    'csv',
+    'json',
+    'yaml',
+    'yml',
+    'xml',
+    'html',
+    'htm',
+    'log',
+    'rtf',
+    'tsv',
+    'ini',
+    'cfg',
+  };
 
   final _db = DatabaseHelper.instance;
   final _service = NoteToQuizService();
@@ -65,6 +96,7 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
   int _guidedStep = _guidedStepTitle;
   bool _guidedDifficultyChosen = false;
   bool _guidedCompleted = false;
+  bool _aiOnlyMode = false;
 
   @override
   void initState() {
@@ -80,6 +112,15 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
     _loadFiles();
     _loadBilling();
     _loadWeakTopics();
+  }
+
+  Future<void> _setAiOnlyMode(bool value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_aiOnlyModeKey, value);
+    if (!mounted) {
+      return;
+    }
+    setState(() => _aiOnlyMode = value);
   }
 
   Future<void> _initializeQuizTypeDefaults() async {
@@ -255,8 +296,11 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
     }
   }
 
-  Future<void> _handleDifficultySelected(
-      String difficulty, bool exactMode) async {
+  void _handleDifficultySelected(
+    String difficulty,
+    bool exactMode, {
+    VoidCallback? onUpdated,
+  }) {
     if (!mounted) {
       return;
     }
@@ -269,6 +313,7 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
       }
     });
     _refreshGuidedStep();
+    onUpdated?.call();
   }
 
   String _quizTypeExampleText(QuizType type) {
@@ -292,12 +337,16 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
     }
   }
 
-  Future<void> _showQuizTypeGuideIfNeeded(QuizType type) async {
+  Future<void> _showQuizTypeGuideIfNeeded(
+    QuizType type, {
+    bool alwaysShowInGuidedSetup = false,
+  }) async {
     if (!widget.guidedMode) {
       return;
     }
-    final shouldShow =
-        await OnboardingService.consumeQuizTypeGuideFlag(type.id);
+    final shouldShow = alwaysShowInGuidedSetup
+        ? true
+        : await OnboardingService.consumeQuizTypeGuideFlag(type.id);
     if (!shouldShow || !mounted) {
       return;
     }
@@ -372,28 +421,81 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
       return;
     }
 
-    await _db.deleteSourceFileQuizSet(file.fileName);
-    await _sync.enqueueChange(
-      entityType: 'study_file',
-      action: 'delete',
-      payload: {
-        'id': file.fileName,
-        'file_name': file.fileName,
-        'deleted_at': DateTime.now().toIso8601String(),
-      },
+    try {
+      await _db.deleteSourceFileQuizSet(file.fileName);
+      await _loadFiles();
+      await _loadWeakTopics();
+
+      // Sync failure should not block local deletion UX.
+      try {
+        await _sync.enqueueChange(
+          entityType: 'study_file',
+          action: 'delete',
+          payload: {
+            'id': file.fileName,
+            'file_name': file.fileName,
+            'deleted_at': DateTime.now().toIso8601String(),
+          },
+        );
+      } catch (_) {}
+
+      if (!mounted) {
+        return;
+      }
+
+      final stillExists = _files.any((f) =>
+          f.fileName.trim().toLowerCase() ==
+          file.fileName.trim().toLowerCase());
+      if (stillExists) {
+        ModernToast.show(
+          context,
+          message:
+              'Could not remove ${file.fileName}. Please retry. If the name was edited, open Quiz Set Manager and save once, then remove again.',
+          type: ToastType.error,
+          duration: const Duration(milliseconds: 2800),
+        );
+        return;
+      }
+
+      ModernToast.show(
+        context,
+        message: 'Removed ${file.fileName} quiz set.',
+        type: ToastType.warning,
+      );
+    } catch (_) {
+      if (!mounted) {
+        return;
+      }
+      ModernToast.show(
+        context,
+        message: 'Failed to remove ${file.fileName}. Please try again.',
+        type: ToastType.error,
+        duration: const Duration(milliseconds: 2600),
+      );
+    }
+  }
+
+  Future<void> _openQuizSetManager(StudyFileModel file) async {
+    final changed = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => QuizSetEditorScreen(initialFile: file),
+      ),
     );
 
-    await _loadFiles();
-    await _loadWeakTopics();
-    if (!mounted) {
+    if (changed == true) {
+      await _loadFiles();
+      if (!mounted) {
+        return;
+      }
+      ModernToast.show(
+        context,
+        message: 'Quiz set updated.',
+        type: ToastType.success,
+      );
       return;
     }
 
-    ModernToast.show(
-      context,
-      message: 'Removed ${file.fileName} quiz set.',
-      type: ToastType.warning,
-    );
+    await _loadFiles();
   }
 
   bool get _canUsePremium =>
@@ -404,7 +506,20 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
 
   String _buildExtractionHintMessage(String fileNameOrPath) {
     final fileName = _extractFileName(fileNameOrPath) ?? fileNameOrPath;
-    return 'Selected $fileName. Automatic text extraction found limited readable text; paste notes to improve quiz quality if needed.';
+    final ext = _extractExtension(fileName).toLowerCase();
+    if (ext == 'pdf') {
+      return 'Could not extract readable text from $fileName. If this PDF is image-based, run OCR first, then upload again.';
+    }
+    if (ext == 'doc' || ext == 'docx' || ext == 'docm' || ext == 'gdoc') {
+      return 'Could not extract readable text from $fileName. Re-save the file as .docx in Microsoft Word or Google Docs, then retry.';
+    }
+    if (ext == 'ppt' || ext == 'pptx' || ext == 'pptm') {
+      return 'Could not extract readable text from $fileName. Ensure slide text is editable (not flattened images), then upload again.';
+    }
+    if (_supportedUploadExtensions.contains(ext)) {
+      return 'Could not read text from $fileName. Save the notes as UTF-8 plain text and retry.';
+    }
+    return 'Could not extract readable text from $fileName. Retry with another copy, or export Google Docs as .docx/.pdf before uploading.';
   }
 
   Future<bool> _ensurePremiumAccess() async {
@@ -429,11 +544,11 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
     try {
       final result = await FilePicker.platform.pickFiles(
         type: FileType.any,
-        withData: false,
+        withData: true,
       );
 
       final file = result?.files.single;
-      if (file == null || file.path == null) {
+      if (file == null) {
         if (mounted) {
           setState(() {
             _isExtracting = false;
@@ -444,23 +559,69 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
         return;
       }
 
+      final extension = _inferUploadExtension(file);
+      if (extension.isNotEmpty &&
+          !_supportedUploadExtensions.contains(extension)) {
+        if (!mounted) {
+          return;
+        }
+        setState(() {
+          _isExtracting = false;
+          _setupStatus =
+              'Unsupported file type. Upload PDF, Word (.doc/.docx), PowerPoint (.ppt/.pptx), or text notes (.txt/.md).';
+        });
+        ModernToast.show(
+          context,
+          message:
+              'Unsupported file type: .${extension.isEmpty ? 'unknown' : extension}.',
+          type: ToastType.warning,
+          duration: const Duration(milliseconds: 2400),
+        );
+        return;
+      }
+
+      final filePath = await _resolvePickedFilePath(
+        file,
+        preferredExtension: extension,
+      );
+      if (filePath == null) {
+        if (!mounted) {
+          return;
+        }
+        setState(() {
+          _isExtracting = false;
+          _setupStatus =
+              'Upload failed. Could not open the selected file. Please retry.';
+        });
+        ModernToast.show(
+          context,
+          message:
+              'Unable to read the selected file from storage provider. Retry and choose the file again.',
+          type: ToastType.error,
+          duration: const Duration(milliseconds: 2600),
+        );
+        return;
+      }
+
+      final fileNameHint = _buildFileNameHint(file.name, extension);
+
       if (mounted) {
         setState(() => _setupStatus = 'Extracting readable text from file...');
       }
 
       final extracted = await FileTextExtractionService.extractTextFromFile(
-        file.path!,
-        fileNameHint: file.name,
+        filePath,
+        fileNameHint: fileNameHint,
       );
       if (!mounted) {
         return;
       }
 
       if (extracted.trim().isEmpty) {
-        final hintMessage = _buildExtractionHintMessage(file.name);
+        final hintMessage = _buildExtractionHintMessage(fileNameHint);
         setState(() {
-          _selectedFilePath = file.path;
-          _titleController.text = file.name;
+          _selectedFilePath = filePath;
+          _titleController.text = fileNameHint;
           _textController.clear();
           _isExtracting = false;
           _setupStatus = hintMessage;
@@ -477,12 +638,18 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
       }
 
       setState(() {
-        _selectedFilePath = file.path;
-        _titleController.text = file.name;
+        _selectedFilePath = filePath;
+        _titleController.text = fileNameHint;
         _textController.text = extracted;
         _isExtracting = false;
         _setupStatus = 'File ready. Generate quiz questions to continue setup.';
       });
+      ModernToast.show(
+        context,
+        message: 'File extracted successfully. Content is ready to use.',
+        type: ToastType.success,
+        duration: const Duration(milliseconds: 2200),
+      );
       _refreshGuidedStep();
       await OnboardingService.markUploaded();
     } on PlatformException catch (e) {
@@ -555,16 +722,20 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
         message: 'Generating quiz questions...',
         type: ToastType.info,
       );
-      final result = await _service.createQuestionsAndSave(
-        title: title,
-        rawNoteText: text,
-        filePath: _selectedFilePath,
-        difficulty: _difficulty,
-        exactMode: _exactMode,
-        quizTypes: _selectedQuizTypes,
-        questionCountByType: {
-          for (final type in _selectedQuizTypes) type: _countForQuizType(type),
-        },
+      final result = await _service.createQuestionsAndSaveWithConfig(
+        config: QuizGenerationConfig(
+          title: title,
+          rawNoteText: text,
+          filePath: _selectedFilePath,
+          difficulty: _difficulty,
+          exactMode: _exactMode,
+          aiOnlyMode: _aiOnlyMode,
+          quizTypes: _selectedQuizTypes,
+          questionCountByType: {
+            for (final type in _selectedQuizTypes)
+              type: _countForQuizType(type),
+          },
+        ),
       );
 
       if (!mounted) {
@@ -591,6 +762,15 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
               type.id: _countForQuizType(type),
           },
           'source_file': _extractFileName(_selectedFilePath),
+          'relevance_score': result.reportCard.relevanceScore,
+          'coverage_percent': result.reportCard.coveragePercent,
+          'coverage_score': result.reportCard.coverageScore,
+          'duplicate_removed_percent':
+              result.reportCard.duplicateRemovedPercent,
+          'rejected_count_off_topic': result.reportCard.rejectedCountOffTopic,
+          'rejected_count_duplicate_same_type':
+              result.reportCard.rejectedCountDuplicateSameType,
+          'accepted_count': result.reportCard.acceptedCount,
           'created_at': DateTime.now().toIso8601String(),
         },
       );
@@ -602,6 +782,8 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
       _textController.clear();
       await _loadFiles();
       await _loadWeakTopics();
+
+      await _showGenerationReportCard(result);
 
       if (guidedStep && widget.onGuidedGenerateComplete != null) {
         await widget.onGuidedGenerateComplete!();
@@ -643,6 +825,116 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
       }
     }
     return false;
+  }
+
+  Future<void> _showGenerationReportCard(NoteToQuizResult result) async {
+    if (!mounted) {
+      return;
+    }
+
+    String pct(double value) => '${value.toStringAsFixed(1)}%';
+
+    await showDialog<void>(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: const Text('Quiz Generation Report'),
+          content: SizedBox(
+            width: 520,
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Card(
+                    margin: EdgeInsets.zero,
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                              'Final questions: ${result.reportCard.finalQuestionCount}'),
+                          Text(
+                              'Accepted count: ${result.reportCard.acceptedCount}'),
+                          Text(
+                              'Relevance score: ${pct(result.reportCard.relevanceScore * 100)}'),
+                          Text(
+                              'Topic coverage: ${pct(result.reportCard.coveragePercent)}'),
+                          Text(
+                              'Coverage score: ${result.reportCard.coverageScore.toStringAsFixed(2)}'),
+                          Text(
+                              'Duplicates removed: ${pct(result.reportCard.duplicateRemovedPercent)}'),
+                          Text(
+                              'Rejected off-topic: ${result.reportCard.rejectedCountOffTopic}'),
+                          Text(
+                              'Rejected duplicate (same type): ${result.reportCard.rejectedCountDuplicateSameType}'),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'AI mode: If GPT4All local API is running at http://127.0.0.1:4891, generation uses it first; otherwise it safely falls back to built-in offline generation.',
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    'Per-question source evidence',
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                  const SizedBox(height: 8),
+                  if (result.evidence.isEmpty)
+                    const Text('No source evidence snippets were available.'),
+                  ...result.evidence.take(10).map(
+                        (e) => Card(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          child: Padding(
+                            padding: const EdgeInsets.all(10),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  e.question,
+                                  style: Theme.of(context).textTheme.bodyMedium,
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  'Correct answer: ${e.correctAnswer}',
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .bodySmall
+                                      ?.copyWith(fontWeight: FontWeight.w600),
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  e.evidenceSnippet,
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  e.sourceLink,
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .bodySmall
+                                      ?.copyWith(fontStyle: FontStyle.italic),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Continue'),
+            ),
+          ],
+        );
+      },
+    );
   }
 
   Future<void> _regenerateWeakTopicsOnly() async {
@@ -789,7 +1081,8 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
         return _selectedQuizTypes.isNotEmpty;
       case _createStepContent:
         return _titleController.text.trim().isNotEmpty &&
-            (_textController.text.trim().isNotEmpty || _selectedFilePath != null);
+            (_textController.text.trim().isNotEmpty ||
+                _selectedFilePath != null);
       default:
         return false;
     }
@@ -918,8 +1211,15 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
                         const SizedBox(height: 10),
                         Expanded(
                           child: SingleChildScrollView(
-                            child:
-                                _buildCreateQuizStepContent(theme, editorHeight),
+                            child: _buildCreateQuizStepContent(
+                              theme,
+                              editorHeight,
+                              onUiChanged: () {
+                                if (wizardContext.mounted) {
+                                  setWizardState(() {});
+                                }
+                              },
+                            ),
                           ),
                         ),
                         const SizedBox(height: 10),
@@ -1015,12 +1315,18 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
                         borderRadius: BorderRadius.circular(_cardRadius),
                       ),
                       child: ListTile(
+                        onTap: () => _openQuizSetManager(file),
                         title: Text(file.fileName),
                         subtitle: Text('Type: ${file.fileType}'),
                         trailing: Wrap(
                           spacing: 8,
                           crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
+                            IconButton(
+                              tooltip: 'Manage quiz set',
+                              onPressed: () => _openQuizSetManager(file),
+                              icon: const Icon(Icons.tune_rounded),
+                            ),
                             IconButton(
                               tooltip: 'Remove source quiz set',
                               onPressed: () => _deleteSourceFileQuizSet(file),
@@ -1035,8 +1341,9 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
                                       requiredCorrectAnswers: 3,
                                       initialDifficulty: _difficulty,
                                       initialSourceFile: file.fileName,
-                                      initialQuizTypeIds:
-                                          _selectedQuizTypes.map((e) => e.id).toList(),
+                                      initialQuizTypeIds: _selectedQuizTypes
+                                          .map((e) => e.id)
+                                          .toList(),
                                     ),
                                   ),
                                 );
@@ -1057,7 +1364,11 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
     );
   }
 
-  Widget _buildCreateQuizStepContent(ThemeData theme, double editorHeight) {
+  Widget _buildCreateQuizStepContent(
+    ThemeData theme,
+    double editorHeight, {
+    VoidCallback? onUiChanged,
+  }) {
     if (_createQuizStep == _createStepTitle) {
       return TextField(
         controller: _titleController,
@@ -1084,22 +1395,38 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
               _DifficultyChip(
                 label: 'Easy',
                 selected: _difficulty == 'easy' && !_exactMode,
-                onTap: () => _handleDifficultySelected('easy', false),
+                onTap: () => _handleDifficultySelected(
+                  'easy',
+                  false,
+                  onUpdated: onUiChanged,
+                ),
               ),
               _DifficultyChip(
                 label: 'Medium',
                 selected: _difficulty == 'medium' && !_exactMode,
-                onTap: () => _handleDifficultySelected('medium', false),
+                onTap: () => _handleDifficultySelected(
+                  'medium',
+                  false,
+                  onUpdated: onUiChanged,
+                ),
               ),
               _DifficultyChip(
                 label: 'Hard',
                 selected: _difficulty == 'hard' && !_exactMode,
-                onTap: () => _handleDifficultySelected('hard', false),
+                onTap: () => _handleDifficultySelected(
+                  'hard',
+                  false,
+                  onUpdated: onUiChanged,
+                ),
               ),
               _DifficultyChip(
                 label: 'Exact',
                 selected: _exactMode,
-                onTap: () => _handleDifficultySelected('exact', true),
+                onTap: () => _handleDifficultySelected(
+                  'exact',
+                  true,
+                  onUpdated: onUiChanged,
+                ),
               ),
             ],
           ),
@@ -1107,6 +1434,22 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
           Text(
             _difficultyGuidanceText(),
             style: theme.textTheme.bodySmall,
+          ),
+          const SizedBox(height: 12),
+          Card(
+            margin: EdgeInsets.zero,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(_cardRadius),
+              side: BorderSide(color: theme.colorScheme.outlineVariant),
+            ),
+            child: SwitchListTile.adaptive(
+              value: _aiOnlyMode,
+              onChanged: _setAiOnlyMode,
+              title: const Text('AI-only mode (GPT4All required)'),
+              subtitle: const Text(
+                'When enabled, generation fails if GPT4All local API cannot return a valid quiz matching selected difficulty and quiz types.',
+              ),
+            ),
           ),
         ],
       );
@@ -1144,6 +1487,7 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
                       _quizTypeQuestionCounts.remove(type);
                     }
                   });
+                  onUiChanged?.call();
                 },
               );
             }).toList(),
@@ -1156,9 +1500,7 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
             ),
             const SizedBox(height: 8),
             Column(
-              children: _selectedQuizTypes
-                  .toList(growable: false)
-                  .map((type) {
+              children: _selectedQuizTypes.toList(growable: false).map((type) {
                 final current = _countForQuizType(type);
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 8),
@@ -1188,9 +1530,13 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
                           IconButton(
                             tooltip: 'Decrease',
                             onPressed: current > 1
-                                ? () => _setCountForQuizType(type, current - 1)
+                                ? () {
+                                    _setCountForQuizType(type, current - 1);
+                                    onUiChanged?.call();
+                                  }
                                 : null,
-                            icon: const Icon(Icons.remove_circle_outline_rounded),
+                            icon:
+                                const Icon(Icons.remove_circle_outline_rounded),
                           ),
                           SizedBox(
                             width: 46,
@@ -1205,7 +1551,10 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
                           IconButton(
                             tooltip: 'Increase',
                             onPressed: current < 100
-                                ? () => _setCountForQuizType(type, current + 1)
+                                ? () {
+                                    _setCountForQuizType(type, current + 1);
+                                    onUiChanged?.call();
+                                  }
                                 : null,
                             icon: const Icon(Icons.add_circle_outline_rounded),
                           ),
@@ -1283,7 +1632,8 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text('Quick setup', style: theme.textTheme.titleMedium),
+                            Text('Quick setup',
+                                style: theme.textTheme.titleMedium),
                             const SizedBox(height: 6),
                             Text(
                               'Tap Create a Quiz to start step-by-step setup: Title -> Difficulty -> Quiz Type -> Extract/Upload/Generate.',
@@ -1322,8 +1672,9 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
                     SizedBox(
                       width: double.infinity,
                       child: FilledButton.icon(
-                        onPressed:
-                            (_isExtracting || _isGenerating) ? null : _openCreateQuizWizardPage,
+                        onPressed: (_isExtracting || _isGenerating)
+                            ? null
+                            : _openCreateQuizWizardPage,
                         icon: const Icon(Icons.add_circle_outline_rounded),
                         label: const Text('Create a Quiz'),
                         style: FilledButton.styleFrom(
@@ -1373,8 +1724,9 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
                     Row(
                       children: [
                         IconButton(
-                          onPressed:
-                              (_isExtracting || _isGenerating) ? null : _previousCreateQuizStep,
+                          onPressed: (_isExtracting || _isGenerating)
+                              ? null
+                              : _previousCreateQuizStep,
                           icon: const Icon(Icons.arrow_back_rounded),
                           tooltip: 'Back',
                         ),
@@ -1385,8 +1737,9 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
                           ),
                         ),
                         TextButton(
-                          onPressed:
-                              (_isExtracting || _isGenerating) ? null : _closeCreateQuizFlow,
+                          onPressed: (_isExtracting || _isGenerating)
+                              ? null
+                              : _closeCreateQuizFlow,
                           child: const Text('Cancel'),
                         ),
                       ],
@@ -1404,7 +1757,8 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
                           children: [
                             Text(stepLabel, style: theme.textTheme.titleMedium),
                             const SizedBox(height: 6),
-                            Text(_setupStatus, style: theme.textTheme.bodyMedium),
+                            Text(_setupStatus,
+                                style: theme.textTheme.bodyMedium),
                           ],
                         ),
                       ),
@@ -1437,20 +1791,25 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
                       children: [
                         Expanded(
                           child: OutlinedButton(
-                            onPressed:
-                                (_isExtracting || _isGenerating) ? null : _previousCreateQuizStep,
+                            onPressed: (_isExtracting || _isGenerating)
+                                ? null
+                                : _previousCreateQuizStep,
                             style: OutlinedButton.styleFrom(
                               minimumSize: const Size(0, _buttonHeight),
                             ),
                             child: Text(
-                              _createQuizStep == _createStepTitle ? 'Back' : 'Previous',
+                              _createQuizStep == _createStepTitle
+                                  ? 'Back'
+                                  : 'Previous',
                             ),
                           ),
                         ),
                         const SizedBox(width: 10),
                         Expanded(
                           child: FilledButton.icon(
-                            onPressed: (_isExtracting || _isGenerating || !_isCurrentCreateStepReady())
+                            onPressed: (_isExtracting ||
+                                    _isGenerating ||
+                                    !_isCurrentCreateStepReady())
                                 ? null
                                 : _nextCreateQuizStep,
                             icon: Icon(
@@ -1460,7 +1819,9 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
                             ),
                             label: Text(
                               isFinalStep
-                                  ? (_isGenerating ? 'Generating...' : 'Generate quiz')
+                                  ? (_isGenerating
+                                      ? 'Generating...'
+                                      : 'Generate quiz')
                                   : 'Next',
                             ),
                             style: FilledButton.styleFrom(
@@ -1491,7 +1852,8 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
                               const SizedBox(
                                 height: 16,
                                 width: 16,
-                                child: CircularProgressIndicator(strokeWidth: 2.2),
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 2.2),
                               )
                             else
                               const Icon(Icons.check_circle_outline_rounded),
@@ -1516,8 +1878,9 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
                     SizedBox(
                       width: double.infinity,
                       child: FilledButton.icon(
-                        onPressed:
-                            (_isExtracting || _isGenerating) ? null : _openCreateQuizWizardPage,
+                        onPressed: (_isExtracting || _isGenerating)
+                            ? null
+                            : _openCreateQuizWizardPage,
                         icon: const Icon(Icons.add_circle_outline_rounded),
                         label: const Text('Create a Quiz'),
                         style: FilledButton.styleFrom(
@@ -1529,7 +1892,9 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
                     SizedBox(
                       width: double.infinity,
                       child: OutlinedButton.icon(
-                        onPressed: _isExtracting || _isGenerating || _isWeakRegenerating
+                        onPressed: _isExtracting ||
+                                _isGenerating ||
+                                _isWeakRegenerating
                             ? null
                             : _regenerateWeakTopicsOnly,
                         icon: const Icon(Icons.refresh_rounded),
@@ -1710,7 +2075,7 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
                                 Padding(
                                   padding: const EdgeInsets.only(bottom: 6),
                                   child: Text(
-                                    'Tap a quiz type to see a one-time example.',
+                                    'Tap any quiz type to see a quick guide before confirming your choice.',
                                     style: theme.textTheme.bodySmall,
                                   ),
                                 ),
@@ -1741,9 +2106,10 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
                                         }
                                       });
                                       _refreshGuidedStep();
-                                      if (value) {
-                                        _showQuizTypeGuideIfNeeded(type);
-                                      }
+                                      _showQuizTypeGuideIfNeeded(
+                                        type,
+                                        alwaysShowInGuidedSetup: true,
+                                      );
                                     },
                                   );
                                 }).toList(),
@@ -2148,6 +2514,85 @@ class _StudyUploadScreenState extends State<StudyUploadScreen> {
     final normalized = path.replaceAll('\\', '/');
     final parts = normalized.split('/');
     return parts.isEmpty ? null : parts.last;
+  }
+
+  String _extractExtension(String fileNameOrPath) {
+    final normalized = fileNameOrPath.replaceAll('\\', '/').trim();
+    if (normalized.isEmpty) {
+      return '';
+    }
+    final last = normalized.split('/').last;
+    final dot = last.lastIndexOf('.');
+    if (dot < 0 || dot == last.length - 1) {
+      return '';
+    }
+    return last.substring(dot + 1).toLowerCase();
+  }
+
+  String _normalizeUploadExtension(String ext) {
+    final normalized = ext.trim().toLowerCase().replaceAll('.', '');
+    if (normalized == 'docs') {
+      // Treat .docs as modern Word package for acceptance/extraction hints.
+      return 'docx';
+    }
+    return normalized;
+  }
+
+  String _inferUploadExtension(PlatformFile file) {
+    final fromExtensionField = _normalizeUploadExtension(file.extension ?? '');
+    if (fromExtensionField.isNotEmpty) {
+      return fromExtensionField;
+    }
+
+    final fromName = _normalizeUploadExtension(_extractExtension(file.name));
+    if (fromName.isNotEmpty) {
+      return fromName;
+    }
+
+    final fromPath =
+        _normalizeUploadExtension(_extractExtension(file.path ?? ''));
+    if (fromPath.isNotEmpty) {
+      return fromPath;
+    }
+
+    return '';
+  }
+
+  String _buildFileNameHint(String rawName, String extension) {
+    final cleaned = rawName.trim().isEmpty ? 'uploaded_file' : rawName.trim();
+    if (_extractExtension(cleaned).isNotEmpty || extension.isEmpty) {
+      return cleaned;
+    }
+    return '$cleaned.$extension';
+  }
+
+  Future<String?> _resolvePickedFilePath(
+    PlatformFile file, {
+    String? preferredExtension,
+  }) async {
+    final directPath = file.path;
+    if (directPath != null && directPath.trim().isNotEmpty) {
+      return directPath;
+    }
+
+    final bytes = file.bytes;
+    if (bytes == null || bytes.isEmpty) {
+      return null;
+    }
+
+    try {
+      final ext = _normalizeUploadExtension(
+        preferredExtension ?? _inferUploadExtension(file),
+      );
+      final suffix = ext.isEmpty ? '' : '.$ext';
+      final tempPath =
+          '${Directory.systemTemp.path}/lockin_upload_${DateTime.now().microsecondsSinceEpoch}$suffix';
+      final out = File(tempPath);
+      await out.writeAsBytes(bytes, flush: true);
+      return out.path;
+    } catch (_) {
+      return null;
+    }
   }
 }
 

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 import 'package:flutter/services.dart';
@@ -28,7 +29,17 @@ class FileTextExtractionService {
     'tsv',
     'ini',
     'cfg',
+    'text',
   };
+
+  static final List<String Function(List<int>)> _textDecoders = [
+    (bytes) => utf8.decode(bytes, allowMalformed: true),
+    (bytes) => latin1.decode(bytes, allowInvalid: true),
+  ];
+
+  static final RegExp _readableCharPattern = RegExp(
+    "[A-Za-z0-9\\s\\.,;:!\\?\\-\\(\\)/\\[\\]\"']",
+  );
 
   static Future<String> extractTextFromFile(
     String path, {
@@ -47,7 +58,15 @@ class FileTextExtractionService {
       return native;
     }
 
-    final ext = _resolveExtension(path, fileNameHint: fileNameHint);
+    var ext = _resolveExtension(path, fileNameHint: fileNameHint);
+    // Only sniff when extension is missing/unknown, not for clearly text-like files.
+    if (ext.isEmpty ||
+        (!_isStructuredExtension(ext) && !_textLikeExtensions.contains(ext))) {
+      final sniffed = await _sniffStructuredExtension(path);
+      if (sniffed.isNotEmpty) {
+        ext = sniffed;
+      }
+    }
 
     if (ext == 'docx' || ext == 'docm') {
       final docx = await _extractFromDocx(path);
@@ -97,15 +116,73 @@ class FileTextExtractionService {
     }
 
     try {
-      return _normalize(await file.readAsString());
+      final bytes = await file.readAsBytes();
+      return _normalize(_decodeWithFallback(bytes));
     } catch (_) {
-      try {
-        final bytes = await file.readAsBytes();
-        return _normalize(latin1.decode(bytes, allowInvalid: true));
-      } catch (_) {
+      return '';
+    }
+  }
+
+  static bool _isStructuredExtension(String ext) {
+    return ext == 'pdf' ||
+        ext == 'doc' ||
+        ext == 'docx' ||
+        ext == 'docm' ||
+        ext == 'ppt' ||
+        ext == 'pptx' ||
+        ext == 'pptm';
+  }
+
+  static Future<String> _sniffStructuredExtension(String path) async {
+    final file = File(path);
+    if (!await file.exists()) {
+      return '';
+    }
+
+    try {
+      final bytes = await file.readAsBytes();
+      if (bytes.length >= 5 &&
+          bytes[0] == 0x25 &&
+          bytes[1] == 0x50 &&
+          bytes[2] == 0x44 &&
+          bytes[3] == 0x46 &&
+          bytes[4] == 0x2D) {
+        return 'pdf';
+      }
+
+      // OpenXML docs are ZIP containers and should start with PK.
+      if (bytes.length < 4 || bytes[0] != 0x50 || bytes[1] != 0x4B) {
         return '';
       }
+
+      final archive = ZipDecoder().decodeBytes(bytes, verify: false);
+      var hasWord = false;
+      var hasPpt = false;
+
+      for (final entry in archive.files) {
+        final name = entry.name.replaceAll('\\', '/').toLowerCase();
+        if (name == 'word/document.xml' || name.startsWith('word/')) {
+          hasWord = true;
+        }
+        if (name.startsWith('ppt/slides/slide') && name.endsWith('.xml')) {
+          hasPpt = true;
+        }
+        if (hasWord || hasPpt) {
+          break;
+        }
+      }
+
+      if (hasWord) {
+        return 'docx';
+      }
+      if (hasPpt) {
+        return 'pptx';
+      }
+    } catch (_) {
+      return '';
     }
+
+    return '';
   }
 
   static Future<String> _extractFromDocx(String path) async {
@@ -206,7 +283,7 @@ class FileTextExtractionService {
 
     try {
       final bytes = await file.readAsBytes();
-      final decoded = utf8.decode(bytes, allowMalformed: true);
+      final decoded = _decodeWithFallback(bytes);
       final normalized = _normalize(decoded);
       if (normalized.isEmpty) {
         return '';
@@ -238,6 +315,29 @@ class FileTextExtractionService {
     return cleaned;
   }
 
+  static String _decodeWithFallback(List<int> bytes) {
+    if (bytes.isEmpty) {
+      return '';
+    }
+
+    for (final decoder in _textDecoders) {
+      try {
+        final decoded = decoder(bytes).trim();
+        if (decoded.isNotEmpty) {
+          return decoded;
+        }
+      } catch (_) {
+        continue;
+      }
+    }
+
+    try {
+      return String.fromCharCodes(Uint8List.fromList(bytes)).trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
   static double _readableRatio(String text) {
     if (text.isEmpty) {
       return 0;
@@ -245,8 +345,7 @@ class FileTextExtractionService {
     var readable = 0;
     for (final rune in text.runes) {
       final c = String.fromCharCode(rune);
-      final isReadable =
-          RegExp(r'[A-Za-z0-9\s\.,;:!\?\-\(\)/\[\]"\' ']').hasMatch(c);
+      final isReadable = _readableCharPattern.hasMatch(c);
       if (isReadable) {
         readable += 1;
       }

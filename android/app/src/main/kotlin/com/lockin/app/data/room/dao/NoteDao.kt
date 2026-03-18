@@ -16,4 +16,20 @@ interface NoteDao {
 
     @Query("DELETE FROM Notes WHERE id = :id")
     suspend fun deleteById(id: Int)
+
+    @Query(
+        """
+        UPDATE Notes
+        SET title = :title,
+            content = :content,
+            source_type = :sourceType
+        WHERE id = :id
+        """
+    )
+    suspend fun updateById(
+        id: Int,
+        title: String,
+        content: String,
+        sourceType: String,
+    ): Int
 }

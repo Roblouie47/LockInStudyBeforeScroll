@@ -30,6 +30,13 @@ class DatabaseHelper {
     });
   }
 
+  Future<bool> updateNote(NoteModel note) async {
+    final raw = await _channel.invokeMethod<dynamic>('updateNote', {
+      'note': note.toMap(),
+    });
+    return raw == true;
+  }
+
   Future<void> insertQuestions(List<QuestionModel> questions) async {
     await _channel.invokeMethod<void>('insertQuestions', {
       'questions': questions.map((e) => e.toMap()).toList(),
@@ -53,6 +60,25 @@ class DatabaseHelper {
     return list;
   }
 
+  Future<List<QuestionModel>> getQuestionsBySourceFile(
+      String sourceFile) async {
+    final raw = await _channel.invokeMethod<dynamic>('getQuestionsBySourceFile', {
+      'sourceFile': sourceFile,
+    });
+    final list = (raw as List<dynamic>? ?? <dynamic>[])
+        .map((e) => Map<String, Object?>.from(e as Map))
+        .map(QuestionModel.fromMap)
+        .toList();
+    return list;
+  }
+
+  Future<bool> updateQuestion(QuestionModel question) async {
+    final raw = await _channel.invokeMethod<dynamic>('updateQuestion', {
+      'question': question.toMap(),
+    });
+    return raw == true;
+  }
+
   Future<int> insertStudyFile(StudyFileModel file) async {
     final id = await _channel.invokeMethod<int>('insertStudyFile', {
       'studyFile': file.toMap(),
@@ -66,6 +92,25 @@ class DatabaseHelper {
         .map((e) => Map<String, Object?>.from(e as Map))
         .map(StudyFileModel.fromMap)
         .toList();
+  }
+
+  Future<bool> updateStudyFileQuizSet({
+    required int id,
+    required String oldFileName,
+    required String fileName,
+    required String fileType,
+    required String extractedText,
+  }) async {
+    final raw = await _channel.invokeMethod<dynamic>('updateStudyFileQuizSet', {
+      'studyFile': {
+        'id': id,
+        'old_file_name': oldFileName,
+        'file_name': fileName,
+        'file_type': fileType,
+        'extracted_text': extractedText,
+      },
+    });
+    return raw == true;
   }
 
   Future<void> deleteSourceFileQuizSet(String fileName) async {

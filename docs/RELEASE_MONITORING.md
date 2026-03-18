@@ -15,3 +15,8 @@
 - Android release workflow now fails builds if:
   - Android stability tests fail (`LockSafetyTest`, `NlpQuestionGeneratorTest`).
   - Diagnostics contract test fails (`test/monitoring_diagnostics_snapshot_test.dart`).
+
+## Operational Telemetry
+- Structured release-safe telemetry is documented in `docs/OBSERVABILITY_RUNBOOK.md`.
+- Staged rollout and rollback decisions are documented in `docs/STAGED_ROLLOUT_PLAN.md`.
+- Support response templates are documented in `docs/SUPPORT_TRIAGE_TEMPLATES.md`.

@@ -46,12 +46,30 @@ class LocalFirstRepository {
     required String title,
     required String content,
   }) async {
-    final newId = await saveManualNote(
-      title: title,
-      content: content,
+    final updated = await _database.updateNote(
+      NoteModel(
+        id: existingId,
+        title: title,
+        content: content,
+        sourceType: 'manual',
+        createdAt: DateTime.now(),
+      ),
     );
-    await deleteNote(existingId);
-    return newId;
+    if (!updated) {
+      throw StateError('NOTE_UPDATE_FAILED');
+    }
+
+    await _syncQueue.enqueueChange(
+      entityType: 'note',
+      action: 'upsert',
+      payload: {
+        'id': existingId,
+        'title': title,
+        'source_type': 'manual',
+        'updated_at': DateTime.now().toIso8601String(),
+      },
+    );
+    return existingId;
   }
 
   Future<void> deleteNote(int id) async {

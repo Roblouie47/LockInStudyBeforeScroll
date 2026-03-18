@@ -24,4 +24,47 @@ interface QuestionDao {
 
         @Query("DELETE FROM Questions WHERE source_file = :sourceFile")
         suspend fun deleteBySourceFile(sourceFile: String)
+
+        @Query(
+            "DELETE FROM Questions WHERE lower(trim(source_file)) = lower(trim(:sourceFile))"
+        )
+        suspend fun deleteBySourceFileNormalized(sourceFile: String)
+
+        @Query(
+            """
+            SELECT * FROM Questions
+            WHERE source_file = :sourceFile
+            ORDER BY id DESC
+            """
+        )
+        suspend fun getBySourceFile(sourceFile: String): List<QuestionEntity>
+
+        @Query(
+            """
+            UPDATE Questions
+            SET question_text = :questionText,
+                option_a = :optionA,
+                option_b = :optionB,
+                option_c = :optionC,
+                option_d = :optionD,
+                correct_option = :correctOption,
+                difficulty = :difficulty,
+                source_file = :sourceFile
+            WHERE id = :id
+            """
+        )
+        suspend fun updateQuestionById(
+            id: Int,
+            questionText: String,
+            optionA: String,
+            optionB: String,
+            optionC: String,
+            optionD: String,
+            correctOption: Int,
+            difficulty: String,
+            sourceFile: String?
+        ): Int
+
+        @Query("UPDATE Questions SET source_file = :newFileName WHERE source_file = :oldFileName")
+        suspend fun renameSourceFile(oldFileName: String, newFileName: String): Int
 }

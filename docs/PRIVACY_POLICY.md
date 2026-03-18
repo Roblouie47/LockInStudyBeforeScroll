@@ -26,10 +26,13 @@ The following is stored locally on your device database and preferences:
 - If you email support, the content you send in that email is transmitted to support.
 
 ## 4) Permissions and why they are required
+- Query all packages: list installed apps so you can choose which apps to lock.
 - Usage Access: detect foreground app for lock triggers.
 - Overlay: show quiz lock screen above distracting apps.
 - Accessibility: improve lock reliability on device/OS combinations where usage events can be delayed.
 - Foreground service notification: keeps monitoring active and visible.
+- Post notifications: required on Android 13+ so lock-monitor foreground notifications can be shown.
+- Boot completed: restores lock monitoring after device restart when permissions are already granted.
 
 ## 5) Data minimization
 - We avoid collecting data that is not required for app lock and quiz functionality.

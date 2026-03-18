@@ -319,16 +319,70 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
     );
   }
 
+  Future<Map<String, Set<String>>> _loadQuizTypeIdsBySourceFile(
+    List<String> sourceFileNames,
+  ) async {
+    final knownTypeIds = studyQuizTypes().map((e) => e.id).toSet();
+    final entries = await Future.wait(
+      sourceFileNames.map((fileName) async {
+        final questions = await _db.getQuestionsBySourceFile(fileName);
+        final typeIds = questions
+            .map(inferQuizType)
+            .map((type) => type.id)
+            .where(knownTypeIds.contains)
+            .toSet();
+        return MapEntry(fileName, typeIds);
+      }),
+    );
+    return Map<String, Set<String>>.fromEntries(entries);
+  }
+
+  Set<String> _allowedQuizTypeIdsForSources({
+    required List<String> selectedSourceFiles,
+    required List<QuizType> availableTypes,
+    required Map<String, Set<String>> quizTypeIdsBySourceFile,
+  }) {
+    final allTypeIds = availableTypes.map((type) => type.id).toSet();
+    if (selectedSourceFiles.isEmpty) {
+      return allTypeIds;
+    }
+
+    Set<String>? allowed;
+    for (final sourceFile in selectedSourceFiles) {
+      final current = quizTypeIdsBySourceFile[sourceFile] ?? <String>{};
+      if (allowed == null) {
+        allowed = Set<String>.from(current);
+      } else {
+        allowed = allowed.intersection(current);
+      }
+    }
+
+    return (allowed ?? <String>{}).intersection(allTypeIds);
+  }
+
   Future<void> _openRuleEditor(LockedAppModel app) async {
     final current = _ruleFor(app.packageName);
     var draft = current;
-    final availableTypes = studyQuizTypes();
+    final availableTypes = studyQuizTypes().toList(growable: false);
     final availableSourceFiles = _studyFiles
         .map((e) => e.fileName.trim())
         .where((name) => name.isNotEmpty)
         .toSet()
         .toList()
       ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    final quizTypeIdsBySourceFile =
+        await _loadQuizTypeIdsBySourceFile(availableSourceFiles);
+    final initialAllowedTypeIds = _allowedQuizTypeIdsForSources(
+      selectedSourceFiles: draft.sourceFileNames,
+      availableTypes: availableTypes,
+      quizTypeIdsBySourceFile: quizTypeIdsBySourceFile,
+    );
+    draft = draft.copyWith(
+      quizTypeIds: draft.quizTypeIds
+          .where(initialAllowedTypeIds.contains)
+          .toSet()
+          .toList(growable: false),
+    );
 
     final saved = await showModalBottomSheet<_LockRuleConfig>(
       context: context,
@@ -365,31 +419,57 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
                       style: Theme.of(context).textTheme.labelLarge,
                     ),
                     const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: availableTypes.map((type) {
-                        final selected = draft.quizTypeIds.contains(type.id);
-                        return FilterChip(
-                          label: Text(type.label),
-                          selected: selected,
-                          onSelected: (value) {
-                            setModalState(() {
-                              final next = draft.quizTypeIds.toSet();
-                              if (value) {
-                                next.add(type.id);
-                              } else {
-                                next.remove(type.id);
-                              }
-                              draft = draft.copyWith(
-                                quizTypeIds: next.isEmpty
-                                    ? <String>[]
-                                    : next.toList(growable: false),
-                              );
-                            });
-                          },
+                    Builder(
+                      builder: (context) {
+                        final allowedTypeIds = _allowedQuizTypeIdsForSources(
+                          selectedSourceFiles: draft.sourceFileNames,
+                          availableTypes: availableTypes,
+                          quizTypeIdsBySourceFile: quizTypeIdsBySourceFile,
                         );
-                      }).toList(),
+                        return Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: availableTypes.map((type) {
+                            final enabled = allowedTypeIds.contains(type.id);
+                            final selected =
+                                enabled && draft.quizTypeIds.contains(type.id);
+                            return FilterChip(
+                              label: Text(
+                                type.label,
+                                style: TextStyle(
+                                  color: enabled
+                                      ? null
+                                      : Theme.of(context)
+                                          .colorScheme
+                                          .onSurface
+                                          .withValues(alpha: 0.55),
+                                ),
+                              ),
+                              selected: selected,
+                              onSelected: enabled
+                                  ? (value) {
+                                      setModalState(() {
+                                        final next = draft.quizTypeIds.toSet();
+                                        if (value) {
+                                          next.add(type.id);
+                                        } else {
+                                          next.remove(type.id);
+                                        }
+                                        draft = draft.copyWith(
+                                          quizTypeIds: next.isEmpty
+                                              ? <String>[]
+                                              : next.toList(growable: false),
+                                        );
+                                      });
+                                    }
+                                  : null,
+                              disabledColor: Theme.of(context)
+                                  .colorScheme
+                                  .surfaceContainerHighest,
+                            );
+                          }).toList(),
+                        );
+                      },
                     ),
                     const SizedBox(height: 12),
                     Text(
@@ -421,8 +501,21 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
                                 } else {
                                   next.remove(fileName);
                                 }
+                                final nextSources =
+                                    next.toList(growable: false);
+                                final allowedTypeIds =
+                                    _allowedQuizTypeIdsForSources(
+                                  selectedSourceFiles: nextSources,
+                                  availableTypes: availableTypes,
+                                  quizTypeIdsBySourceFile:
+                                      quizTypeIdsBySourceFile,
+                                );
                                 draft = draft.copyWith(
-                                  sourceFileNames: next.toList(growable: false),
+                                  sourceFileNames: nextSources,
+                                  quizTypeIds: draft.quizTypeIds
+                                      .where(allowedTypeIds.contains)
+                                      .toSet()
+                                      .toList(growable: false),
                                 );
                               });
                             },
@@ -444,6 +537,35 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
                         ),
                       ),
                     ],
+                    const SizedBox(height: 4),
+                    Builder(
+                      builder: (context) {
+                        final allowedTypeIds = _allowedQuizTypeIdsForSources(
+                          selectedSourceFiles: draft.sourceFileNames,
+                          availableTypes: availableTypes,
+                          quizTypeIdsBySourceFile: quizTypeIdsBySourceFile,
+                        );
+                        if (draft.sourceFileNames.isEmpty) {
+                          return Text(
+                            'All quiz types are available when no source set is selected.',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          );
+                        }
+                        if (allowedTypeIds.isEmpty) {
+                          return Text(
+                            'No shared quiz type across the selected sets. Choose different sets to enable quiz types.',
+                            style: Theme.of(context)
+                                .textTheme
+                                .bodySmall
+                                ?.copyWith(color: Theme.of(context).colorScheme.error),
+                          );
+                        }
+                        return Text(
+                          '${allowedTypeIds.length} quiz type(s) available from selected set(s).',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        );
+                      },
+                    ),
                     const SizedBox(height: 12),
                     Text(
                         'Required correct answers: ${draft.requiredCorrectAnswers}'),

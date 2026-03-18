@@ -7,6 +7,9 @@ import '../../../../core/models/quiz_type.dart';
 import '../../../../core/services/community_leaderboard_service.dart';
 import '../../../../core/services/quiz_personalization_service.dart';
 import '../../../../core/theme/layout_tokens.dart';
+import '../../notes/presentation/notes_screen.dart';
+import '../../quiz/presentation/quiz_unlock_screen.dart';
+import '../../upload/presentation/study_upload_screen.dart';
 import 'widgets/statistics_chart.dart';
 
 class StatisticsScreen extends StatefulWidget {
@@ -23,7 +26,8 @@ const double _kSectionGap = AppLayoutTokens.sectionGap;
 const double _kSectionTitleGap = AppLayoutTokens.sectionTitleGap;
 const double _kCardPadding = 16;
 
-class _StatisticsScreenState extends State<StatisticsScreen> {
+class _StatisticsScreenState extends State<StatisticsScreen>
+  with WidgetsBindingObserver {
   final _db = DatabaseHelper.instance;
   StudyStatModel? _today;
   List<StudyStatModel> _weekly = const [];
@@ -32,13 +36,28 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
   CommunitySnapshot? _communitySnapshot;
   List<QuizTypePerformance> _quizTypePerformance = const [];
   List<WeakTopicPerformance> _weakTopics = const [];
+  String? _selectedWeakTopic;
 
   ChartMetric _selectedMetric = ChartMetric.questions;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _load();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _load();
+    }
   }
 
   Future<void> _load() async {
@@ -59,8 +78,301 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
       _difficultyAnalytics = difficultyAnalytics;
       _quizTypePerformance = quizTypePerformance;
       _weakTopics = weakTopics;
+      if (_selectedWeakTopic != null &&
+          !_weakTopics.any((item) => item.topic == _selectedWeakTopic)) {
+        _selectedWeakTopic = null;
+      }
       _communitySnapshot = communitySnapshot;
     });
+  }
+
+  Color _weakTopicStatusColor(double accuracy) {
+    if (accuracy < 0.45) {
+      return Colors.redAccent;
+    }
+    if (accuracy < 0.65) {
+      return Colors.orange;
+    }
+    return Colors.green;
+  }
+
+  String _weakTopicStatusLabel(double accuracy) {
+    if (accuracy < 0.45) {
+      return 'Weak';
+    }
+    if (accuracy < 0.65) {
+      return 'Improving';
+    }
+    return 'Stable';
+  }
+
+  String _weakTopicGuidance(WeakTopicPerformance topic) {
+    final accuracyPercent = (topic.accuracy * 100).toStringAsFixed(0);
+    if (topic.accuracy < 0.45) {
+      return 'This topic is weak because you scored low in related quizzes ($accuracyPercent% over ${topic.attempts} attempts). Start with focused review and shorter practice rounds.';
+    }
+    if (topic.accuracy < 0.65) {
+      return 'This topic is improving, but still needs reinforcement ($accuracyPercent% over ${topic.attempts} attempts). Mix review + guided practice to stabilize retention.';
+    }
+    return 'This topic has improved ($accuracyPercent% over ${topic.attempts} attempts). Keep it active with periodic practice so it does not regress.';
+  }
+
+  Future<void> _openWeakTopicActions(WeakTopicPerformance topic) async {
+    if (!mounted) {
+      return;
+    }
+
+    await showModalBottomSheet<void>(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(_kCardRadius)),
+      ),
+      builder: (context) {
+        final theme = Theme.of(context);
+        final statusColor = _weakTopicStatusColor(topic.accuracy);
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        topic.topic,
+                        style: theme.textTheme.titleMedium,
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: statusColor.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        _weakTopicStatusLabel(topic.accuracy),
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: statusColor,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  _weakTopicGuidance(topic),
+                  style: theme.textTheme.bodyMedium,
+                ),
+                const SizedBox(height: 14),
+                FilledButton.icon(
+                  onPressed: () {
+                    Navigator.of(context).pop();
+                    Navigator.of(this.context).push(
+                      MaterialPageRoute(
+                        builder: (_) => const QuizUnlockScreen(
+                          packageName: 'manual.practice.session',
+                        ),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.refresh_rounded),
+                  label: const Text('Practice again'),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () {
+                    Navigator.of(context).pop();
+                    Navigator.of(this.context).push(
+                      MaterialPageRoute(builder: (_) => const NotesScreen()),
+                    );
+                  },
+                  icon: const Icon(Icons.menu_book_rounded),
+                  label: const Text('Review notes'),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () {
+                    Navigator.of(context).pop();
+                    Navigator.of(this.context).push(
+                      MaterialPageRoute(
+                        builder: (_) => const StudyUploadScreen(guidedMode: true),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.tips_and_updates_rounded),
+                  label: const Text('Take a guided quiz'),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildWeakTopicsPanel(ThemeData theme, ColorScheme colorScheme) {
+    return Card(
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(_kCardRadius),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(_kCardPadding),
+        child: Column(
+          children: _weakTopics.map((item) {
+            final accuracy = item.accuracy;
+            final accuracyPct = (accuracy * 100).toStringAsFixed(0);
+            final selected = _selectedWeakTopic == item.topic;
+            final statusColor = _weakTopicStatusColor(accuracy);
+
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Material(
+                color: selected
+                    ? colorScheme.primaryContainer.withValues(alpha: 0.35)
+                    : colorScheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(12),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () {
+                    setState(() {
+                      _selectedWeakTopic =
+                          selected ? null : item.topic;
+                    });
+                  },
+                  onLongPress: () => _openWeakTopicActions(item),
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              selected
+                                  ? Icons.check_circle_rounded
+                                  : Icons.radio_button_unchecked_rounded,
+                              size: 18,
+                              color: selected
+                                  ? colorScheme.primary
+                                  : colorScheme.outline,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                item.topic,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.titleSmall?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: statusColor.withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                _weakTopicStatusLabel(accuracy),
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: statusColor,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: LinearProgressIndicator(
+                                value: accuracy,
+                                minHeight: 8,
+                                borderRadius: BorderRadius.circular(999),
+                                color: statusColor,
+                                backgroundColor:
+                                    colorScheme.outlineVariant.withValues(alpha: 0.3),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Text(
+                              '$accuracyPct%',
+                              style: theme.textTheme.labelLarge?.copyWith(
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            _WeakMetaPill(
+                              icon: Icons.flag_rounded,
+                              label: '${item.attempts} attempts',
+                            ),
+                            _WeakMetaPill(
+                              icon: Icons.check_rounded,
+                              label: '${item.correct} correct',
+                            ),
+                            _WeakMetaPill(
+                              icon: Icons.touch_app_rounded,
+                              label: 'Tap for details',
+                            ),
+                          ],
+                        ),
+                        AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 220),
+                          switchInCurve: Curves.easeOut,
+                          switchOutCurve: Curves.easeIn,
+                          child: !selected
+                              ? const SizedBox.shrink()
+                              : Padding(
+                                  key: ValueKey(item.topic),
+                                  padding: const EdgeInsets.only(top: 10),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        _weakTopicGuidance(item),
+                                        style: theme.textTheme.bodySmall,
+                                      ),
+                                      const SizedBox(height: 10),
+                                      Wrap(
+                                        spacing: 8,
+                                        runSpacing: 8,
+                                        children: [
+                                          FilledButton.tonalIcon(
+                                            onPressed: () => _openWeakTopicActions(item),
+                                            icon: const Icon(Icons.play_arrow_rounded),
+                                            label: const Text('Open actions'),
+                                          ),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+          }).toList(growable: false),
+        ),
+      ),
+    );
   }
 
   List<FlSpot> _getChartData() {
@@ -541,31 +853,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                 if (_weakTopics.isNotEmpty) ...[
                   _buildSectionTitle(theme, colorScheme, 'Weak Topics'),
                   const SizedBox(height: _kSectionTitleGap),
-                  Card(
-                    elevation: 0,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(_kCardRadius),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.all(_kCardPadding),
-                      child: Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: _weakTopics.map((item) {
-                          final accuracy =
-                              (item.accuracy * 100).toStringAsFixed(0);
-                          return Chip(
-                            label: Text('${item.topic}  $accuracy%'),
-                            backgroundColor: colorScheme.errorContainer,
-                            labelStyle:
-                                TextStyle(color: colorScheme.onErrorContainer),
-                            visualDensity: const VisualDensity(
-                                horizontal: -2, vertical: -2),
-                          );
-                        }).toList(),
-                      ),
-                    ),
-                  ),
+                  _buildWeakTopicsPanel(theme, colorScheme),
                   const SizedBox(height: _kSectionGap),
                 ],
               ],
@@ -709,6 +997,41 @@ class _ChartFilterChip extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _WeakMetaPill extends StatelessWidget {
+  const _WeakMetaPill({
+    required this.icon,
+    required this.label,
+  });
+
+  final IconData icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: colorScheme.surface,
+        border: Border.all(color: colorScheme.outlineVariant),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: colorScheme.onSurfaceVariant),
+          const SizedBox(width: 6),
+          Text(
+            label,
+            style: theme.textTheme.labelSmall,
+          ),
+        ],
       ),
     );
   }

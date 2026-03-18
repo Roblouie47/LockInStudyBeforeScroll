@@ -125,12 +125,15 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
         return;
       }
       final jsonSource = await File(path).readAsString();
-      final notesImported = await DataPortabilityService.importStatsAndNotes(jsonSource);
+      final notesImported =
+          await DataPortabilityService.importStatsAndNotes(jsonSource);
       if (!mounted) {
         return;
       }
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Imported $notesImported notes and linked quiz questions from backup.')),
+        SnackBar(
+            content: Text(
+                'Imported $notesImported notes and linked quiz questions from backup.')),
       );
     });
   }
@@ -146,7 +149,8 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
         return;
       }
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Exported ${bundle.questionCount} quiz questions.')),
+        SnackBar(
+            content: Text('Exported ${bundle.questionCount} quiz questions.')),
       );
     });
   }
@@ -228,31 +232,32 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
               _buildSectionCard(
                 context,
                 title: 'Export & Portability',
-                subtitle: 'Premium ownership tools: backup notes/stats, move quiz packs, and generate optional PDF reports.',
+                subtitle:
+                    'Premium ownership tools: backup notes/stats, move quiz packs, and generate optional PDF reports.',
                 child: Column(
                   children: [
                     _actionButton(
-                      icon: Icons.upload_file_outlined,
+                      icon: Icons.upload_file_rounded,
                       label: 'Export stats and notes (JSON)',
                       onPressed: _exportStatsAndNotes,
                     ),
                     _actionButton(
-                      icon: Icons.download_for_offline_outlined,
+                      icon: Icons.download_rounded,
                       label: 'Import notes backup (JSON)',
                       onPressed: _importStatsAndNotes,
                     ),
                     _actionButton(
-                      icon: Icons.library_books_outlined,
+                      icon: Icons.library_books_rounded,
                       label: 'Export quiz pack (JSON)',
                       onPressed: _exportQuizPack,
                     ),
                     _actionButton(
-                      icon: Icons.playlist_add_check_circle_outlined,
+                      icon: Icons.playlist_add_check_circle_rounded,
                       label: 'Import quiz pack (JSON)',
                       onPressed: _importQuizPack,
                     ),
                     _actionButton(
-                      icon: Icons.picture_as_pdf_outlined,
+                      icon: Icons.picture_as_pdf_rounded,
                       label: 'Export optional PDF summary',
                       onPressed: _exportPdfSummary,
                     ),
@@ -308,14 +313,16 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
               _buildSectionCard(
                 context,
                 title: 'Why this permission?',
-                subtitle: 'Honest explanation of each sensitive permission and what happens if it is denied.',
+                subtitle:
+                    'Honest explanation of each sensitive permission and what happens if it is denied.',
                 child: Column(
                   children: [
                     _permissionRow(
                       title: 'Usage Access',
                       keyName: 'usageStats',
                       status: _permissions['usageStats'] == true,
-                      why: 'Detects the foreground app so lock rules trigger at the right time.',
+                      why:
+                          'Detects the foreground app so lock rules trigger at the right time.',
                       ifDenied: 'Lock triggers may miss launches.',
                     ),
                     _permissionRow(
@@ -329,7 +336,8 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
                       title: 'Accessibility Service',
                       keyName: 'accessibility',
                       status: _permissions['accessibility'] == true,
-                      why: 'Backup detection path for Android variants where usage events lag.',
+                      why:
+                          'Backup detection path for Android variants where usage events lag.',
                       ifDenied: 'Reliability drops on some devices.',
                     ),
                   ],
@@ -339,7 +347,8 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
               _buildSectionCard(
                 context,
                 title: 'Accessibility and Localization',
-                subtitle: 'Large text, contrast, labels, tap targets, and key market language support.',
+                subtitle:
+                    'Large text, contrast, labels, tap targets, and key market language support.',
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -353,11 +362,13 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
                       max: 1.8,
                       divisions: 8,
                       label: '${(_previewTextScale * 100).round()}%',
-                      onChanged: (value) => setState(() => _previewTextScale = value),
+                      onChanged: (value) =>
+                          setState(() => _previewTextScale = value),
                     ),
                     SwitchListTile(
                       value: _highContrastPreview,
-                      onChanged: (value) => setState(() => _highContrastPreview = value),
+                      onChanged: (value) =>
+                          setState(() => _highContrastPreview = value),
                       title: const Text('High contrast preview'),
                     ),
                     const SizedBox(height: 8),
@@ -369,7 +380,9 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
                         width: double.infinity,
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
-                          color: _highContrastPreview ? Colors.black : theme.colorScheme.surfaceContainerHighest,
+                          color: _highContrastPreview
+                              ? Colors.black
+                              : theme.colorScheme.surfaceContainerHighest,
                           borderRadius: BorderRadius.circular(12),
                         ),
                         child: Text(
@@ -381,7 +394,8 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
                       ),
                     ),
                     const SizedBox(height: 10),
-                    const Text('Localization: key surfaces are available in English and Japanese.'),
+                    const Text(
+                        'Localization: key surfaces are provided in English.'),
                   ],
                 ),
               ),
@@ -428,10 +442,21 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
         label: label,
         child: SizedBox(
           width: double.infinity,
-          child: FilledButton.icon(
+          child: FilledButton(
             onPressed: onPressed,
-            icon: Icon(icon),
-            label: Text(label),
+            child: Row(
+              children: [
+                Icon(icon),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    label,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -451,13 +476,25 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: Colors.black12),
       ),
-      child: ListTile(
-        title: Text(title),
-        subtitle: Text('Why: $why\nIf denied: $ifDenied'),
-        isThreeLine: true,
-        trailing: FilledButton.tonal(
-          onPressed: () => _openPermissionSettings(keyName),
-          child: Text(status ? 'Enabled' : 'Fix'),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(title),
+            const SizedBox(height: 6),
+            Text('Why: $why\nIf denied: $ifDenied'),
+            const SizedBox(height: 10),
+            Align(
+              alignment: Alignment.centerRight,
+              child: FilledButton.tonalIcon(
+                onPressed: () => _openPermissionSettings(keyName),
+                icon:
+                    Icon(status ? Icons.verified_rounded : Icons.build_rounded),
+                label: Text(status ? 'Enabled' : 'Fix'),
+              ),
+            ),
+          ],
         ),
       ),
     );

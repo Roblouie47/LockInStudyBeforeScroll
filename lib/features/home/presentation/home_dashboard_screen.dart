@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:file_picker/file_picker.dart';
 
 import '../../../../core/models/models.dart';
 import '../../../../core/services/billing_service.dart';
+import '../../../../core/services/issue_report_service.dart';
 import '../../../../core/services/launch_metrics_service.dart';
 import '../../quiz/presentation/quiz_unlock_screen.dart';
 import '../../../../core/services/native_channel_service.dart';
@@ -254,6 +256,164 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     );
   }
 
+  Future<void> _openIssueReportForm() async {
+    final titleController = TextEditingController();
+    final descriptionController = TextEditingController();
+    String? screenshotPath;
+    bool submitting = false;
+    String? formError;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (context) {
+        final theme = Theme.of(context);
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            Future<void> pickScreenshot() async {
+              final picked = await FilePicker.platform.pickFiles(
+                type: FileType.custom,
+                allowedExtensions: const ['png', 'jpg', 'jpeg', 'webp'],
+                withData: false,
+              );
+              final path = picked?.files.single.path;
+              if (path == null || path.trim().isEmpty) {
+                return;
+              }
+              setSheetState(() => screenshotPath = path);
+            }
+
+            Future<void> submit() async {
+              final title = titleController.text.trim();
+              final description = descriptionController.text.trim();
+              if (title.isEmpty || description.isEmpty) {
+                setSheetState(() {
+                  formError =
+                      'Title and description are required to report an issue.';
+                });
+                return;
+              }
+
+              setSheetState(() {
+                submitting = true;
+                formError = null;
+              });
+
+              try {
+                await IssueReportService.submitIssueReport(
+                  title: title,
+                  description: description,
+                  screenshotPath: screenshotPath,
+                );
+                if (!mounted) {
+                  return;
+                }
+                if (context.mounted) {
+                  Navigator.of(context).pop();
+                }
+                ScaffoldMessenger.of(this.context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Your issue has been reported successfully.'),
+                  ),
+                );
+              } catch (_) {
+                setSheetState(() {
+                  submitting = false;
+                  formError =
+                      'Issue report could not be sent. Please retry, or check your email app setup.';
+                });
+              }
+            }
+
+            return SafeArea(
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  14,
+                  16,
+                  16 + MediaQuery.of(context).viewInsets.bottom,
+                ),
+                child: ListView(
+                  shrinkWrap: true,
+                  children: [
+                    Text('Report Issue', style: theme.textTheme.titleLarge),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Issues reported here are automatically routed to ${IssueReportService.targetEmail}.',
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: titleController,
+                      decoration: const InputDecoration(
+                        labelText: 'Issue title',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: descriptionController,
+                      minLines: 4,
+                      maxLines: 6,
+                      decoration: const InputDecoration(
+                        labelText: 'Describe the issue',
+                        hintText:
+                            'What happened? What did you expect? Steps to reproduce.',
+                        border: OutlineInputBorder(),
+                        alignLabelWithHint: true,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: submitting ? null : pickScreenshot,
+                          icon: const Icon(Icons.attachment_rounded),
+                          label: Text(screenshotPath == null
+                              ? 'Attach screenshot (optional)'
+                              : 'Screenshot attached'),
+                        ),
+                        if (screenshotPath != null)
+                          TextButton(
+                            onPressed: submitting
+                                ? null
+                                : () => setSheetState(() => screenshotPath = null),
+                            child: const Text('Remove attachment'),
+                          ),
+                      ],
+                    ),
+                    if (formError != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        formError!,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: theme.colorScheme.error,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    FilledButton.icon(
+                      onPressed: submitting ? null : submit,
+                      icon: const Icon(Icons.send_rounded),
+                      label: Text(submitting ? 'Sending...' : 'Report issue'),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+
+    titleController.dispose();
+    descriptionController.dispose();
+  }
+
   Future<void> _openSupportCenter() async {
     await showModalBottomSheet<void>(
       context: context,
@@ -273,6 +433,12 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                 const SizedBox(height: 6),
                 const Text(_responseTarget),
                 const SizedBox(height: 12),
+                FilledButton.icon(
+                  onPressed: _openIssueReportForm,
+                  icon: const Icon(Icons.bug_report_rounded),
+                  label: const Text('Report issue'),
+                ),
+                const SizedBox(height: 8),
                 OutlinedButton.icon(
                   onPressed: _copySupportEmail,
                   icon: const Icon(Icons.copy_outlined),

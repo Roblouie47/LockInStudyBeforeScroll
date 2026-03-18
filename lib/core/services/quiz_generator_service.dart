@@ -2,6 +2,36 @@ import '../models/models.dart';
 import '../models/quiz_type.dart';
 
 class QuizGeneratorService {
+  static const Set<String> _commonLexicon = {
+    'memory',
+    'retention',
+    'recall',
+    'review',
+    'concept',
+    'definition',
+    'example',
+    'analysis',
+    'evaluation',
+    'identification',
+    'question',
+    'answer',
+    'explanation',
+    'practice',
+    'spaced',
+    'repetition',
+    'algorithm',
+    'function',
+    'variable',
+    'database',
+    'application',
+    'quiz',
+    'learning',
+    'understanding',
+    'accuracy',
+    'topic',
+    'summary',
+  };
+
   List<QuestionModel> generateQuestionsFromNote({
     required int noteId,
     required String noteText,
@@ -11,16 +41,17 @@ class QuizGeneratorService {
     String difficulty = 'medium',
     String? sourceFile,
   }) {
+    final normalizedText = _normalizeTypos(noteText);
     final selectedTypes =
         (quizTypes == null || quizTypes.isEmpty) ? allQuizTypes() : quizTypes;
 
-    final lines = noteText
+    final lines = normalizedText
         .split(RegExp(r'[\n\.]'))
         .map((e) => e.trim())
         .where((e) => e.length > 12)
         .toList();
 
-    final limited = lines.take(20).toList();
+    final limited = lines.take(80).toList();
     final globalTermPool = limited
         .expand((s) => s.split(RegExp(r'[^A-Za-z0-9+]')))
         .map((e) => e.trim())
@@ -531,5 +562,122 @@ class QuizGeneratorService {
       return sentence;
     }
     return words.take(4).join(' ');
+  }
+
+  String _normalizeTypos(String text) {
+    if (text.length < 80) {
+      return text;
+    }
+
+    final tokenRegex = RegExp(r'[A-Za-z]{4,}');
+    final tokens = tokenRegex
+        .allMatches(text)
+        .map((m) => m.group(0) ?? '')
+        .where((t) => t.isNotEmpty)
+        .toList(growable: false);
+
+    if (tokens.length < 20) {
+      return text;
+    }
+
+    final frequencies = <String, int>{};
+    for (final token in tokens) {
+      final key = token.toLowerCase();
+      frequencies[key] = (frequencies[key] ?? 0) + 1;
+    }
+
+    final vocab = frequencies.entries
+        .where((e) => e.value >= 2 || e.key.length >= 9)
+        .map((e) => e.key)
+        .toSet()
+      ..addAll(_commonLexicon);
+
+    if (vocab.isEmpty) {
+      return text;
+    }
+
+    final grouped = <String, List<String>>{};
+    for (final term in vocab) {
+      final k = term.substring(0, 1);
+      grouped.putIfAbsent(k, () => <String>[]).add(term);
+    }
+
+    final cache = <String, String>{};
+    return text.replaceAllMapped(tokenRegex, (match) {
+      final original = match.group(0) ?? '';
+      if (original.isEmpty) {
+        return original;
+      }
+
+      final lower = original.toLowerCase();
+      if (vocab.contains(lower)) {
+        return original;
+      }
+
+      if (original != original.toLowerCase() &&
+          original.substring(1).contains(RegExp(r'[A-Z]'))) {
+        return original;
+      }
+
+      final corrected = cache.putIfAbsent(lower, () {
+        final bucket = grouped[lower.substring(0, 1)] ?? const <String>[];
+        var best = lower;
+        var bestDist = 99;
+        for (final candidate in bucket) {
+          final lenDiff = (candidate.length - lower.length).abs();
+          if (lenDiff > 2) {
+            continue;
+          }
+          final dist = _levenshtein(lower, candidate);
+          if (dist < bestDist) {
+            bestDist = dist;
+            best = candidate;
+          }
+        }
+        final maxAllowed = lower.length >= 8 ? 2 : 1;
+        return bestDist <= maxAllowed ? best : lower;
+      });
+
+      if (corrected == lower) {
+        return original;
+      }
+      if (original.toUpperCase() == original) {
+        return corrected.toUpperCase();
+      }
+      if (original[0].toUpperCase() == original[0]) {
+        return corrected[0].toUpperCase() + corrected.substring(1);
+      }
+      return corrected;
+    });
+  }
+
+  int _levenshtein(String a, String b) {
+    if (a.isEmpty) {
+      return b.length;
+    }
+    if (b.isEmpty) {
+      return a.length;
+    }
+
+    final dp = List.generate(a.length + 1, (_) => List<int>.filled(b.length + 1, 0));
+    for (var i = 0; i <= a.length; i++) {
+      dp[i][0] = i;
+    }
+    for (var j = 0; j <= b.length; j++) {
+      dp[0][j] = j;
+    }
+
+    for (var i = 1; i <= a.length; i++) {
+      for (var j = 1; j <= b.length; j++) {
+        final cost = a[i - 1] == b[j - 1] ? 0 : 1;
+        dp[i][j] = [
+          dp[i - 1][j] + 1,
+          dp[i][j - 1] + 1,
+          dp[i - 1][j - 1] + cost,
+        ].reduce((x, y) => x < y ? x : y);
+      }
+    }
+
+    return dp[a.length][b.length];
   }
 }

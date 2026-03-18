@@ -29,6 +29,7 @@ class _NotesScreenState extends State<NotesScreen> {
 
   final List<NoteModel> _notes = <NoteModel>[];
   final Set<int> _pinnedIds = <int>{};
+  final Set<int> _selectedNoteIds = <int>{};
 
   Timer? _draftTimer;
   String _sourceFilter = 'all';
@@ -36,6 +37,9 @@ class _NotesScreenState extends State<NotesScreen> {
   bool _isLoading = false;
   bool _isSaving = false;
   int? _editingNoteId;
+  String? _saveErrorMessage;
+
+  bool get _isSelectionMode => _selectedNoteIds.isNotEmpty;
 
   @override
   void initState() {
@@ -74,20 +78,50 @@ class _NotesScreenState extends State<NotesScreen> {
   }
 
   Future<void> _loadNotes() async {
-    final notes = await _repository.getNotes();
-    if (!mounted) {
-      return;
+    try {
+      final notes = await _repository.getNotes();
+      if (!mounted) {
+        return;
+      }
+
+      notes.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+
+      setState(() {
+        _notes
+          ..clear()
+          ..addAll(notes);
+        _pinnedIds.removeWhere((id) => !_notes.any((n) => n.id == id));
+        _selectedNoteIds.removeWhere((id) => !_notes.any((n) => n.id == id));
+      });
+      await _persistPinnedIds();
+    } catch (_) {
+      if (!mounted) {
+        return;
+      }
+      ModernToast.show(
+        context,
+        message: 'Could not refresh notes right now. Pull to retry.',
+        type: ToastType.error,
+      );
     }
+  }
 
-    notes.sort((a, b) => b.createdAt.compareTo(a.createdAt));
-
-    setState(() {
-      _notes
-        ..clear()
-        ..addAll(notes);
-      _pinnedIds.removeWhere((id) => !_notes.any((n) => n.id == id));
-    });
-    await _persistPinnedIds();
+  String _mapSaveError(Object error, {required bool editing}) {
+    final label = editing ? 'update' : 'save';
+    if (error is PlatformException) {
+      final details = error.message?.trim() ?? '';
+      if (details.isNotEmpty) {
+        return 'Could not $label note: $details';
+      }
+      return 'Could not $label note due to a device storage issue. Please retry.';
+    }
+    if (error is StateError) {
+      if (error.message == 'NOTE_UPDATE_FAILED') {
+        return 'Could not update note because the original note was not found. Refresh notes and retry.';
+      }
+      return 'Could not $label note right now. Please retry.';
+    }
+    return 'Could not $label note right now. Please retry.';
   }
 
   Future<void> _loadPinnedIds() async {
@@ -151,12 +185,27 @@ class _NotesScreenState extends State<NotesScreen> {
     final title = _titleController.text.trim();
     final content = _contentController.text.trim();
 
-    if (title.isEmpty || content.isEmpty || _isSaving) {
+    if (_isSaving) {
+      return;
+    }
+
+    if (title.isEmpty || content.isEmpty) {
+      setState(() {
+        _saveErrorMessage = 'Title and note content are required before saving.';
+      });
+      ModernToast.show(
+        context,
+        message: _saveErrorMessage!,
+        type: ToastType.warning,
+      );
       return;
     }
 
     final wasEditing = _editingNoteId != null;
-    setState(() => _isSaving = true);
+    setState(() {
+      _isSaving = true;
+      _saveErrorMessage = null;
+    });
 
     try {
       late final int createdOrUpdatedId;
@@ -190,16 +239,21 @@ class _NotesScreenState extends State<NotesScreen> {
       }
       ModernToast.show(
         context,
-        message: wasEditing ? 'Updated note.' : 'Saved note.',
+        message:
+            wasEditing ? 'Note saved successfully.' : 'Note saved successfully.',
         type: ToastType.success,
       );
-    } catch (_) {
+    } catch (e) {
       if (!mounted) {
         return;
       }
+      final message = _mapSaveError(e, editing: wasEditing);
+      setState(() {
+        _saveErrorMessage = message;
+      });
       ModernToast.show(
         context,
-        message: 'Could not save note right now. Please try again.',
+        message: message,
         type: ToastType.error,
         duration: const Duration(milliseconds: 2400),
       );
@@ -232,8 +286,132 @@ class _NotesScreenState extends State<NotesScreen> {
     );
   }
 
+  void _enterSelectionMode(NoteModel note) {
+    final id = note.id;
+    if (id == null) {
+      ModernToast.show(
+        context,
+        message: 'This note cannot be selected right now. Refresh and retry.',
+        type: ToastType.warning,
+      );
+      return;
+    }
+    setState(() {
+      _selectedNoteIds.clear();
+      _selectedNoteIds.add(id);
+    });
+  }
+
+  void _toggleNoteSelection(NoteModel note) {
+    final id = note.id;
+    if (id == null) {
+      ModernToast.show(
+        context,
+        message: 'This note cannot be selected right now. Refresh and retry.',
+        type: ToastType.warning,
+      );
+      return;
+    }
+    setState(() {
+      if (_selectedNoteIds.contains(id)) {
+        _selectedNoteIds.remove(id);
+      } else {
+        _selectedNoteIds.add(id);
+      }
+    });
+  }
+
+  void _clearSelectionMode() {
+    if (_selectedNoteIds.isEmpty) {
+      return;
+    }
+    setState(() => _selectedNoteIds.clear());
+  }
+
+  Future<void> _confirmDeleteSelectedNotes() async {
+    final selectedCount = _selectedNoteIds.length;
+    if (selectedCount == 0) {
+      return;
+    }
+
+    final shouldDelete = await showDialog<bool>(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: const Text('Delete selected notes?'),
+          content: Text(
+            'Are you sure you want to delete $selectedCount note${selectedCount == 1 ? '' : 's'}? This action cannot be undone.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('Delete'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (shouldDelete != true) {
+      return;
+    }
+
+    final toDelete = _selectedNoteIds.toList(growable: false);
+    var deletedCount = 0;
+    final failedIds = <int>[];
+    for (final id in toDelete) {
+      try {
+        await _repository.deleteNote(id);
+        deletedCount += 1;
+      } catch (_) {
+        failedIds.add(id);
+      }
+    }
+
+    _pinnedIds.removeWhere((id) => toDelete.contains(id));
+    await _persistPinnedIds();
+
+    if (_editingNoteId != null && toDelete.contains(_editingNoteId)) {
+      _cancelEditing();
+    }
+
+    setState(() {
+      _selectedNoteIds.clear();
+      _selectedNoteIds.addAll(failedIds);
+    });
+
+    await _loadNotes();
+    if (!mounted) {
+      return;
+    }
+
+    if (failedIds.isEmpty) {
+      ModernToast.show(
+        context,
+        message: 'Deleted $deletedCount note${deletedCount == 1 ? '' : 's'}.',
+        type: ToastType.warning,
+      );
+      return;
+    }
+
+    ModernToast.show(
+      context,
+      message:
+          'Deleted $deletedCount note${deletedCount == 1 ? '' : 's'}; ${failedIds.length} failed. Retry deletion for remaining selected notes.',
+      type: ToastType.error,
+      duration: const Duration(milliseconds: 2800),
+    );
+  }
+
   void _cancelEditing() {
-    setState(() => _editingNoteId = null);
+    setState(() {
+      _editingNoteId = null;
+      _saveErrorMessage = null;
+    });
     _titleController.clear();
     _contentController.clear();
     _clearDraft();
@@ -333,6 +511,7 @@ class _NotesScreenState extends State<NotesScreen> {
     final contentController = TextEditingController(text: note.content);
     var isEditing = startInEdit;
     var isUpdating = false;
+    String? inlineSaveError;
 
     try {
       await showModalBottomSheet<void>(
@@ -354,15 +533,22 @@ class _NotesScreenState extends State<NotesScreen> {
                 final nextTitle = titleController.text.trim();
                 final nextContent = contentController.text.trim();
                 if (nextTitle.isEmpty || nextContent.isEmpty) {
+                  setSheetState(() {
+                    inlineSaveError =
+                        'Title and content are required before saving.';
+                  });
                   ModernToast.show(
                     context,
-                    message: 'Title and content are required.',
+                    message: inlineSaveError!,
                     type: ToastType.warning,
                   );
                   return;
                 }
 
-                setSheetState(() => isUpdating = true);
+                setSheetState(() {
+                  isUpdating = true;
+                  inlineSaveError = null;
+                });
                 try {
                   final updatedId = await _repository.replaceNote(
                     existingId: id,
@@ -385,13 +571,19 @@ class _NotesScreenState extends State<NotesScreen> {
                   if (context.mounted) {
                     Navigator.of(context).pop();
                   }
-                } catch (_) {
+                } catch (e) {
                   if (!mounted) {
                     return;
                   }
+                  final message = _mapSaveError(e, editing: true);
+                  if (context.mounted) {
+                    setSheetState(() {
+                      inlineSaveError = message;
+                    });
+                  }
                   ModernToast.show(
                     this.context,
-                    message: 'Could not update note right now.',
+                    message: message,
                     type: ToastType.error,
                   );
                 } finally {
@@ -430,6 +622,23 @@ class _NotesScreenState extends State<NotesScreen> {
                         'Created ${_formatDate(note.createdAt)} • ${note.sourceType}',
                         style: theme.textTheme.bodySmall,
                       ),
+                      if (inlineSaveError != null) ...[
+                        const SizedBox(height: 8),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: theme.colorScheme.errorContainer,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Text(
+                            inlineSaveError!,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: theme.colorScheme.onErrorContainer,
+                            ),
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 12),
                       if (isEditing) ...[
                         TextField(
@@ -625,6 +834,41 @@ class _NotesScreenState extends State<NotesScreen> {
               ],
             ),
             const SizedBox(height: 12),
+            if (_isSelectionMode) ...[
+              Card(
+                elevation: 0,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(_cardRadius),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '${_selectedNoteIds.length} selected',
+                          style: theme.textTheme.titleSmall,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Delete selected notes',
+                        onPressed: _confirmDeleteSelectedNotes,
+                        icon: const Icon(Icons.delete_rounded),
+                      ),
+                      IconButton(
+                        tooltip: 'Cancel selection',
+                        onPressed: _clearSelectionMode,
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
             Card(
               elevation: 0,
               shape: RoundedRectangleBorder(
@@ -707,6 +951,34 @@ class _NotesScreenState extends State<NotesScreen> {
                       ],
                     ),
                     const SizedBox(height: 10),
+                    if (_saveErrorMessage != null) ...[
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.errorContainer,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _saveErrorMessage!,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: theme.colorScheme.onErrorContainer,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            TextButton.icon(
+                              onPressed: _isSaving ? null : _saveNote,
+                              icon: const Icon(Icons.refresh_rounded),
+                              label: const Text('Retry save'),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                    ],
                     Row(
                       children: [
                         Expanded(
@@ -778,14 +1050,37 @@ class _NotesScreenState extends State<NotesScreen> {
               ...visible.map((note) {
                 final noteId = note.id;
                 final pinned = noteId != null && _pinnedIds.contains(noteId);
+                final selected = noteId != null && _selectedNoteIds.contains(noteId);
                 return Card(
                   elevation: 0,
                   margin: const EdgeInsets.only(bottom: 10),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(_cardRadius),
+                    side: selected
+                        ? BorderSide(color: theme.colorScheme.primary, width: 1.4)
+                        : BorderSide.none,
                   ),
+                  color: selected
+                      ? theme.colorScheme.primaryContainer.withValues(alpha: 0.5)
+                      : null,
                   child: ListTile(
-                    onTap: () => _openPreview(note),
+                    selected: selected,
+                    selectedTileColor:
+                        theme.colorScheme.primaryContainer.withValues(alpha: 0.45),
+                    onLongPress: () {
+                      if (_isSelectionMode) {
+                        _toggleNoteSelection(note);
+                        return;
+                      }
+                      _enterSelectionMode(note);
+                    },
+                    onTap: () {
+                      if (_isSelectionMode) {
+                        _toggleNoteSelection(note);
+                        return;
+                      }
+                      _openPreview(note);
+                    },
                     title: Row(
                       children: [
                         Expanded(
@@ -819,43 +1114,52 @@ class _NotesScreenState extends State<NotesScreen> {
                         ),
                       ],
                     ),
-                    trailing: PopupMenuButton<String>(
-                      onSelected: (value) async {
-                        if (value == 'pin') {
-                          _togglePin(note);
-                          return;
-                        }
-                        if (value == 'edit') {
-                          await _openPreview(note, startInEdit: true);
-                          return;
-                        }
-                        if (value == 'copy') {
-                          await _copyNote(note);
-                          return;
-                        }
-                        if (value == 'delete') {
-                          await _deleteNote(note);
-                        }
-                      },
-                      itemBuilder: (context) => [
-                        PopupMenuItem(
-                          value: 'pin',
-                          child: Text(pinned ? 'Unpin' : 'Pin'),
-                        ),
-                        const PopupMenuItem(
-                          value: 'edit',
-                          child: Text('Edit'),
-                        ),
-                        const PopupMenuItem(
-                          value: 'copy',
-                          child: Text('Copy'),
-                        ),
-                        const PopupMenuItem(
-                          value: 'delete',
-                          child: Text('Delete'),
-                        ),
-                      ],
-                    ),
+                    trailing: _isSelectionMode
+                        ? Icon(
+                            selected
+                                ? Icons.check_circle_rounded
+                                : Icons.radio_button_unchecked_rounded,
+                            color: selected
+                                ? theme.colorScheme.primary
+                                : theme.colorScheme.outline,
+                          )
+                        : PopupMenuButton<String>(
+                            onSelected: (value) async {
+                              if (value == 'pin') {
+                                _togglePin(note);
+                                return;
+                              }
+                              if (value == 'edit') {
+                                await _openPreview(note, startInEdit: true);
+                                return;
+                              }
+                              if (value == 'copy') {
+                                await _copyNote(note);
+                                return;
+                              }
+                              if (value == 'delete') {
+                                await _deleteNote(note);
+                              }
+                            },
+                            itemBuilder: (context) => [
+                              PopupMenuItem(
+                                value: 'pin',
+                                child: Text(pinned ? 'Unpin' : 'Pin'),
+                              ),
+                              const PopupMenuItem(
+                                value: 'edit',
+                                child: Text('Edit'),
+                              ),
+                              const PopupMenuItem(
+                                value: 'copy',
+                                child: Text('Copy'),
+                              ),
+                              const PopupMenuItem(
+                                value: 'delete',
+                                child: Text('Delete'),
+                              ),
+                            ],
+                          ),
                   ),
                 );
               }),

@@ -16,4 +16,25 @@ interface StudyFileDao {
 
     @Query("DELETE FROM StudyFiles WHERE file_name = :fileName")
     suspend fun deleteByFileName(fileName: String)
+
+    @Query(
+        "DELETE FROM StudyFiles WHERE lower(trim(file_name)) = lower(trim(:fileName))"
+    )
+    suspend fun deleteByFileNameNormalized(fileName: String)
+
+    @Query(
+        """
+        UPDATE StudyFiles
+        SET file_name = :fileName,
+            file_type = :fileType,
+            extracted_text = :extractedText
+        WHERE id = :id
+        """
+    )
+    suspend fun updateById(
+        id: Int,
+        fileName: String,
+        fileType: String,
+        extractedText: String,
+    ): Int
 }

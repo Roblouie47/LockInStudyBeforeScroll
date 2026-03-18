@@ -12,6 +12,14 @@ object NlpQuestionGenerator {
         "to", "was", "were", "will", "with", "into", "about", "than", "then", "them", "they"
     )
 
+    private val commonLexicon = setOf(
+        "memory", "retention", "recall", "review", "concept", "definition",
+        "example", "analysis", "evaluation", "identification", "question",
+        "answer", "explanation", "practice", "spaced", "repetition",
+        "algorithm", "function", "variable", "database", "application",
+        "quiz", "learning", "understanding", "accuracy", "topic", "summary"
+    )
+
     private const val MIN_QUESTION_COUNT = 10
 
     fun generate(
@@ -26,23 +34,24 @@ object NlpQuestionGenerator {
         val normalized = noteText
             .replace(Regex("\\s+"), " ")
             .trim()
+        val normalizedForGeneration = normalizeTypos(normalized)
 
-        if (normalized.isBlank()) {
+        if (normalizedForGeneration.isBlank()) {
             return emptyList()
         }
 
         if (exactMode || difficulty == "exact") {
             return generateExactQuestions(
                 noteId = noteId,
-                noteText = normalized,
+                noteText = normalizedForGeneration,
                 requiredCount = requiredCount,
                 sourceFile = sourceFile
             )
         }
 
-        val sentences = splitSentences(normalized)
+        val sentences = splitSentences(normalizedForGeneration)
             .filter { it.length >= 30 }
-            .take(120)
+            .take(220)
 
         if (sentences.isEmpty()) {
             return emptyList()
@@ -52,7 +61,7 @@ object NlpQuestionGenerator {
         val globalDistractors = rankedTerms.map { it.first }.take(80)
         val rankedTermStrings = rankedTerms.map { it.first }
 
-        val rng = Random(noteText.hashCode())
+        val rng = Random(normalizedForGeneration.hashCode())
         val questions = mutableListOf<Map<String, Any?>>()
         val seenQuestionKeys = mutableSetOf<String>()
         var sentenceIndex = 0
@@ -76,13 +85,24 @@ object NlpQuestionGenerator {
                 needed = 3
             )
 
-            if (distractors.size < 3) {
+            val finalDistractors = if (distractors.size >= 3) {
+                distractors
+            } else {
+                selectDistractorsRelaxed(
+                    answer = answer,
+                    pool = globalDistractors + rankedTermStrings,
+                    rng = rng,
+                    needed = 3
+                )
+            }
+
+            if (finalDistractors.size < 3) {
                 seenQuestionKeys.remove(questionKey)
                 continue
             }
 
             val options = mutableListOf(answer)
-            options.addAll(distractors)
+            options.addAll(finalDistractors)
             options.shuffle(rng)
             val correctIndex = options.indexOf(answer)
 
@@ -305,13 +325,24 @@ object NlpQuestionGenerator {
                 needed = 3
             )
 
-            if (distractors.size < 3) {
+            val finalDistractors = if (distractors.size >= 3) {
+                distractors
+            } else {
+                selectDistractorsRelaxed(
+                    answer = answer,
+                    pool = globalDistractors + rankedTerms,
+                    rng = rng,
+                    needed = 3
+                )
+            }
+
+            if (finalDistractors.size < 3) {
                 seenKeys.remove(key)
                 continue
             }
 
             val options = mutableListOf(answer)
-            options.addAll(distractors)
+            options.addAll(finalDistractors)
             options.shuffle(rng)
             val correctIndex = options.indexOf(answer)
 
@@ -360,10 +391,15 @@ object NlpQuestionGenerator {
             if (!seen.add(key)) continue
 
             val distractors = selectDistractors(answer, sentence, globalDistractors, rng, 3)
-            if (distractors.size < 3) continue
+            val finalDistractors = if (distractors.size >= 3) {
+                distractors
+            } else {
+                selectDistractorsRelaxed(answer, globalDistractors + terms, rng, 3)
+            }
+            if (finalDistractors.size < 3) continue
 
             val options = mutableListOf(answer)
-            options.addAll(distractors)
+            options.addAll(finalDistractors)
             options.shuffle(rng)
 
             out.add(
@@ -389,6 +425,104 @@ object NlpQuestionGenerator {
             "easy" -> "Easy: $question"
             "hard" -> "Apply the concept: $question"
             else -> question
+        }
+    }
+
+    private fun selectDistractorsRelaxed(
+        answer: String,
+        pool: List<String>,
+        rng: Random,
+        needed: Int
+    ): List<String> {
+        val answerLower = answer.lowercase(Locale.US)
+        return pool
+            .map { it.trim() }
+            .filter { it.length >= 4 }
+            .filterNot { it.lowercase(Locale.US) == answerLower }
+            .distinct()
+            .shuffled(rng)
+            .take(needed)
+    }
+
+    private fun normalizeTypos(text: String): String {
+        if (text.length < 80) {
+            return text
+        }
+
+        val tokenRegex = Regex("[A-Za-z]{4,}")
+        val allTokens = tokenRegex.findAll(text).map { it.value }.toList()
+        if (allTokens.size < 20) {
+            return text
+        }
+
+        val frequencies = mutableMapOf<String, Int>()
+        for (token in allTokens) {
+            val key = token.lowercase(Locale.US)
+            frequencies[key] = (frequencies[key] ?: 0) + 1
+        }
+
+        val vocab = frequencies.entries
+            .filter { (term, count) -> count >= 2 || term.length >= 9 }
+            .map { it.key }
+            .toMutableSet()
+            .apply { addAll(commonLexicon) }
+
+        if (vocab.isEmpty()) {
+            return text
+        }
+
+        val byInitial = vocab.groupBy { it.firstOrNull() ?: '\u0000' }
+        val correctionCache = mutableMapOf<String, String>()
+
+        return tokenRegex.replace(text) { match ->
+            val original = match.value
+            val lower = original.lowercase(Locale.US)
+            if (lower in stopWords || lower in vocab) {
+                return@replace original
+            }
+
+            if (original.any { it.isUpperCase() } && original.lowercase(Locale.US) != original) {
+                return@replace original
+            }
+
+            val corrected = correctionCache.getOrPut(lower) {
+                val bucket = byInitial[lower.firstOrNull() ?: '\u0000'] ?: emptyList()
+                var best: String? = null
+                var bestDist = Int.MAX_VALUE
+                for (candidate in bucket) {
+                    val lenDiff = abs(candidate.length - lower.length)
+                    if (lenDiff > 2) {
+                        continue
+                    }
+                    val dist = levenshtein(lower, candidate)
+                    if (dist < bestDist) {
+                        bestDist = dist
+                        best = candidate
+                    }
+                }
+
+                val maxAllowed = if (lower.length >= 8) 2 else 1
+                if (best == null || bestDist > maxAllowed) {
+                    lower
+                } else {
+                    best
+                }
+            }
+
+            if (corrected == lower) {
+                original
+            } else {
+                applyCasePattern(original, corrected)
+            }
+        }
+    }
+
+    private fun applyCasePattern(original: String, correctedLower: String): String {
+        return when {
+            original.all { it.isUpperCase() } -> correctedLower.uppercase(Locale.US)
+            original.firstOrNull()?.isUpperCase() == true ->
+                correctedLower.replaceFirstChar { it.uppercase(Locale.US) }
+            else -> correctedLower
         }
     }
 
