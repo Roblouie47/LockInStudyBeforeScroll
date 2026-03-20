@@ -2,19 +2,24 @@ package com.lockin.app.overlay
 
 import android.app.Activity
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.View
+import android.view.animation.AccelerateDecelerateInterpolator
 import android.widget.Button
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import com.lockin.app.R
 import com.lockin.app.data.LockInRepository
 import com.lockin.app.service.LockedAppsStore
+import com.lockin.app.util.AppLaunchHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import java.time.Instant
-import kotlin.random.Random
 import kotlin.concurrent.thread
+import kotlin.random.Random
 
 class LockOverlayActivity : Activity() {
     private data class Challenge(
@@ -24,21 +29,41 @@ class LockOverlayActivity : Activity() {
     )
 
     private lateinit var packageNameTarget: String
+    private lateinit var targetLabel: String
     private var requiredCorrectAnswers: Int = 1
     private var relockIntervalMinutes: Int = 2
     private var quizType: String = "true_false"
     private var quizTypes: List<String> = listOf("true_false")
     private var sourceFiles: List<String> = emptyList()
     private var correctCount: Int = 0
+
     @Volatile
     private var unlockInProgress: Boolean = false
 
+    @Volatile
+    private var sessionRecorded: Boolean = false
+
+    private val sessionStartedAt: Instant = Instant.now()
+    private val repository by lazy { LockInRepository(this) }
+
     private lateinit var questionText: TextView
+    private lateinit var questionLabel: TextView
     private lateinit var progressText: TextView
+    private lateinit var progressBar: ProgressBar
+    private lateinit var feedbackText: TextView
+    private lateinit var sessionHintText: TextView
     private lateinit var answerA: Button
     private lateinit var answerB: Button
     private lateinit var answerC: Button
+    private lateinit var backButton: Button
     private var currentChallenge: Challenge? = null
+
+    private val defaultAnswerFill = Color.parseColor("#F5F4FA")
+    private val defaultAnswerStroke = Color.parseColor("#1F274A")
+    private val correctFill = Color.parseColor("#D7F6DE")
+    private val correctStroke = Color.parseColor("#23A55B")
+    private val wrongFill = Color.parseColor("#FBE0E4")
+    private val wrongStroke = Color.parseColor("#D24A68")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -61,34 +86,54 @@ class LockOverlayActivity : Activity() {
             ?.distinct()
             ?: emptyList()
 
+        targetLabel = resolveTargetLabel()
+
+        questionLabel = findViewById(R.id.questionLabel)
         questionText = findViewById(R.id.questionText)
         progressText = findViewById(R.id.progressText)
+        progressBar = findViewById(R.id.progressBar)
+        feedbackText = findViewById(R.id.feedbackText)
+        sessionHintText = findViewById(R.id.sessionHintText)
         answerA = findViewById(R.id.answerA)
         answerB = findViewById(R.id.answerB)
         answerC = findViewById(R.id.answerC)
+        backButton = findViewById(R.id.backButton)
 
-        val targetLabel = resolveTargetLabel()
-        findViewById<TextView>(R.id.lockMessage).text =
-            getString(R.string.lock_overlay_message, targetLabel, requiredCorrectAnswers)
+        findViewById<TextView>(R.id.lockMessage).text = getString(
+            R.string.lock_overlay_message,
+            targetLabel,
+        )
+        sessionHintText.text = getString(
+            R.string.lock_overlay_tip,
+            requiredCorrectAnswers,
+            relockIntervalMinutes,
+        )
 
-        bindChallenge(nextChallengeByType())
+        progressBar.max = requiredCorrectAnswers
         updateProgressText()
+        bindChallenge(nextChallengeByType(), animate = false)
 
-        findViewById<Button>(R.id.backButton).setOnClickListener {
-            if (unlockInProgress) {
-                return@setOnClickListener
+        backButton.setOnClickListener {
+            if (!unlockInProgress) {
+                finish()
             }
-            finish()
         }
 
         answerA.setOnClickListener { checkAnswer(0) }
         answerB.setOnClickListener { checkAnswer(1) }
         answerC.setOnClickListener { checkAnswer(2) }
+
+        animateIntro()
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         // Keep the lock overlay active until the challenge flow decides completion.
+    }
+
+    override fun onDestroy() {
+        recordQuizSessionIfNeeded()
+        super.onDestroy()
     }
 
     private fun nextChallengeMath(): Challenge {
@@ -104,7 +149,7 @@ class LockOverlayActivity : Activity() {
 
         val delta1 = Random.nextInt(1, 4)
         val delta2 = Random.nextInt(4, 8)
-        val wrong1 = (correct + delta1)
+        val wrong1 = correct + delta1
         val wrong2 = (correct - delta2).coerceAtLeast(0)
         val choices = listOf(correct, wrong1, wrong2).shuffled()
         val correctIndex = choices.indexOf(correct)
@@ -181,16 +226,30 @@ class LockOverlayActivity : Activity() {
         }
     }
 
-    private fun bindChallenge(challenge: Challenge) {
+    private fun bindChallenge(challenge: Challenge, animate: Boolean = true) {
         currentChallenge = challenge
-        questionText.text = challenge.prompt
-        answerA.text = challenge.options[0]
-        answerB.text = challenge.options[1]
-        if (challenge.options.size >= 3) {
-            answerC.visibility = View.VISIBLE
-            answerC.text = challenge.options[2]
+        questionLabel.text = if (sourceFiles.isEmpty()) {
+            getString(R.string.lock_overlay_question_label)
         } else {
-            answerC.visibility = View.GONE
+            "${getString(R.string.lock_overlay_question_label)} - ${sourceFiles.first()}"
+        }
+        questionText.text = challenge.prompt
+        feedbackText.visibility = View.GONE
+        feedbackText.text = ""
+
+        val buttons = listOf(answerA, answerB, answerC)
+        challenge.options.forEachIndexed { index, option ->
+            val button = buttons[index]
+            button.visibility = View.VISIBLE
+            button.text = buildOptionLabel(index, option)
+            resetAnswerStyle(button)
+        }
+        for (index in challenge.options.size until buttons.size) {
+            buttons[index].visibility = View.GONE
+        }
+
+        if (animate) {
+            animateQuestionSwap(buttons.filter { it.visibility == View.VISIBLE })
         }
     }
 
@@ -200,21 +259,56 @@ class LockOverlayActivity : Activity() {
         }
 
         val challenge = currentChallenge ?: return
-        if (selectedIndex == challenge.correctIndex) {
-            correctCount += 1
-            if (correctCount >= requiredCorrectAnswers) {
-                grantTemporaryUnlockAsync()
-                return
-            }
-
-            updateProgressText()
-            Toast.makeText(this, "Correct. Keep going!", Toast.LENGTH_SHORT).show()
-            bindChallenge(nextChallengeByType())
+        if (selectedIndex !in challenge.options.indices) {
             return
         }
 
-        Toast.makeText(this, "Not quite. Try one more.", Toast.LENGTH_SHORT).show()
-        bindChallenge(nextChallengeByType())
+        setAnswersEnabled(false)
+        val selectedButton = buttonForIndex(selectedIndex)
+        selectedButton.animate()
+            .scaleX(0.98f)
+            .scaleY(0.98f)
+            .setDuration(90L)
+            .withEndAction {
+                selectedButton.animate().scaleX(1f).scaleY(1f).setDuration(90L).start()
+            }
+            .start()
+
+        val isCorrect = selectedIndex == challenge.correctIndex
+        if (isCorrect) {
+            applyAnswerStyle(selectedButton, correctFill, correctStroke)
+            correctCount += 1
+            updateProgressText()
+            showFeedback(
+                if (correctCount >= requiredCorrectAnswers) {
+                    getString(R.string.lock_overlay_feedback_unlocking, targetLabel)
+                } else {
+                    getString(R.string.lock_overlay_feedback_correct)
+                },
+                color = correctStroke,
+            )
+
+            if (correctCount >= requiredCorrectAnswers) {
+                questionText.postDelayed({ grantTemporaryUnlockAsync() }, 340L)
+                return
+            }
+
+            questionText.postDelayed({
+                bindChallenge(nextChallengeByType())
+                setAnswersEnabled(true)
+            }, 420L)
+            return
+        }
+
+        applyAnswerStyle(selectedButton, wrongFill, wrongStroke)
+        showFeedback(
+            getString(R.string.lock_overlay_feedback_retry),
+            color = wrongStroke,
+        )
+        questionText.postDelayed({
+            bindChallenge(nextChallengeByType())
+            setAnswersEnabled(true)
+        }, 460L)
     }
 
     private fun updateProgressText() {
@@ -223,6 +317,7 @@ class LockOverlayActivity : Activity() {
             correctCount,
             requiredCorrectAnswers,
         )
+        progressBar.progress = correctCount.coerceAtMost(requiredCorrectAnswers)
     }
 
     private fun grantTemporaryUnlockAsync() {
@@ -239,39 +334,146 @@ class LockOverlayActivity : Activity() {
             val untilIso = Instant.now().plusSeconds(relockIntervalMinutes * 60L).toString()
             val success = runCatching {
                 runBlocking(Dispatchers.IO) {
-                    LockInRepository(this@LockOverlayActivity)
-                        .setTemporaryUnlock(packageNameTarget, untilIso)
+                    repository.setTemporaryUnlock(packageNameTarget, untilIso)
                 }
                 LockedAppsStore.setTemporaryUnlock(packageNameTarget, untilIso)
+                recordQuizSessionIfNeeded()
             }.isSuccess
 
             runOnUiThread {
                 unlockInProgress = false
-                setAnswersEnabled(true)
-
-                if (success) {
-                    Toast.makeText(
-                        this,
-                        getString(R.string.lock_overlay_unlocked_for_minutes, relockIntervalMinutes),
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                    finish()
-                } else {
+                if (!success) {
+                    setAnswersEnabled(true)
                     Toast.makeText(
                         this,
                         getString(R.string.lock_overlay_unlock_failed),
                         Toast.LENGTH_SHORT,
                     ).show()
+                    return@runOnUiThread
                 }
+
+                val launched = AppLaunchHelper.launchPackage(this, packageNameTarget)
+                if (!launched) {
+                    Toast.makeText(
+                        this,
+                        getString(R.string.lock_overlay_unlocked_for_minutes, relockIntervalMinutes),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+                finish()
             }
         }
+    }
+
+    private fun animateIntro() {
+        val buttons = listOf(answerA, answerB, answerC, backButton)
+        buttons.forEachIndexed { index, button ->
+            button.alpha = 0f
+            button.translationY = 18f
+            button.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setStartDelay(70L * index)
+                .setDuration(280L)
+                .setInterpolator(AccelerateDecelerateInterpolator())
+                .start()
+        }
+    }
+
+    private fun animateQuestionSwap(visibleButtons: List<Button>) {
+        questionText.alpha = 0f
+        questionText.translationY = 18f
+        questionText.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .setDuration(260L)
+            .setInterpolator(AccelerateDecelerateInterpolator())
+            .start()
+
+        visibleButtons.forEachIndexed { index, button ->
+            button.alpha = 0f
+            button.translationY = 14f
+            button.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setStartDelay(40L * index)
+                .setDuration(220L)
+                .setInterpolator(AccelerateDecelerateInterpolator())
+                .start()
+        }
+    }
+
+    private fun showFeedback(message: String, color: Int) {
+        feedbackText.text = message
+        feedbackText.setTextColor(color)
+        feedbackText.visibility = View.VISIBLE
+        feedbackText.alpha = 0f
+        feedbackText.animate().alpha(1f).setDuration(180L).start()
     }
 
     private fun setAnswersEnabled(enabled: Boolean) {
         answerA.isEnabled = enabled
         answerB.isEnabled = enabled
         answerC.isEnabled = enabled
-        findViewById<Button>(R.id.backButton).isEnabled = enabled
+        backButton.isEnabled = enabled
+    }
+
+    private fun buttonForIndex(index: Int): Button {
+        return when (index) {
+            0 -> answerA
+            1 -> answerB
+            else -> answerC
+        }
+    }
+
+    private fun buildOptionLabel(index: Int, option: String): String {
+        val badge = ('A'.code + index).toChar()
+        return "$badge  $option"
+    }
+
+    private fun resetAnswerStyle(button: Button) {
+        button.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(22f)
+            setColor(defaultAnswerFill)
+            setStroke(dpInt(1f), defaultAnswerStroke)
+        }
+        button.setTextColor(Color.parseColor("#201B38"))
+    }
+
+    private fun applyAnswerStyle(button: Button, fillColor: Int, strokeColor: Int) {
+        button.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(22f)
+            setColor(fillColor)
+            setStroke(dpInt(1.5f), strokeColor)
+        }
+        button.setTextColor(Color.parseColor("#201B38"))
+    }
+
+    private fun dp(value: Float): Float {
+        return resources.displayMetrics.density * value
+    }
+
+    private fun dpInt(value: Float): Int {
+        return dp(value).toInt()
+    }
+
+    private fun recordQuizSessionIfNeeded() {
+        if (sessionRecorded) {
+            return
+        }
+        sessionRecorded = true
+        thread(start = true, isDaemon = true) {
+            runCatching {
+                runBlocking(Dispatchers.IO) {
+                    repository.recordQuizSessionDuration(
+                        startedAt = sessionStartedAt.toString(),
+                        endedAt = Instant.now().toString(),
+                    )
+                }
+            }
+        }
     }
 
     private fun resolveTargetLabel(): String {

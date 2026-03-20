@@ -15,6 +15,29 @@ class LocalAiQuizService {
   final String model;
   final Duration timeout;
 
+  Future<bool> isAvailable() async {
+    final uri = Uri.tryParse(endpoint);
+    if (uri == null || uri.host.isEmpty) {
+      return false;
+    }
+
+    final port = uri.hasPort
+        ? uri.port
+        : (uri.scheme.toLowerCase() == 'https' ? 443 : 80);
+
+    try {
+      final socket = await Socket.connect(
+        uri.host,
+        port,
+        timeout: const Duration(milliseconds: 900),
+      );
+      await socket.close();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<List<QuestionModel>> generateQuestions({
     required int noteId,
     required String noteText,
@@ -43,23 +66,25 @@ class LocalAiQuizService {
       final requestedTypes = (quizTypes.isEmpty ? allQuizTypes() : quizTypes)
           .map((e) => e.id)
           .join(', ');
-      final requestedTypeCounts = (questionCountByType.isEmpty
-              ? {
-                  for (final type
-                      in (quizTypes.isEmpty ? allQuizTypes() : quizTypes))
-                    type.id: (targetCount /
-                            (quizTypes.isEmpty
-                                ? allQuizTypes().length
-                                : quizTypes.length))
-                        .ceil(),
-                }
-              : {
-                  for (final entry in questionCountByType.entries)
-                    entry.key.id: entry.value,
-                })
-          .entries
-          .map((e) => '${e.key}:${e.value}')
-          .join(', ');
+      final requestedTypeCounts =
+          (questionCountByType.isEmpty
+                  ? {
+                      for (final type
+                          in (quizTypes.isEmpty ? allQuizTypes() : quizTypes))
+                        type.id:
+                            (targetCount /
+                                    (quizTypes.isEmpty
+                                        ? allQuizTypes().length
+                                        : quizTypes.length))
+                                .ceil(),
+                    }
+                  : {
+                      for (final entry in questionCountByType.entries)
+                        entry.key.id: entry.value,
+                    })
+              .entries
+              .map((e) => '${e.key}:${e.value}')
+              .join(', ');
       final payload = {
         'model': model,
         'temperature': _temperatureForDifficulty(difficulty),
@@ -122,8 +147,9 @@ class LocalAiQuizService {
             .where((e) => e.isNotEmpty)
             .toList(growable: false);
         final correctIndexRaw = (row['correct_index'] as num?)?.toInt() ?? -1;
-        final rawType =
-            (row['quiz_type'] as String? ?? '').trim().toLowerCase();
+        final rawType = (row['quiz_type'] as String? ?? '')
+            .trim()
+            .toLowerCase();
         final quizType = _normalizeQuizTypeId(rawType);
         if (quizType != null && !requestedTypeSet.contains(quizType)) {
           continue;
@@ -138,17 +164,17 @@ class LocalAiQuizService {
           continue;
         }
 
-        final correctIndex =
-            correctIndexRaw < 0 || correctIndexRaw > 3 ? 0 : correctIndexRaw;
+        final correctIndex = correctIndexRaw < 0 || correctIndexRaw > 3
+            ? 0
+            : correctIndexRaw;
         final normalizedQuestion = _normalizeQuestionByType(question, quizType);
         if (!_isLikelyEnglish(normalizedQuestion) ||
             fixedOptions.any((option) => !_isLikelyEnglish(option))) {
           continue;
         }
-        final overlap =
-            _tokenize('$normalizedQuestion ${fixedOptions[correctIndex]}')
-                .intersection(sourceTokenSet)
-                .length;
+        final overlap = _tokenize(
+          '$normalizedQuestion ${fixedOptions[correctIndex]}',
+        ).intersection(sourceTokenSet).length;
         if (overlap < 1) {
           continue;
         }
@@ -169,6 +195,7 @@ class LocalAiQuizService {
             correctIndex: correctIndex,
             difficulty: difficulty,
             sourceFile: sourceFile,
+            questionTypeId: effectiveType,
           ),
         );
 
@@ -191,8 +218,9 @@ class LocalAiQuizService {
     required String quizTypeIds,
     required String quizTypeCountSpec,
   }) {
-    final compact =
-        noteText.length > 14000 ? noteText.substring(0, 14000) : noteText;
+    final compact = noteText.length > 14000
+        ? noteText.substring(0, 14000)
+        : noteText;
     final compactAll = allNotesContext.length > 24000
         ? allNotesContext.substring(0, 24000)
         : allNotesContext;

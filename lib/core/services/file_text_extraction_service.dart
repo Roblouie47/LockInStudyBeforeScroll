@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 import 'package:flutter/services.dart';
@@ -40,6 +39,16 @@ class FileTextExtractionService {
   static final RegExp _readableCharPattern = RegExp(
     "[A-Za-z0-9\\s\\.,;:!\\?\\-\\(\\)/\\[\\]\"']",
   );
+
+  static const Map<String, String> _artifactReplacements = {
+    'â€¢': '\u2022',
+    'â€“': '\u2013',
+    'â€”': '\u2014',
+    'â€˜': "'",
+    'â€™': "'",
+    'â€œ': '"',
+    'â€': '"',
+  };
 
   static Future<String> extractTextFromFile(
     String path, {
@@ -198,7 +207,7 @@ class FileTextExtractionService {
     if (xmlParts.isEmpty) {
       return '';
     }
-    return _normalize(_extractTextFromXmlParts(xmlParts));
+    return _normalize(_extractTextFromDocxXmlParts(xmlParts));
   }
 
   static Future<String> _extractFromPptx(String path) async {
@@ -209,10 +218,10 @@ class FileTextExtractionService {
     if (xmlParts.isEmpty) {
       return '';
     }
-    return _normalize(_extractTextFromXmlParts(xmlParts));
+    return _normalize(_extractTextFromPptxXmlParts(xmlParts));
   }
 
-  static Future<List<String>> _readZipXmlParts(
+  static Future<List<_ZipXmlPart>> _readZipXmlParts(
     String path,
     bool Function(String normalizedName) include,
   ) async {
@@ -224,7 +233,7 @@ class FileTextExtractionService {
     try {
       final bytes = await file.readAsBytes();
       final archive = ZipDecoder().decodeBytes(bytes, verify: false);
-      final out = <String>[];
+      final out = <_ZipXmlPart>[];
 
       for (final entry in archive.files) {
         if (!entry.isFile) {
@@ -237,15 +246,25 @@ class FileTextExtractionService {
 
         final content = entry.content;
         if (content is List<int>) {
-          out.add(utf8.decode(content, allowMalformed: true));
+          out.add(
+            _ZipXmlPart(
+              name: name,
+              xml: utf8.decode(content, allowMalformed: true),
+            ),
+          );
           continue;
         }
         if (content is Uint8List) {
-          out.add(utf8.decode(content, allowMalformed: true));
+          out.add(
+            _ZipXmlPart(
+              name: name,
+              xml: utf8.decode(content, allowMalformed: true),
+            ),
+          );
           continue;
         }
         if (content is String) {
-          out.add(content);
+          out.add(_ZipXmlPart(name: name, xml: content));
           continue;
         }
       }
@@ -255,24 +274,145 @@ class FileTextExtractionService {
     }
   }
 
-  static String _extractTextFromXmlParts(List<String> xmlParts) {
+  static String _extractTextFromDocxXmlParts(List<_ZipXmlPart> xmlParts) {
+    final ordered = [...xmlParts]
+      ..sort((left, right) => left.name.compareTo(right.name));
     final chunks = <String>[];
-    for (final xml in xmlParts) {
+    for (final part in ordered) {
       try {
-        final doc = XmlDocument.parse(xml);
-        final values = doc.descendants
-            .whereType<XmlText>()
-            .map((node) => node.value.trim())
-            .where((value) => value.isNotEmpty)
-            .toList();
+        final doc = XmlDocument.parse(part.xml);
+        final values = <String>[];
+        for (final paragraph in doc.descendants.whereType<XmlElement>()) {
+          if (_localName(paragraph) != 'p') {
+            continue;
+          }
+          final text = _extractOpenXmlParagraphText(paragraph);
+          if (text.isEmpty) {
+            continue;
+          }
+          final isListParagraph =
+              _hasDescendant(paragraph, 'numpr') ||
+              (_firstAttributeValue(paragraph, const ['val']) ?? '')
+                  .toLowerCase()
+                  .contains('list');
+          final line = isListParagraph && !_startsWithListMarker(text)
+              ? '\u2022 $text'
+              : text;
+          values.add(line);
+        }
         if (values.isNotEmpty) {
-          chunks.add(values.join(' '));
+          chunks.add(values.join('\n'));
         }
       } catch (_) {
         continue;
       }
     }
     return chunks.join('\n\n');
+  }
+
+  static String _extractTextFromPptxXmlParts(List<_ZipXmlPart> xmlParts) {
+    final ordered = [...xmlParts]
+      ..sort((left, right) => left.name.compareTo(right.name));
+    final slides = <String>[];
+    for (final part in ordered) {
+      try {
+        final doc = XmlDocument.parse(part.xml);
+        final lines = <String>[];
+        for (final paragraph in doc.descendants.whereType<XmlElement>()) {
+          if (_localName(paragraph) != 'p') {
+            continue;
+          }
+          final text = _extractOpenXmlParagraphText(paragraph);
+          if (text.isEmpty) {
+            continue;
+          }
+          final hasBullet =
+              _hasDescendant(paragraph, 'buchar') ||
+              _hasDescendant(paragraph, 'buautonum');
+          lines.add(
+            hasBullet && !_startsWithListMarker(text) ? '\u2022 $text' : text,
+          );
+        }
+        if (lines.isNotEmpty) {
+          slides.add(lines.join('\n'));
+          continue;
+        }
+        final looseText = doc.descendants
+            .whereType<XmlElement>()
+            .where((element) => _localName(element) == 't')
+            .map(
+              (element) =>
+                  element.innerText.replaceAll(RegExp(r'\s+'), ' ').trim(),
+            )
+            .where((value) => value.isNotEmpty)
+            .toList(growable: false);
+        if (looseText.isNotEmpty) {
+          slides.add(looseText.join('\n'));
+        }
+      } catch (_) {
+        continue;
+      }
+    }
+    return slides.join('\n\n');
+  }
+
+  static String _extractOpenXmlParagraphText(XmlElement paragraph) {
+    final buffer = StringBuffer();
+    for (final node in paragraph.descendants) {
+      if (node is! XmlElement) {
+        continue;
+      }
+      switch (_localName(node)) {
+        case 't':
+          buffer.write(node.innerText);
+          break;
+        case 'tab':
+          buffer.write(' ');
+          break;
+        case 'br':
+        case 'cr':
+          buffer.write(' ');
+          break;
+        default:
+          break;
+      }
+    }
+    return buffer.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
+  }
+
+  static bool _hasDescendant(XmlElement element, String localName) {
+    return element.descendants.whereType<XmlElement>().any(
+      (candidate) => _localName(candidate) == localName,
+    );
+  }
+
+  static String _localName(XmlNode node) {
+    if (node is XmlElement) {
+      return node.name.local.toLowerCase();
+    }
+    return '';
+  }
+
+  static String? _firstAttributeValue(
+    XmlElement element,
+    List<String> localNames,
+  ) {
+    for (final candidate in element.descendants.whereType<XmlElement>()) {
+      for (final attribute in candidate.attributes) {
+        final name = attribute.name.local.toLowerCase();
+        if (localNames.any((value) => value.toLowerCase() == name)) {
+          final value = attribute.value.trim();
+          if (value.isNotEmpty) {
+            return value;
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  static bool _startsWithListMarker(String text) {
+    return RegExp(r'^(?:[-*\u2022]|\d+[\.\)])\s+').hasMatch(text.trimLeft());
   }
 
   static Future<String> _extractGenericReadableText(String path) async {
@@ -303,16 +443,63 @@ class FileTextExtractionService {
     if (input.isEmpty) {
       return '';
     }
-    var cleaned = input
+    var cleaned = _repairCommonArtifacts(input)
         .replaceAll(RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F]'), ' ')
         .replaceAll(RegExp(r'\r\n?'), '\n')
-        .replaceAll(RegExp(r'[ \t]+'), ' ')
+        .split('\n')
+        .map(_normalizeExtractedLine)
+        .join('\n')
         .replaceAll(RegExp(r'\n{3,}'), '\n\n')
         .trim();
     if (cleaned.length > _maxExtractedChars) {
       cleaned = cleaned.substring(0, _maxExtractedChars);
     }
     return cleaned;
+  }
+
+  static String _repairCommonArtifacts(String input) {
+    var repaired = input
+        .replaceAll(
+          String.fromCharCodes(const [0x00E2, 0x20AC, 0x00A2]),
+          '\u2022',
+        )
+        .replaceAll(
+          String.fromCharCodes(const [0x00E2, 0x20AC, 0x201C]),
+          '\u2013',
+        )
+        .replaceAll(
+          String.fromCharCodes(const [0x00E2, 0x20AC, 0x201D]),
+          '\u2014',
+        )
+        .replaceAll(String.fromCharCodes(const [0x00E2, 0x20AC, 0x02DC]), "'")
+        .replaceAll(String.fromCharCodes(const [0x00E2, 0x20AC, 0x2122]), "'")
+        .replaceAll(String.fromCharCodes(const [0x00E2, 0x20AC, 0x0153]), '"')
+        .replaceAll(String.fromCharCodes(const [0x00E2, 0x20AC, 0x009D]), '"')
+        .replaceAll('\u00A0', ' ');
+    _artifactReplacements.forEach((from, to) {
+      repaired = repaired.replaceAll(from, to);
+    });
+    return repaired;
+  }
+
+  static String _normalizeExtractedLine(String line) {
+    if (line.trim().isEmpty) {
+      return '';
+    }
+    var normalized = line.replaceAll(RegExp(r'[ \t]+'), ' ').trimRight();
+    normalized = normalized.replaceAllMapped(
+      RegExp(r'^\s*[\u2022\u25E6\u25AA\u25CF]\s*'),
+      (_) => '\u2022 ',
+    );
+    normalized = normalized.replaceAllMapped(
+      RegExp(r'^\s*[-*\u2013\u2014]\s+'),
+      (_) => '- ',
+    );
+    normalized = normalized.replaceAllMapped(
+      RegExp(r'^\s*(\d+)[\)\.]?\s+'),
+      (match) => '${match.group(1)}. ',
+    );
+    return normalized;
   }
 
   static String _decodeWithFallback(List<int> bytes) {
@@ -363,10 +550,7 @@ class FileTextExtractionService {
     return last.substring(dot + 1).toLowerCase();
   }
 
-  static String _resolveExtension(
-    String path, {
-    String? fileNameHint,
-  }) {
+  static String _resolveExtension(String path, {String? fileNameHint}) {
     final pathExt = _extension(path);
     if (pathExt.isNotEmpty) {
       return pathExt;
@@ -376,4 +560,11 @@ class FileTextExtractionService {
     }
     return _extension(fileNameHint.trim());
   }
+}
+
+class _ZipXmlPart {
+  const _ZipXmlPart({required this.name, required this.xml});
+
+  final String name;
+  final String xml;
 }

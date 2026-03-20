@@ -4,9 +4,9 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../../../core/i18n/app_strings.dart';
-import '../../../core/services/billing_service.dart';
 import '../../../core/services/data_portability_service.dart';
 import '../../../core/services/native_channel_service.dart';
+import '../../../core/services/quiz_action_ad_service.dart';
 
 class DataTrustCenterScreen extends StatefulWidget {
   const DataTrustCenterScreen({super.key});
@@ -46,9 +46,9 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
       if (!mounted) {
         return;
       }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Action failed: $e')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Action failed: $e')));
     } finally {
       if (mounted) {
         setState(() => _busy = false);
@@ -125,15 +125,18 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
         return;
       }
       final jsonSource = await File(path).readAsString();
-      final notesImported =
-          await DataPortabilityService.importStatsAndNotes(jsonSource);
+      final notesImported = await DataPortabilityService.importStatsAndNotes(
+        jsonSource,
+      );
       if (!mounted) {
         return;
       }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-            content: Text(
-                'Imported $notesImported notes and linked quiz questions from backup.')),
+          content: Text(
+            'Imported $notesImported notes and linked quiz questions from backup.',
+          ),
+        ),
       );
     });
   }
@@ -150,7 +153,8 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
       }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-            content: Text('Exported ${bundle.questionCount} quiz questions.')),
+          content: Text('Exported ${bundle.questionCount} quiz questions.'),
+        ),
       );
     });
   }
@@ -216,9 +220,7 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
 
     return SafeArea(
       child: Scaffold(
-        appBar: AppBar(
-          title: Text(t.tr('trustCenter')),
-        ),
+        appBar: AppBar(title: Text(t.tr('trustCenter'))),
         body: AbsorbPointer(
           absorbing: _busy,
           child: ListView(
@@ -232,8 +234,7 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
               _buildSectionCard(
                 context,
                 title: 'Export & Portability',
-                subtitle:
-                    'Premium ownership tools: backup notes/stats, move quiz packs, and generate optional PDF reports.',
+                subtitle: 'Export backups, quiz packs, and PDF reports.',
                 child: Column(
                   children: [
                     _actionButton(
@@ -278,34 +279,31 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
                     ),
                     const SizedBox(height: 4),
                     const Text(
-                      'LockIn keeps study notes, generated questions, locked app selections, and study stats on your device. This build does not upload study content to our servers.',
+                      'LockIn stores notes, quizzes, locked apps, and stats on your device. Study content is not uploaded.',
                     ),
                     const SizedBox(height: 10),
                     Text(
-                      'Terms and billing',
+                      'Terms and monetization',
                       style: theme.textTheme.titleSmall,
                     ),
                     const SizedBox(height: 4),
                     const Text(
-                      'Usage requires accepting app terms and Google Play billing terms for premium plans. Auto-renew may apply by plan and can be managed from Play subscription settings.',
+                      'Create Quiz and Generate Quiz use rewarded ads when available. If one fails, LockIn shows a fallback.',
                     ),
                     const SizedBox(height: 10),
                     Text(
-                      'Refund policy',
+                      'Ad behavior and fallback',
                       style: theme.textTheme.titleSmall,
                     ),
                     const SizedBox(height: 4),
                     const Text(
-                      'Refunds follow Google Play policy. If purchase issues occur, contact support with order ID and device model for faster triage.',
+                      'Ads only appear when you start Create Quiz or Generate Quiz. Closing early stops the action. If an ad fails, you can retry or use the fallback.',
                     ),
                     const SizedBox(height: 10),
-                    Text(
-                      'Support channel',
-                      style: theme.textTheme.titleSmall,
-                    ),
+                    Text('Support channel', style: theme.textTheme.titleSmall),
                     const SizedBox(height: 4),
-                    Text('Email: ${BillingService.supportEmail()}'),
-                    Text(BillingService.supportResponseSla()),
+                    Text('Email: ${QuizActionAdService.supportEmail}'),
+                    Text(QuizActionAdService.supportResponseSla),
                   ],
                 ),
               ),
@@ -314,7 +312,7 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
                 context,
                 title: 'Why this permission?',
                 subtitle:
-                    'Honest explanation of each sensitive permission and what happens if it is denied.',
+                    'What each permission does and what happens if it is off.',
                 child: Column(
                   children: [
                     _permissionRow(
@@ -337,7 +335,7 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
                       keyName: 'accessibility',
                       status: _permissions['accessibility'] == true,
                       why:
-                          'Backup detection path for Android variants where usage events lag.',
+                          'Backup detection for devices where usage events are delayed.',
                       ifDenied: 'Reliability drops on some devices.',
                     ),
                   ],
@@ -348,7 +346,7 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
                 context,
                 title: 'Accessibility and Localization',
                 subtitle:
-                    'Large text, contrast, labels, tap targets, and key market language support.',
+                    'Preview text size, contrast, labels, and tap targets.',
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -395,7 +393,8 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
                     ),
                     const SizedBox(height: 10),
                     const Text(
-                        'Localization: key surfaces are provided in English.'),
+                      'Localization: key surfaces are provided in English.',
+                    ),
                   ],
                 ),
               ),
@@ -489,8 +488,9 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
               alignment: Alignment.centerRight,
               child: FilledButton.tonalIcon(
                 onPressed: () => _openPermissionSettings(keyName),
-                icon:
-                    Icon(status ? Icons.verified_rounded : Icons.build_rounded),
+                icon: Icon(
+                  status ? Icons.verified_rounded : Icons.build_rounded,
+                ),
                 label: Text(status ? 'Enabled' : 'Fix'),
               ),
             ),

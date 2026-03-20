@@ -36,6 +36,13 @@ class NativeChannelService {
     await _channel.invokeMethod<void>('stopMonitoring');
   }
 
+  static Future<bool> launchAppByPackage(String packageName) async {
+    final raw = await _channel.invokeMethod<dynamic>('launchAppByPackage', {
+      'packageName': packageName,
+    });
+    return raw == true;
+  }
+
   static Future<MonitoringDiagnosticsModel> getMonitoringDiagnostics() async {
     final raw =
         await _channel.invokeMethod<dynamic>('getMonitoringDiagnostics');

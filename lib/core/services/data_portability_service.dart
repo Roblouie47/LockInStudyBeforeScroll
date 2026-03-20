@@ -177,6 +177,10 @@ class DataPortabilityService {
           correctIndex: ((row['correct_index'] as num?)?.toInt() ?? 0).clamp(0, 3),
           difficulty: (row['difficulty'] as String? ?? 'medium'),
           sourceFile: row['source_file'] as String?,
+          questionTypeId: row['question_type'] as String?,
+          answerPayload: row['answer_payload'] is Map
+              ? Map<String, Object?>.from(row['answer_payload'] as Map)
+              : null,
         ),
       );
     }
@@ -201,6 +205,8 @@ class DataPortabilityService {
               'correct_index': q.correctIndex,
               'difficulty': q.difficulty,
               'source_file': q.sourceFile,
+              'question_type': q.questionTypeId,
+              'answer_payload': q.answerPayload,
             },
           )
           .toList(),
@@ -255,6 +261,10 @@ class DataPortabilityService {
           correctIndex: ((row['correct_index'] as num?)?.toInt() ?? 0).clamp(0, 3),
           difficulty: (row['difficulty'] as String? ?? 'medium'),
           sourceFile: row['source_file'] as String?,
+          questionTypeId: row['question_type'] as String?,
+          answerPayload: row['answer_payload'] is Map
+              ? Map<String, Object?>.from(row['answer_payload'] as Map)
+              : null,
         ),
       );
     }

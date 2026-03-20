@@ -30,7 +30,8 @@ class HomeDashboardScreen extends StatefulWidget {
 class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     with WidgetsBindingObserver {
   static const _supportEmail = 'support@lockinapp.dev';
-  static const _responseTarget = 'Support response target: within 24 hours (weekdays).';
+  static const _responseTarget =
+      'Support response target: within 24 hours (weekdays).';
 
   Map<String, dynamic> _permissions = {};
   Map<String, dynamic> _stabilityChecks = {};
@@ -99,14 +100,17 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
 
   static const Map<String, String> _permissionReasons = {
     'usageStats': 'Needed to detect which app is currently in foreground.',
-    'overlay': 'Needed to show the lock quiz immediately over distracting apps.',
-    'accessibility': 'Needed as backup detection for device brands where usage events can be delayed.',
+    'overlay':
+        'Needed to show the lock quiz immediately over distracting apps.',
+    'accessibility':
+        'Needed as backup detection for device brands where usage events can be delayed.',
   };
 
   static const Map<String, String> _permissionIfDenied = {
     'usageStats': 'Without this, app detection can miss launches.',
     'overlay': 'Without this, lock screen cannot appear on top of target apps.',
-    'accessibility': 'Without this, lock reliability drops on some devices and Android versions.',
+    'accessibility':
+        'Without this, lock reliability drops on some devices and Android versions.',
   };
 
   @override
@@ -156,9 +160,9 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
       if (!mounted) {
         return;
       }
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Sync retry completed.')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Sync retry completed.')));
     } finally {
       if (mounted) {
         setState(() => _syncInProgress = false);
@@ -189,7 +193,9 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     if (shouldShowSuccess && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Setup complete. LockIn is ready to protect your focus.'),
+          content: Text(
+            'Setup complete. LockIn is ready to protect your focus.',
+          ),
           duration: Duration(seconds: 3),
         ),
       );
@@ -242,7 +248,9 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
       return;
     }
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Restore completed. Billing status refreshed.')),
+      const SnackBar(
+        content: Text('Restore completed. Billing status refreshed.'),
+      ),
     );
   }
 
@@ -251,9 +259,9 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     if (!mounted) {
       return;
     }
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Support email copied.')),
-    );
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('Support email copied.')));
   }
 
   Future<void> _openIssueReportForm() async {
@@ -373,15 +381,19 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                         OutlinedButton.icon(
                           onPressed: submitting ? null : pickScreenshot,
                           icon: const Icon(Icons.attachment_rounded),
-                          label: Text(screenshotPath == null
-                              ? 'Attach screenshot (optional)'
-                              : 'Screenshot attached'),
+                          label: Text(
+                            screenshotPath == null
+                                ? 'Attach screenshot (optional)'
+                                : 'Screenshot attached',
+                          ),
                         ),
                         if (screenshotPath != null)
                           TextButton(
                             onPressed: submitting
                                 ? null
-                                : () => setSheetState(() => screenshotPath = null),
+                                : () => setSheetState(
+                                    () => screenshotPath = null,
+                                  ),
                             child: const Text('Remove attachment'),
                           ),
                       ],
@@ -425,7 +437,10 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
             child: ListView(
               shrinkWrap: true,
               children: [
-                Text('Support Center', style: Theme.of(context).textTheme.titleLarge),
+                Text(
+                  'Support Center',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
                 const SizedBox(height: 8),
                 const Text('For help, billing, and refunds contact us:'),
                 const SizedBox(height: 6),
@@ -445,13 +460,19 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                   label: const Text('Copy support email'),
                 ),
                 const SizedBox(height: 12),
-                Text('Refund policy', style: Theme.of(context).textTheme.titleMedium),
+                Text(
+                  'Refund policy',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
                 const SizedBox(height: 6),
                 const Text(
                   'Refunds follow Google Play policy. If purchase problems occur, contact support with your order ID and device model for faster help.',
                 ),
                 const SizedBox(height: 12),
-                Text('Quick troubleshooting', style: Theme.of(context).textTheme.titleMedium),
+                Text(
+                  'Quick troubleshooting',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
                 const SizedBox(height: 6),
                 const _TroubleshootItem(
                   title: 'Lock did not trigger',
@@ -517,10 +538,12 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
         return SimpleDialog(
           title: const Text('Refund reason'),
           children: reasons
-              .map((r) => SimpleDialogOption(
-                    onPressed: () => Navigator.of(context).pop(r),
-                    child: Text(r),
-                  ))
+              .map(
+                (r) => SimpleDialogOption(
+                  onPressed: () => Navigator.of(context).pop(r),
+                  child: Text(r),
+                ),
+              )
               .toList(),
         );
       },
@@ -545,10 +568,12 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
         return SimpleDialog(
           title: const Text('Complaint theme'),
           children: themes
-              .map((r) => SimpleDialogOption(
-                    onPressed: () => Navigator.of(context).pop(r),
-                    child: Text(r),
-                  ))
+              .map(
+                (r) => SimpleDialogOption(
+                  onPressed: () => Navigator.of(context).pop(r),
+                  child: Text(r),
+                ),
+              )
               .toList(),
         );
       },
@@ -567,10 +592,12 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
         return SimpleDialog(
           title: const Text('Rating sample'),
           children: options
-              .map((r) => SimpleDialogOption(
-                    onPressed: () => Navigator.of(context).pop(r),
-                    child: Text('${r.toStringAsFixed(1)} stars'),
-                  ))
+              .map(
+                (r) => SimpleDialogOption(
+                  onPressed: () => Navigator.of(context).pop(r),
+                  child: Text('${r.toStringAsFixed(1)} stars'),
+                ),
+              )
               .toList(),
         );
       },
@@ -623,7 +650,8 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
 
     final now = DateTime.now();
     if (_lastAutoRecoverAttemptAt != null &&
-        now.difference(_lastAutoRecoverAttemptAt!) < const Duration(seconds: 30)) {
+        now.difference(_lastAutoRecoverAttemptAt!) <
+            const Duration(seconds: 30)) {
       return;
     }
 
@@ -668,9 +696,11 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
       while (mounted && _missingPermissions.isNotEmpty) {
         final currentMissing = _missingPermissions.first;
         final title = _permissionTitles[currentMissing] ?? currentMissing;
-        final reason = _permissionReasons[currentMissing] ??
+        final reason =
+            _permissionReasons[currentMissing] ??
             'Required for LockIn core protection.';
-        final consequence = _permissionIfDenied[currentMissing] ??
+        final consequence =
+            _permissionIfDenied[currentMissing] ??
             'Core lock behavior will be limited.';
 
         final action = await showDialog<_PermissionCoachAction>(
@@ -685,7 +715,9 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('$title is required before LockIn can protect your focus.'),
+                    Text(
+                      '$title is required before LockIn can protect your focus.',
+                    ),
                     const SizedBox(height: 10),
                     Text('Why: $reason'),
                     const SizedBox(height: 6),
@@ -699,11 +731,15 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                 ),
                 actions: [
                   TextButton(
-                    onPressed: () => Navigator.of(context).pop(_PermissionCoachAction.refresh),
+                    onPressed: () => Navigator.of(
+                      context,
+                    ).pop(_PermissionCoachAction.refresh),
                     child: const Text('I enabled it'),
                   ),
                   FilledButton(
-                    onPressed: () => Navigator.of(context).pop(_PermissionCoachAction.openSettings),
+                    onPressed: () => Navigator.of(
+                      context,
+                    ).pop(_PermissionCoachAction.openSettings),
                     child: const Text('Open settings'),
                   ),
                 ],
@@ -741,7 +777,11 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('All required permissions are active. LockIn is ready.')),
+          const SnackBar(
+            content: Text(
+              'All required permissions are active. LockIn is ready.',
+            ),
+          ),
         );
       }
     } finally {
@@ -754,8 +794,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
       _permissions['overlay'] == true &&
       _permissions['accessibility'] == true;
 
-  bool get _isProtectionActive =>
-      _monitoringHealth?.isHealthy() == true;
+  bool get _isProtectionActive => _monitoringHealth?.isHealthy() == true;
 
   String get _protectionStatusText {
     if (!_hasAllRequiredPermissions) {
@@ -775,9 +814,11 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
       .toList(growable: false);
 
   String get _deviceManufacturer =>
-      ((_stabilityChecks['device_manufacturer'] as String?) ?? 'unknown').toLowerCase();
+      ((_stabilityChecks['device_manufacturer'] as String?) ?? 'unknown')
+          .toLowerCase();
 
-  String get _deviceModel => (_stabilityChecks['device_model'] as String?) ?? 'unknown';
+  String get _deviceModel =>
+      (_stabilityChecks['device_model'] as String?) ?? 'unknown';
 
   bool get _isTargetOemDevice =>
       _targetOems.any((brand) => _deviceManufacturer.contains(brand));
@@ -815,10 +856,16 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   int get _healthySignalCount =>
       _reliabilitySignals.where((item) => item.healthy).length;
 
-  Future<void> _openPermissionSettingsWithRationale(String permissionKey) async {
+  Future<void> _openPermissionSettingsWithRationale(
+    String permissionKey,
+  ) async {
     final title = _permissionTitles[permissionKey] ?? permissionKey;
-    final reason = _permissionReasons[permissionKey] ?? 'Required for LockIn core protection.';
-    final consequence = _permissionIfDenied[permissionKey] ?? 'Core lock behavior will be limited.';
+    final reason =
+        _permissionReasons[permissionKey] ??
+        'Required for LockIn core protection.';
+    final consequence =
+        _permissionIfDenied[permissionKey] ??
+        'Core lock behavior will be limited.';
 
     final proceed = await showDialog<bool>(
       context: context,
@@ -871,7 +918,9 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
         return;
       }
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('App detection started. Lock protection is active.')),
+        const SnackBar(
+          content: Text('App detection started. Lock protection is active.'),
+        ),
       );
       await _refreshMonitoringHealth();
     } on PlatformException catch (e) {
@@ -880,13 +929,15 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
       }
 
       await _loadPermissions(runCoach: true);
-      final missing = _missingPermissions.map((p) => _permissionTitles[p] ?? p).join(', ');
+      final missing = _missingPermissions
+          .map((p) => _permissionTitles[p] ?? p)
+          .join(', ');
       final message = e.code == 'MISSING_PERMISSIONS' && missing.isNotEmpty
           ? 'Cannot start yet. Missing: $missing.'
           : 'Cannot start monitoring right now. Check required permissions.';
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(message)),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
     } finally {
       if (mounted) {
         setState(() => _startingMonitor = false);
@@ -926,7 +977,9 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
                   const SizedBox(height: 8),
-                  const Text('Import a PDF, DOCX, PPTX, or TXT to generate quiz questions fast.'),
+                  const Text(
+                    'Import a PDF, DOCX, PPTX, or TXT to generate quiz questions fast.',
+                  ),
                   const SizedBox(height: 8),
                   LinearProgressIndicator(
                     value: _onboardingProgress.completedSteps / 3,
@@ -958,15 +1011,17 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                   if (widget.showUploadHint) ...[
                     const SizedBox(height: 8),
                     const Chip(
-                      avatar: Icon(Icons.lightbulb_outline, size: 18),
+                      avatar: Icon(Icons.lightbulb_outline_rounded, size: 18),
                       label: Text('Hint: Open Upload once to finish setup.'),
                     ),
                   ],
                   if (_onboardingProgress.isComplete) ...[
                     const SizedBox(height: 8),
                     const Chip(
-                      avatar: Icon(Icons.verified, size: 18),
-                      label: Text('Setup complete. Protection workflow verified.'),
+                      avatar: Icon(Icons.verified_rounded, size: 18),
+                      label: Text(
+                        'Setup complete. Protection workflow verified.',
+                      ),
                     ),
                   ],
                   const SizedBox(height: 12),
@@ -978,7 +1033,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                   const SizedBox(height: 8),
                   OutlinedButton.icon(
                     onPressed: widget.onStartGuidedSetup,
-                    icon: const Icon(Icons.play_circle_outline),
+                    icon: const Icon(Icons.play_circle_fill_rounded),
                     label: const Text('Start 2-minute guided setup'),
                   ),
                 ],
@@ -996,22 +1051,25 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                   children: [
                     Text(
                       'Protection is limited until required permissions are enabled.',
-                      style: Theme.of(context)
-                          .textTheme
-                          .titleSmall
-                          ?.copyWith(color: Theme.of(context).colorScheme.onErrorContainer),
+                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                        color: Theme.of(context).colorScheme.onErrorContainer,
+                      ),
                     ),
                     const SizedBox(height: 8),
                     ..._missingPermissions.map(
                       (key) => Text(
                         '• ${_permissionTitles[key]}: ${_permissionIfDenied[key]}',
-                        style: TextStyle(color: Theme.of(context).colorScheme.onErrorContainer),
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.onErrorContainer,
+                        ),
                       ),
                     ),
                     const SizedBox(height: 8),
                     Text(
                       'Fallback mode: You can still upload notes and practice quizzes manually.',
-                      style: TextStyle(color: Theme.of(context).colorScheme.onErrorContainer),
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.onErrorContainer,
+                      ),
                     ),
                   ],
                 ),
@@ -1036,7 +1094,9 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                   Row(
                     children: [
                       Icon(
-                        _isProtectionActive ? Icons.verified_user : Icons.warning_amber_rounded,
+                        _isProtectionActive
+                            ? Icons.verified_user_rounded
+                            : Icons.warning_amber_rounded,
                       ),
                       const SizedBox(width: 8),
                       Expanded(child: Text(_protectionStatusText)),
@@ -1074,28 +1134,38 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                 children: [
                   const Text('Permission Status'),
                   const SizedBox(height: 8),
-                  Text('Usage Access: ${_permissions['usageStats'] == true ? 'Granted' : 'Missing'}'),
-                  Text('Overlay: ${_permissions['overlay'] == true ? 'Granted' : 'Missing'}'),
-                  Text('Accessibility: ${_permissions['accessibility'] == true ? 'Granted' : 'Missing'}'),
+                  Text(
+                    'Usage Access: ${_permissions['usageStats'] == true ? 'Granted' : 'Missing'}',
+                  ),
+                  Text(
+                    'Overlay: ${_permissions['overlay'] == true ? 'Granted' : 'Missing'}',
+                  ),
+                  Text(
+                    'Accessibility: ${_permissions['accessibility'] == true ? 'Granted' : 'Missing'}',
+                  ),
                   const SizedBox(height: 12),
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
                     children: [
                       FilledButton(
-                        onPressed: () => _openPermissionSettingsWithRationale('usageStats'),
+                        onPressed: () =>
+                            _openPermissionSettingsWithRationale('usageStats'),
                         child: const Text('Usage Access'),
                       ),
                       FilledButton(
-                        onPressed: () => _openPermissionSettingsWithRationale('overlay'),
+                        onPressed: () =>
+                            _openPermissionSettingsWithRationale('overlay'),
                         child: const Text('Overlay Access'),
                       ),
                       FilledButton(
-                        onPressed: () => _openPermissionSettingsWithRationale('accessibility'),
+                        onPressed: () => _openPermissionSettingsWithRationale(
+                          'accessibility',
+                        ),
                         child: const Text('Accessibility'),
                       ),
                     ],
-                  )
+                  ),
                 ],
               ),
             ),
@@ -1108,7 +1178,10 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('Billing & plan', style: Theme.of(context).textTheme.titleMedium),
+                    Text(
+                      'Billing & plan',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
                     const SizedBox(height: 8),
                     Text(
                       'Plan type: ${_billingSnapshot!.planType == BillingPlanType.oneTime ? 'One-time purchase' : 'Subscription'}',
@@ -1116,12 +1189,21 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                     Text('Trial length: ${_billingSnapshot!.trialDays} days'),
                     Text('Renewal terms: ${_billingSnapshot!.renewalTerm}'),
                     const SizedBox(height: 8),
-                    Chip(label: Text('Status: ${_billingStatusText(_billingSnapshot!.status)}')),
+                    Chip(
+                      label: Text(
+                        'Status: ${_billingStatusText(_billingSnapshot!.status)}',
+                      ),
+                    ),
                     const SizedBox(height: 6),
                     Text(_billingStatusMessage(_billingSnapshot!.status)),
                     const SizedBox(height: 8),
-                    Text('Included before payment: ', style: Theme.of(context).textTheme.labelLarge),
-                    ..._billingSnapshot!.includedFeatures.map((f) => Text('• $f')),
+                    Text(
+                      'Included before payment: ',
+                      style: Theme.of(context).textTheme.labelLarge,
+                    ),
+                    ..._billingSnapshot!.includedFeatures.map(
+                      (f) => Text('• $f'),
+                    ),
                     const SizedBox(height: 10),
                     Wrap(
                       spacing: 8,
@@ -1136,7 +1218,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                           child: const Text('Refresh billing status'),
                         ),
                       ],
-                    )
+                    ),
                   ],
                 ),
               ),
@@ -1148,15 +1230,17 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
               syncInProgress: _syncInProgress,
               onRetrySync: _retrySyncNow,
             ),
-          if (_syncStatus != null)
-            const SizedBox(height: 16),
+          if (_syncStatus != null) const SizedBox(height: 16),
           Card(
             child: Padding(
               padding: const EdgeInsets.all(16),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('OEM Reliability Verification', style: Theme.of(context).textTheme.titleMedium),
+                  Text(
+                    'OEM Reliability Verification',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
                   const SizedBox(height: 8),
                   Text(
                     'Device: ${_deviceManufacturer.toUpperCase()} $_deviceModel',
@@ -1176,28 +1260,37 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                     minHeight: 8,
                   ),
                   const SizedBox(height: 6),
-                  Text('Passed $_healthySignalCount/${_reliabilitySignals.length} reliability checks'),
+                  Text(
+                    'Passed $_healthySignalCount/${_reliabilitySignals.length} reliability checks',
+                  ),
                   const SizedBox(height: 8),
-                  ..._reliabilitySignals.map((signal) => _ReliabilityRow(signal: signal)),
+                  ..._reliabilitySignals.map(
+                    (signal) => _ReliabilityRow(signal: signal),
+                  ),
                   const SizedBox(height: 8),
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
                     children: [
                       OutlinedButton(
-                        onPressed: () => _openPermissionSettingsWithRationale('usageStats'),
+                        onPressed: () =>
+                            _openPermissionSettingsWithRationale('usageStats'),
                         child: const Text('Fix usage access'),
                       ),
                       OutlinedButton(
-                        onPressed: () => _openPermissionSettingsWithRationale('overlay'),
+                        onPressed: () =>
+                            _openPermissionSettingsWithRationale('overlay'),
                         child: const Text('Fix overlay'),
                       ),
                       OutlinedButton(
-                        onPressed: () => _openPermissionSettingsWithRationale('accessibility'),
+                        onPressed: () => _openPermissionSettingsWithRationale(
+                          'accessibility',
+                        ),
                         child: const Text('Fix accessibility'),
                       ),
                       OutlinedButton(
-                        onPressed: NativeChannelService.openBatteryOptimizationSettings,
+                        onPressed: NativeChannelService
+                            .openBatteryOptimizationSettings,
                         child: const Text('Battery optimization settings'),
                       ),
                       OutlinedButton(
@@ -1221,7 +1314,11 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                             (step) => Align(
                               alignment: Alignment.centerLeft,
                               child: Padding(
-                                padding: const EdgeInsets.only(left: 8, right: 8, bottom: 8),
+                                padding: const EdgeInsets.only(
+                                  left: 8,
+                                  right: 8,
+                                  bottom: 8,
+                                ),
                                 child: Text('• $step'),
                               ),
                             ),
@@ -1244,13 +1341,22 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('Privacy & Data Handling', style: Theme.of(context).textTheme.titleMedium),
+                  Text(
+                    'Privacy & Data Handling',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
                   const SizedBox(height: 8),
-                  const Text('Local-only data: notes, uploaded text, generated questions, locked app list, and study stats are stored on device.'),
+                  const Text(
+                    'Local-only data: notes, uploaded text, generated questions, locked app list, and study stats are stored on device.',
+                  ),
                   const SizedBox(height: 6),
-                  const Text('Transmitted data: none for study content. Billing state may come from Google Play purchase events.'),
+                  const Text(
+                    'Transmitted data: none for study content. Billing state may come from Google Play purchase events.',
+                  ),
                   const SizedBox(height: 6),
-                  const Text('We avoid unnecessary data collection and do not upload your study notes to our servers in this build.'),
+                  const Text(
+                    'We avoid unnecessary data collection and do not upload your study notes to our servers in this build.',
+                  ),
                 ],
               ),
             ),
@@ -1262,11 +1368,16 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('Support & Refunds', style: Theme.of(context).textTheme.titleMedium),
+                  Text(
+                    'Support & Refunds',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
                   const SizedBox(height: 8),
                   const Text(_responseTarget),
                   const SizedBox(height: 6),
-                  const Text('Use Support Center for guided fixes, refund steps, and purchase troubleshooting.'),
+                  const Text(
+                    'Use Support Center for guided fixes, refund steps, and purchase troubleshooting.',
+                  ),
                   const SizedBox(height: 10),
                   Wrap(
                     spacing: 8,
@@ -1295,7 +1406,10 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('Anti-bypass Safeguards', style: Theme.of(context).textTheme.titleMedium),
+                  Text(
+                    'Anti-bypass Safeguards',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
                   const SizedBox(height: 8),
                   Text(
                     'Force-stop handling: Android can block all apps after force-stop. Open LockIn and tap Repair protection to restore monitoring immediately.',
@@ -1318,7 +1432,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                       ),
                       OutlinedButton.icon(
                         onPressed: _loadStabilityChecks,
-                        icon: const Icon(Icons.restart_alt),
+                        icon: const Icon(Icons.refresh_rounded),
                         label: const Text('Re-check reboot readiness'),
                       ),
                     ],
@@ -1329,9 +1443,13 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
           ),
           const SizedBox(height: 16),
           FilledButton.icon(
-            onPressed: _startingMonitor || !_hasAllRequiredPermissions ? null : _startMonitoring,
-            icon: const Icon(Icons.play_arrow),
-            label: Text(_startingMonitor ? 'Starting...' : 'Start App Detection'),
+            onPressed: _startingMonitor || !_hasAllRequiredPermissions
+                ? null
+                : _startMonitoring,
+            icon: const Icon(Icons.play_arrow_rounded),
+            label: Text(
+              _startingMonitor ? 'Starting...' : 'Start App Detection',
+            ),
           ),
           const SizedBox(height: 8),
           OutlinedButton.icon(
@@ -1345,7 +1463,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                 const SnackBar(content: Text('App monitoring stopped')),
               );
             },
-            icon: const Icon(Icons.stop),
+            icon: const Icon(Icons.stop_rounded),
             label: const Text('Stop App Detection'),
           ),
           const SizedBox(height: 16),
@@ -1368,16 +1486,10 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   }
 }
 
-enum _PermissionCoachAction {
-  openSettings,
-  refresh,
-}
+enum _PermissionCoachAction { openSettings, refresh }
 
 class _OnboardingStepChip extends StatelessWidget {
-  const _OnboardingStepChip({
-    required this.label,
-    required this.done,
-  });
+  const _OnboardingStepChip({required this.label, required this.done});
 
   final String label;
   final bool done;
@@ -1385,7 +1497,12 @@ class _OnboardingStepChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Chip(
-      avatar: Icon(done ? Icons.check_circle : Icons.radio_button_unchecked, size: 16),
+      avatar: Icon(
+        done
+            ? Icons.check_circle_rounded
+            : Icons.radio_button_unchecked_rounded,
+        size: 16,
+      ),
       label: Text(label),
     );
   }
@@ -1410,12 +1527,16 @@ class _ReliabilityRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = signal.healthy ? Colors.green : Theme.of(context).colorScheme.error;
+    final color = signal.healthy
+        ? Colors.green
+        : Theme.of(context).colorScheme.error;
     return ListTile(
       dense: true,
       contentPadding: EdgeInsets.zero,
       leading: Icon(
-        signal.healthy ? Icons.check_circle : Icons.error_outline,
+        signal.healthy
+            ? Icons.check_circle_rounded
+            : Icons.error_outline_rounded,
         color: color,
       ),
       title: Text(signal.label),
@@ -1429,10 +1550,7 @@ class _ReliabilityRow extends StatelessWidget {
 }
 
 class _TroubleshootItem extends StatelessWidget {
-  const _TroubleshootItem({
-    required this.title,
-    required this.steps,
-  });
+  const _TroubleshootItem({required this.title, required this.steps});
 
   final String title;
   final List<String> steps;
@@ -1486,7 +1604,9 @@ class SyncStatusCard extends StatelessWidget {
           children: [
             Text('Sync Status', style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 8),
-            Text('Cloud sync: ${status.isSyncEnabled ? 'Enabled' : 'Optional (not configured)'}'),
+            Text(
+              'Cloud sync: ${status.isSyncEnabled ? 'Enabled' : 'Optional (not configured)'}',
+            ),
             Text('Connection: ${status.isOnline ? 'Online' : 'Offline'}'),
             Text('Pending changes: ${status.pendingCount}'),
             Text('Last synced: ${_formatLastSynced(status.lastSyncedAt)}'),

@@ -7,11 +7,11 @@ import 'package:flutter/services.dart';
 import '../../../../core/i18n/app_strings.dart';
 import '../../../../core/models/models.dart';
 import '../../../../core/theme/layout_tokens.dart';
-import '../../../../core/services/billing_service.dart';
 import '../../../../core/services/issue_report_service.dart';
 import '../../../../core/services/launch_metrics_service.dart';
 import '../../../../core/services/native_channel_service.dart';
 import '../../../../core/services/onboarding_service.dart';
+import '../../../../core/services/quiz_action_ad_service.dart';
 import '../../quiz/presentation/quiz_unlock_screen.dart';
 import '../../trust/presentation/data_trust_center_screen.dart';
 
@@ -43,8 +43,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     generated: false,
     unlocked: false,
   );
-  BillingSnapshot? _billingSnapshot;
-  bool _restoringPurchase = false;
+  QuizAdGateStatus? _adStatus;
   Timer? _vitalsSampler;
   Timer? _monitoringHealthSampler;
   bool _samplingVitals = false;
@@ -78,7 +77,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     LaunchMetricsService.markAppOpened();
     _loadPermissions();
     _loadOnboarding();
-    _loadBilling();
+    _loadAdStatus();
     _loadMonitoringHealth();
     _startVitalsSampler();
     _startMonitoringHealthSampler();
@@ -98,7 +97,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     if (state == AppLifecycleState.resumed) {
       _loadPermissions();
       _loadOnboarding();
-      _loadBilling();
+      _loadAdStatus();
       _loadMonitoringHealth();
       _startVitalsSampler();
       _startMonitoringHealthSampler();
@@ -170,45 +169,16 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     );
   }
 
-  Future<void> _loadBilling() async {
-    final snapshot = await BillingService.getSnapshot();
+  Future<void> _loadAdStatus() async {
+    final snapshot = await QuizActionAdService.getStatus();
     if (!mounted) {
       return;
     }
-    setState(() => _billingSnapshot = snapshot);
-    await LaunchMetricsService.markBillingStatus(snapshot.status);
-  }
-
-  Future<void> _restorePurchase() async {
-    if (_restoringPurchase) {
-      return;
-    }
-    setState(() => _restoringPurchase = true);
-    try {
-      final result = await BillingService.restorePurchase();
-      if (!mounted) {
-        return;
-      }
-      setState(() => _billingSnapshot = result.snapshot);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(result.message),
-          backgroundColor: result.success
-              ? Theme.of(context).colorScheme.primary
-              : Theme.of(context).colorScheme.error,
-        ),
-      );
-    } finally {
-      if (mounted) {
-        setState(() => _restoringPurchase = false);
-      }
-    }
+    setState(() => _adStatus = snapshot);
   }
 
   Future<void> _openSupportCenter() async {
-    final snapshot = _billingSnapshot;
-    final refundReasonController = TextEditingController();
-    final orderIdController = TextEditingController();
+    final snapshot = _adStatus;
 
     await showModalBottomSheet<void>(
       context: context,
@@ -221,37 +191,42 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('Support & Refunds',
-                      style: Theme.of(context).textTheme.titleLarge),
+                  Text(
+                    'Support & Ad Access',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
                   const SizedBox(height: 8),
-                  Text('Email: ${BillingService.supportEmail()}'),
-                  Text(snapshot?.supportResponseSla ??
-                      BillingService.supportResponseSla()),
+                  Text('Email: ${QuizActionAdService.supportEmail}'),
+                  Text(QuizActionAdService.supportResponseSla),
                   const SizedBox(height: 12),
                   Text(
-                    'If billing looks incorrect: run Restore purchase while online, then contact support with order ID.',
+                    'Create Quiz and Generate Quiz use rewarded ads when available. If an ad fails, LockIn shows a fallback.',
                     style: Theme.of(context).textTheme.bodyMedium,
                   ),
                   const SizedBox(height: 12),
-                  TextField(
-                    controller: orderIdController,
-                    decoration: const InputDecoration(
-                      labelText: 'Play order ID (optional but recommended)',
-                      border: OutlineInputBorder(),
+                  if (snapshot != null)
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: Theme.of(
+                          context,
+                        ).colorScheme.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            snapshot.statusLabel,
+                            style: Theme.of(context).textTheme.titleSmall
+                                ?.copyWith(fontWeight: FontWeight.w700),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(snapshot.statusMessage),
+                        ],
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: refundReasonController,
-                    minLines: 2,
-                    maxLines: 3,
-                    decoration: const InputDecoration(
-                      labelText: 'Refund or billing issue reason',
-                      hintText:
-                          'Example: charged twice / app not usable on my device',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
                   const SizedBox(height: 12),
                   Wrap(
                     spacing: 8,
@@ -263,42 +238,9 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                         label: const Text('Report issue'),
                       ),
                       FilledButton.icon(
-                        onPressed: _restoringPurchase ? null : _restorePurchase,
-                        icon: const Icon(Icons.restore_rounded),
-                        label: Text(_restoringPurchase
-                            ? 'Restoring...'
-                            : 'Restore purchase'),
-                      ),
-                      OutlinedButton.icon(
-                        onPressed: () async {
-                          final reason =
-                              refundReasonController.text.trim().isEmpty
-                                  ? 'General billing issue'
-                                  : refundReasonController.text.trim();
-                          final ticket =
-                              await BillingService.createRefundSupportTicket(
-                            orderId: orderIdController.text.trim(),
-                            reason: reason,
-                          );
-                          if (!mounted) {
-                            return;
-                          }
-                          await Clipboard.setData(
-                              ClipboardData(text: ticket.messageTemplate));
-                          await _loadBilling();
-                          if (!mounted) {
-                            return;
-                          }
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text(
-                                'Refund ticket ${ticket.ticketId} created. Details copied to clipboard.',
-                              ),
-                            ),
-                          );
-                        },
-                        icon: const Icon(Icons.support_agent),
-                        label: const Text('Create refund support ticket'),
+                        onPressed: _loadAdStatus,
+                        icon: const Icon(Icons.refresh_rounded),
+                        label: const Text('Refresh ad status'),
                       ),
                     ],
                   ),
@@ -309,8 +251,6 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
         );
       },
     );
-    refundReasonController.dispose();
-    orderIdController.dispose();
   }
 
   Future<void> _openIssueReportForm() async {
@@ -380,7 +320,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                 setSheetState(() {
                   submitting = false;
                   formError =
-                      'Issue report could not be sent. Please retry, or check your email app setup.';
+                      'Could not send the issue report. Please try again.';
                 });
               }
             }
@@ -399,7 +339,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                     Text('Report Issue', style: theme.textTheme.titleLarge),
                     const SizedBox(height: 8),
                     Text(
-                      'Issues reported here are automatically routed to ${IssueReportService.targetEmail}.',
+                      'Reports are sent to ${IssueReportService.targetEmail}.',
                     ),
                     const SizedBox(height: 12),
                     TextField(
@@ -430,15 +370,19 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                         OutlinedButton.icon(
                           onPressed: submitting ? null : pickScreenshot,
                           icon: const Icon(Icons.attachment_rounded),
-                          label: Text(screenshotPath == null
-                              ? 'Attach screenshot (optional)'
-                              : 'Screenshot attached'),
+                          label: Text(
+                            screenshotPath == null
+                                ? 'Attach screenshot (optional)'
+                                : 'Screenshot attached',
+                          ),
                         ),
                         if (screenshotPath != null)
                           TextButton(
                             onPressed: submitting
                                 ? null
-                                : () => setSheetState(() => screenshotPath = null),
+                                : () => setSheetState(
+                                    () => screenshotPath = null,
+                                  ),
                             child: const Text('Remove attachment'),
                           ),
                       ],
@@ -508,7 +452,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
       return 'Service is running and waiting for the next heartbeat.';
     }
     if (!_hasAllRequiredPermissions) {
-      return 'Enable Usage Access and Overlay to activate lock protection.';
+      return 'Enable Usage Access and Overlay to turn on protection.';
     }
     return 'Start monitoring to lock distracting apps.';
   }
@@ -519,11 +463,14 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
       .toList(growable: false);
 
   Future<void> _openPermissionSettingsWithRationale(
-      String permissionKey) async {
+    String permissionKey,
+  ) async {
     final title = _permissionTitles[permissionKey] ?? permissionKey;
-    final reason = _permissionReasons[permissionKey] ??
+    final reason =
+        _permissionReasons[permissionKey] ??
         'Required for LockIn core protection.';
-    final consequence = _permissionIfDenied[permissionKey] ??
+    final consequence =
+        _permissionIfDenied[permissionKey] ??
         'Core lock behavior will be limited.';
 
     final proceed = await showDialog<bool>(
@@ -577,8 +524,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
         return;
       }
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-            content: Text('App detection started. Lock protection is active.')),
+        const SnackBar(content: Text('Protection is now active.')),
       );
       await Future<void>.delayed(const Duration(milliseconds: 500));
       await _loadMonitoringHealth();
@@ -588,14 +534,15 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
         return;
       }
       await _loadPermissions();
-      final missing =
-          _missingPermissions.map((p) => _permissionTitles[p] ?? p).join(', ');
+      final missing = _missingPermissions
+          .map((p) => _permissionTitles[p] ?? p)
+          .join(', ');
       final message = e.code == 'MISSING_PERMISSIONS' && missing.isNotEmpty
           ? 'Cannot start yet. Missing: $missing.'
-          : 'Cannot start monitoring right now. Check required permissions.';
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(message)),
-      );
+          : 'Cannot start right now. Check permissions.';
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
     } finally {
       if (mounted) {
         setState(() => _startingMonitor = false);
@@ -614,7 +561,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
         child: RefreshIndicator(
           onRefresh: () async {
             await _loadPermissions();
-            await _loadBilling();
+            await _loadAdStatus();
             await _loadMonitoringHealth();
           },
           child: SingleChildScrollView(
@@ -649,10 +596,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          'LockIn',
-          style: theme.textTheme.displayMedium,
-        ),
+        Text('LockIn', style: theme.textTheme.displayMedium),
         const SizedBox(height: 8),
         Text(
           'Study before you scroll.',
@@ -695,15 +639,9 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
             decoration: BoxDecoration(
               color: stateAccent.withValues(alpha: 0.2),
               shape: BoxShape.circle,
-              border: Border.all(
-                color: stateAccent.withValues(alpha: 0.65),
-              ),
+              border: Border.all(color: stateAccent.withValues(alpha: 0.65)),
             ),
-            child: Icon(
-              stateIcon,
-              size: 34,
-              color: stateAccent,
-            ),
+            child: Icon(stateIcon, size: 34, color: stateAccent),
           ),
           const SizedBox(height: 16),
           Text(
@@ -734,8 +672,9 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                 backgroundColor: _startingMonitor
                     ? theme.colorScheme.tertiary
                     : (isProtected ? Colors.greenAccent : Colors.amberAccent),
-                foregroundColor:
-                    _startingMonitor ? theme.primaryColor : Colors.black87,
+                foregroundColor: _startingMonitor
+                    ? theme.primaryColor
+                    : Colors.black87,
                 padding: const EdgeInsets.symmetric(vertical: 16),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(16),
@@ -748,8 +687,8 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                     _startingMonitor
                         ? Icons.sync_rounded
                         : (isProtected
-                            ? Icons.toggle_on_rounded
-                            : Icons.toggle_off_rounded),
+                              ? Icons.toggle_on_rounded
+                              : Icons.toggle_off_rounded),
                     size: 20,
                   ),
                   const SizedBox(width: 8),
@@ -757,8 +696,8 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                     _startingMonitor
                         ? 'Updating...'
                         : (isProtected
-                            ? 'Protected • Tap to turn OFF'
-                            : 'Protection OFF • Tap to turn ON'),
+                              ? 'Protected • Tap to turn off'
+                              : 'Protection off • Tap to turn on'),
                     style: const TextStyle(fontWeight: FontWeight.bold),
                   ),
                 ],
@@ -788,7 +727,8 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
       }
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-            content: Text('Could not turn off protection right now.')),
+          content: Text('Could not turn off protection right now.'),
+        ),
       );
     } finally {
       if (mounted) {
@@ -810,8 +750,10 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
           children: [
             Row(
               children: [
-                Icon(Icons.warning_amber_rounded,
-                    color: theme.colorScheme.onErrorContainer),
+                Icon(
+                  Icons.warning_amber_rounded,
+                  color: theme.colorScheme.onErrorContainer,
+                ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
@@ -826,35 +768,42 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
             ),
             const SizedBox(height: 8),
             Text(
-              'LockIn needs Usage Access and Overlay for lock behavior. Accessibility is optional.',
+              'LockIn needs Usage Access and Overlay. Accessibility is optional.',
               style: TextStyle(color: theme.colorScheme.onErrorContainer),
             ),
             const SizedBox(height: 12),
-            ..._missingPermissions.map((key) => Padding(
-                  padding: const EdgeInsets.only(bottom: 8.0),
-                  child: Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      const Icon(Icons.cancel_rounded,
-                          size: 16, color: Colors.red),
-                      const SizedBox(width: 8),
-                      Text(_permissionTitles[key] ?? key,
-                          overflow: TextOverflow.ellipsis),
-                      TextButton(
-                        onPressed: () =>
-                            _openPermissionSettingsWithRationale(key),
-                        child: const Text('Enable'),
-                        style: TextButton.styleFrom(
-                          padding: EdgeInsets.zero,
-                          minimumSize: Size(60, 30),
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                      )
-                    ],
-                  ),
-                )),
+            ..._missingPermissions.map(
+              (key) => Padding(
+                padding: const EdgeInsets.only(bottom: 8.0),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    const Icon(
+                      Icons.cancel_rounded,
+                      size: 16,
+                      color: Colors.red,
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      _permissionTitles[key] ?? key,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    TextButton(
+                      onPressed: () =>
+                          _openPermissionSettingsWithRationale(key),
+                      child: const Text('Enable'),
+                      style: TextButton.styleFrom(
+                        padding: EdgeInsets.zero,
+                        minimumSize: Size(60, 30),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ],
         ),
       ),
@@ -877,8 +826,9 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                 Text('Setup Progress', style: theme.textTheme.titleMedium),
                 Text(
                   '${_onboardingProgress.completedSteps}/3',
-                  style: theme.textTheme.titleMedium
-                      ?.copyWith(color: theme.primaryColor),
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    color: theme.primaryColor,
+                  ),
                 ),
               ],
             ),
@@ -948,7 +898,11 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   }
 
   Widget _buildActionTile(
-      BuildContext context, String title, IconData icon, VoidCallback onTap) {
+    BuildContext context,
+    String title,
+    IconData icon,
+    VoidCallback onTap,
+  ) {
     final theme = Theme.of(context);
     return Card(
       shape: RoundedRectangleBorder(
@@ -967,11 +921,15 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
         ),
         title: Text(
           title,
-          style:
-              theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+          style: theme.textTheme.titleSmall?.copyWith(
+            fontWeight: FontWeight.w600,
+          ),
         ),
-        trailing: Icon(Icons.arrow_forward_rounded,
-            size: 18, color: theme.colorScheme.onSurfaceVariant),
+        trailing: Icon(
+          Icons.arrow_forward_rounded,
+          size: 18,
+          color: theme.colorScheme.onSurfaceVariant,
+        ),
         onTap: onTap,
       ),
     );

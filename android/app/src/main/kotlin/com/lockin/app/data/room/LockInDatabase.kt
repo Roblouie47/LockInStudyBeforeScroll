@@ -28,7 +28,7 @@ import com.lockin.app.data.room.entities.StudyStatEntity
         StudyAttemptEntity::class,
         StudyStatEntity::class
     ],
-    version = 4,
+    version = 7,
     exportSchema = true
 )
 abstract class LockInDatabase : RoomDatabase() {
@@ -85,6 +85,36 @@ abstract class LockInDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.execSQL(
+                    "ALTER TABLE StudyStats ADD COLUMN quiz_seconds_spent INTEGER NOT NULL DEFAULT 0"
+                )
+                database.execSQL(
+                    "ALTER TABLE StudyStats ADD COLUMN target_app_seconds_spent INTEGER NOT NULL DEFAULT 0"
+                )
+            }
+        }
+
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.execSQL(
+                    "ALTER TABLE Questions ADD COLUMN trace_payload TEXT"
+                )
+            }
+        }
+
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.execSQL(
+                    "ALTER TABLE Questions ADD COLUMN question_type TEXT NOT NULL DEFAULT 'multiple_choice'"
+                )
+                database.execSQL(
+                    "ALTER TABLE Questions ADD COLUMN answer_payload TEXT"
+                )
+            }
+        }
+
         fun get(context: Context): LockInDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -92,7 +122,14 @@ abstract class LockInDatabase : RoomDatabase() {
                     LockInDatabase::class.java,
                     "lockin_room.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6,
+                        MIGRATION_6_7,
+                    )
                     .build()
                     .also { INSTANCE = it }
             }

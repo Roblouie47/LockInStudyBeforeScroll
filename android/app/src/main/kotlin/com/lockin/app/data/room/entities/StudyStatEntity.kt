@@ -16,5 +16,9 @@ data class StudyStatEntity(
     val questionsCorrect: Int,
     @ColumnInfo(name = "distraction_seconds_prevented")
     val distractionSecondsPrevented: Int,
-    val streak: Int
+    val streak: Int,
+    @ColumnInfo(name = "quiz_seconds_spent")
+    val quizSecondsSpent: Int = 0,
+    @ColumnInfo(name = "target_app_seconds_spent")
+    val targetAppSecondsSpent: Int = 0,
 )

@@ -23,7 +23,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     _OnboardingPageData(
       title: 'How it Works',
       description:
-          '1. Select distracting apps to lock.\n2. Upload your study notes.\n3. Answer a quiz to unlock your apps.',
+          '1. Pick apps to lock.\n2. Upload study notes.\n3. Answer a quiz to unlock.',
       icon: Icons.auto_awesome_rounded,
     ),
     _OnboardingPageData(
@@ -95,8 +95,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                     ),
                     child: Icon(
                       _currentPage == _pages.length - 1
-                          ? Icons.check
-                          : Icons.arrow_forward,
+                          ? Icons.check_rounded
+                          : Icons.arrow_forward_rounded,
                     ),
                   ),
                 ],

@@ -3,17 +3,12 @@ import 'package:flutter/material.dart';
 import '../../../core/db/database_helper.dart';
 import '../../../core/models/models.dart';
 import '../../../core/models/quiz_type.dart';
+import '../../../core/services/study_file_integrity_service.dart';
 
-enum _QuestionSortMode {
-  quizType,
-  questionAZ,
-}
+enum _QuestionSortMode { quizType, questionAZ }
 
 class QuizSetEditorScreen extends StatefulWidget {
-  const QuizSetEditorScreen({
-    super.key,
-    required this.initialFile,
-  });
+  const QuizSetEditorScreen({super.key, required this.initialFile});
 
   final StudyFileModel initialFile;
 
@@ -32,7 +27,6 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
 
   bool _loading = true;
   bool _savingSet = false;
-  bool _savingQuestion = false;
 
   late StudyFileModel _currentFile;
   List<QuestionModel> _questions = const [];
@@ -45,8 +39,9 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
     _currentFile = widget.initialFile;
     _fileNameController = TextEditingController(text: _currentFile.fileName);
     _fileTypeController = TextEditingController(text: _currentFile.fileType);
-    _extractedTextController =
-        TextEditingController(text: _currentFile.extractedText);
+    _extractedTextController = TextEditingController(
+      text: _currentFile.extractedText,
+    );
     _loadQuestions();
   }
 
@@ -71,6 +66,18 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
     });
   }
 
+  void _showEditorMessage(String message, {bool isError = false}) {
+    if (!mounted) {
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: isError ? Theme.of(context).colorScheme.error : null,
+      ),
+    );
+  }
+
   Future<void> _saveQuizSetInfo() async {
     if (!(_formKey.currentState?.validate() ?? false)) {
       return;
@@ -79,20 +86,50 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
       return;
     }
 
-    setState(() => _savingSet = true);
     final nextFileName = _fileNameController.text.trim();
     final nextFileType = _fileTypeController.text.trim().isEmpty
         ? 'text'
         : _fileTypeController.text.trim();
     final nextExtractedText = _extractedTextController.text.trim();
+    final existingFiles = await _db.getStudyFiles();
 
-    final updated = await _db.updateStudyFileQuizSet(
-      id: _currentFile.id!,
-      oldFileName: _currentFile.fileName,
-      fileName: nextFileName,
-      fileType: nextFileType,
-      extractedText: nextExtractedText,
-    );
+    if (StudyFileIntegrityService.hasConflictingFileName(
+      files: existingFiles,
+      nextFileName: nextFileName,
+      excludingId: _currentFile.id,
+    )) {
+      _showEditorMessage(
+        'This quiz set name is already in use. Choose a different name.',
+        isError: true,
+      );
+      return;
+    }
+
+    if (!mounted) {
+      return;
+    }
+
+    setState(() => _savingSet = true);
+
+    bool updated = false;
+    try {
+      updated = await _db.updateStudyFileQuizSet(
+        id: _currentFile.id!,
+        oldFileName: _currentFile.fileName,
+        fileName: nextFileName,
+        fileType: nextFileType,
+        extractedText: nextExtractedText,
+      );
+    } catch (_) {
+      if (mounted) {
+        setState(() => _savingSet = false);
+        _showEditorMessage(
+          'Something went wrong while saving your quiz. Please try again.',
+          isError: true,
+        );
+      }
+      return;
+    }
 
     if (!mounted) {
       return;
@@ -101,19 +138,22 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
     setState(() => _savingSet = false);
 
     if (!updated) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Failed to save quiz set changes.')),
+      _showEditorMessage(
+        'Something went wrong while saving your quiz. Please try again.',
+        isError: true,
       );
       return;
     }
 
-    _currentFile = StudyFileModel(
-      id: _currentFile.id,
-      fileName: nextFileName,
-      fileType: nextFileType,
-      extractedText: nextExtractedText,
-      createdAt: _currentFile.createdAt,
-    );
+    setState(() {
+      _currentFile = StudyFileModel(
+        id: _currentFile.id,
+        fileName: nextFileName,
+        fileType: nextFileType,
+        extractedText: nextExtractedText,
+        createdAt: _currentFile.createdAt,
+      );
+    });
 
     await _loadQuestions();
 
@@ -121,9 +161,7 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
       return;
     }
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Quiz set information updated.')),
-    );
+    _showEditorMessage('Quiz set information updated.');
   }
 
   List<QuestionModel> get _visibleQuestions {
@@ -136,17 +174,21 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
 
     final searched = query.isEmpty
         ? filtered
-        : filtered.where((q) {
-            final haystack =
-                '${q.question} ${q.options.join(' ')} ${inferQuizType(q).label}'
-                    .toLowerCase();
-            return haystack.contains(query);
-          }).toList(growable: false);
+        : filtered
+              .where((q) {
+                final haystack =
+                    '${q.question} ${q.options.join(' ')} ${inferQuizType(q).label}'
+                        .toLowerCase();
+                return haystack.contains(query);
+              })
+              .toList(growable: false);
 
     searched.sort((a, b) {
       switch (_sortMode) {
         case _QuestionSortMode.quizType:
-          final typeCompare = inferQuizType(a).label.compareTo(inferQuizType(b).label);
+          final typeCompare = inferQuizType(
+            a,
+          ).label.compareTo(inferQuizType(b).label);
           if (typeCompare != 0) {
             return typeCompare;
           }
@@ -168,66 +210,324 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
     return counts;
   }
 
+  List<String> _buildFlashcardSupportOptions(String front, String back) {
+    return <String>[
+      back,
+      'Study the exact note linked to $front.',
+      'Recall the source wording before flipping.',
+      'Review this concept again if unsure.',
+    ];
+  }
+
+  List<String> _normalizedOptions(List<String> options) {
+    final normalized = List<String>.from(options, growable: true);
+    while (normalized.length < 4) {
+      normalized.add('');
+    }
+    return normalized.take(4).toList(growable: false);
+  }
+
+  List<String> _matchingOptionsFromPairs(List<Map<String, String>> pairs) {
+    final rightItems = <String>[];
+    for (final pair in pairs) {
+      final right = (pair['right'] ?? '').trim();
+      if (right.isNotEmpty && !rightItems.contains(right)) {
+        rightItems.add(right);
+      }
+    }
+    return _normalizedOptions(rightItems);
+  }
+
+  List<String> _keywordsFromReference(String input) {
+    const stopWords = <String>{
+      'about',
+      'after',
+      'again',
+      'also',
+      'and',
+      'are',
+      'because',
+      'from',
+      'have',
+      'into',
+      'that',
+      'their',
+      'there',
+      'these',
+      'this',
+      'under',
+      'what',
+      'when',
+      'which',
+      'with',
+      'your',
+    };
+    return input
+        .toLowerCase()
+        .split(RegExp(r'[^a-z0-9]+'))
+        .map((value) => value.trim())
+        .where((value) => value.length >= 4 && !stopWords.contains(value))
+        .toSet()
+        .take(6)
+        .toList(growable: false);
+  }
+
   Future<void> _openEditQuestionDialog(QuestionModel question) async {
+    final quizType = inferQuizType(question);
     final questionController = TextEditingController(text: question.question);
     final optionAController = TextEditingController(text: question.options[0]);
     final optionBController = TextEditingController(text: question.options[1]);
     final optionCController = TextEditingController(text: question.options[2]);
     final optionDController = TextEditingController(text: question.options[3]);
+    final flashcardFrontController = TextEditingController(
+      text: question.flashcardFront ?? '',
+    );
+    final flashcardBackController = TextEditingController(
+      text: question.flashcardBack ?? '',
+    );
+    final typedAnswersController = TextEditingController(
+      text: question.acceptableAnswers.join(', '),
+    );
+    final evaluationReferenceController = TextEditingController(
+      text: question.evaluationReferenceAnswer ?? '',
+    );
+    final matchingLeftControllers = <TextEditingController>[];
+    final matchingRightControllers = <TextEditingController>[];
+    final seededPairs = question.matchingPairs.isNotEmpty
+        ? question.matchingPairs
+        : List.generate(
+            3,
+            (index) => <String, String>{
+              'left': index < question.matchingLeftItems.length
+                  ? question.matchingLeftItems[index]
+                  : '',
+              'right': index < question.matchingRightItems.length
+                  ? question.matchingRightItems[index]
+                  : '',
+            },
+          );
+    for (final pair in seededPairs.where(
+      (pair) =>
+          (pair['left'] ?? '').trim().isNotEmpty ||
+          (pair['right'] ?? '').trim().isNotEmpty,
+    )) {
+      matchingLeftControllers.add(
+        TextEditingController(text: (pair['left'] ?? '').trim()),
+      );
+      matchingRightControllers.add(
+        TextEditingController(text: (pair['right'] ?? '').trim()),
+      );
+    }
+    while (matchingLeftControllers.length < 3) {
+      matchingLeftControllers.add(TextEditingController());
+      matchingRightControllers.add(TextEditingController());
+    }
 
     var correctIndex = question.correctIndex.clamp(0, 3);
     var difficulty = question.difficulty;
+    final selectedMultipleResponseIndices = question.correctIndices.toSet();
+    var dialogSaving = false;
 
-    Future<void> save() async {
-      if (_savingQuestion) {
+    Future<void> save(
+      StateSetter setDialogState,
+      BuildContext dialogContext,
+    ) async {
+      if (dialogSaving) {
         return;
       }
 
-      final nextQuestion = questionController.text.trim();
-      final nextA = optionAController.text.trim();
-      final nextB = optionBController.text.trim();
-      final nextC = optionCController.text.trim();
-      final nextD = optionDController.text.trim();
+      String nextQuestion = questionController.text.trim();
+      List<String> nextOptions = [
+        optionAController.text.trim(),
+        optionBController.text.trim(),
+        optionCController.text.trim(),
+        optionDController.text.trim(),
+      ];
+      var nextCorrectIndex = correctIndex;
+      Map<String, Object?>? nextAnswerPayload = question.answerPayload == null
+          ? null
+          : Map<String, Object?>.from(question.answerPayload!);
 
-      if (nextQuestion.isEmpty ||
-          nextA.isEmpty ||
-          nextB.isEmpty ||
-          nextC.isEmpty ||
-          nextD.isEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Fill all question and option fields.')),
+      if (quizType == QuizType.flashcard) {
+        final nextFront = flashcardFrontController.text.trim();
+        final nextBack = flashcardBackController.text.trim();
+        if (nextFront.isEmpty || nextBack.isEmpty) {
+          _showEditorMessage(
+            'Fill both flashcard front and back.',
+            isError: true,
+          );
+          return;
+        }
+        nextQuestion = 'Flashcard: $nextFront';
+        nextOptions = _buildFlashcardSupportOptions(nextFront, nextBack);
+        nextCorrectIndex = 0;
+        nextAnswerPayload = <String, Object?>{
+          ...?nextAnswerPayload,
+          'flashcard_front': nextFront,
+          'flashcard_back': nextBack,
+        };
+      } else if (quizType == QuizType.trueFalse) {
+        if (nextQuestion.isEmpty) {
+          _showEditorMessage('Enter the question text.', isError: true);
+          return;
+        }
+        nextOptions = _normalizedOptions(const ['True', 'False']);
+        nextCorrectIndex = correctIndex.clamp(0, 1);
+        nextAnswerPayload = <String, Object?>{
+          ...?nextAnswerPayload,
+          'response_mode': 'true_false',
+        };
+      } else if (quizType == QuizType.fillInTheBlanks) {
+        final acceptableAnswers = typedAnswersController.text
+            .split(',')
+            .map((value) => value.trim())
+            .where((value) => value.isNotEmpty)
+            .toSet()
+            .toList(growable: false);
+        if (nextQuestion.isEmpty || acceptableAnswers.isEmpty) {
+          _showEditorMessage(
+            'Enter the prompt and at least one answer.',
+            isError: true,
+          );
+          return;
+        }
+        nextOptions = _normalizedOptions([acceptableAnswers.first]);
+        nextCorrectIndex = 0;
+        nextAnswerPayload = <String, Object?>{
+          ...?nextAnswerPayload,
+          'response_mode': 'typed_blank',
+          'acceptable_answers': acceptableAnswers,
+        };
+      } else if (quizType == QuizType.evaluation) {
+        final referenceAnswer = evaluationReferenceController.text.trim();
+        if (nextQuestion.isEmpty || referenceAnswer.isEmpty) {
+          _showEditorMessage(
+            'Enter the prompt and the reference answer.',
+            isError: true,
+          );
+          return;
+        }
+        nextOptions = _normalizedOptions([referenceAnswer]);
+        nextCorrectIndex = 0;
+        nextAnswerPayload = <String, Object?>{
+          ...?nextAnswerPayload,
+          'response_mode': 'long_text',
+          'reference_answer': referenceAnswer,
+          'expected_keywords': _keywordsFromReference(referenceAnswer),
+        };
+      } else if (quizType == QuizType.matching) {
+        final pairs = <Map<String, String>>[];
+        for (var i = 0; i < matchingLeftControllers.length; i++) {
+          final left = matchingLeftControllers[i].text.trim();
+          final right = matchingRightControllers[i].text.trim();
+          if (left.isEmpty && right.isEmpty) {
+            continue;
+          }
+          if (left.isEmpty || right.isEmpty) {
+            _showEditorMessage(
+              'Fill both sides of every matching pair.',
+              isError: true,
+            );
+            return;
+          }
+          pairs.add(<String, String>{'left': left, 'right': right});
+        }
+        if (nextQuestion.isEmpty || pairs.length < 3) {
+          _showEditorMessage(
+            'Add at least three complete matching pairs.',
+            isError: true,
+          );
+          return;
+        }
+        nextOptions = _matchingOptionsFromPairs(pairs);
+        nextCorrectIndex = 0;
+        nextAnswerPayload = <String, Object?>{
+          ...?nextAnswerPayload,
+          'matching_mode': 'pair_match',
+          'matching_pairs': pairs,
+          'left_items': pairs
+              .map((pair) => pair['left'])
+              .toList(growable: false),
+          'right_items': pairs
+              .map((pair) => pair['right'])
+              .toList(growable: false),
+        };
+      } else {
+        if (nextQuestion.isEmpty ||
+            nextOptions.any((option) => option.isEmpty)) {
+          _showEditorMessage(
+            'Fill all question and option fields.',
+            isError: true,
+          );
+          return;
+        }
+
+        if (quizType == QuizType.multipleResponse) {
+          final normalized = selectedMultipleResponseIndices.toList(
+            growable: false,
+          )..sort();
+          if (normalized.length < 2) {
+            _showEditorMessage(
+              'Select at least two correct answers.',
+              isError: true,
+            );
+            return;
+          }
+          nextCorrectIndex = normalized.first;
+          nextAnswerPayload = <String, Object?>{
+            ...?nextAnswerPayload,
+            'correct_indices': normalized,
+          };
+        }
+      }
+
+      setDialogState(() => dialogSaving = true);
+
+      bool updated = false;
+      try {
+        updated = await _db.updateQuestion(
+          QuestionModel(
+            id: question.id,
+            noteId: question.noteId,
+            question: nextQuestion,
+            options: nextOptions,
+            correctIndex: nextCorrectIndex,
+            difficulty: difficulty,
+            sourceFile: _currentFile.fileName,
+            traceability: question.traceability,
+            questionTypeId: (question.questionTypeId ?? quizType.id),
+            answerPayload: nextAnswerPayload,
+          ),
+        );
+      } catch (_) {
+        if (dialogContext.mounted) {
+          setDialogState(() => dialogSaving = false);
+        }
+        _showEditorMessage(
+          'Something went wrong while saving your quiz. Please try again.',
+          isError: true,
         );
         return;
       }
-
-      setState(() => _savingQuestion = true);
-
-      final updated = await _db.updateQuestion(
-        QuestionModel(
-          id: question.id,
-          noteId: question.noteId,
-          question: nextQuestion,
-          options: [nextA, nextB, nextC, nextD],
-          correctIndex: correctIndex,
-          difficulty: difficulty,
-          sourceFile: _currentFile.fileName,
-        ),
-      );
 
       if (!mounted) {
         return;
       }
 
-      setState(() => _savingQuestion = false);
-
       if (!updated) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Question update failed.')),
+        if (dialogContext.mounted) {
+          setDialogState(() => dialogSaving = false);
+        }
+        _showEditorMessage(
+          'Something went wrong while saving your quiz. Please try again.',
+          isError: true,
         );
         return;
       }
 
-      Navigator.of(context).pop(true);
+      if (dialogContext.mounted) {
+        Navigator.of(dialogContext).pop(true);
+      }
     }
 
     final saved = await showDialog<bool>(
@@ -241,73 +541,260 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    TextField(
-                      controller: questionController,
-                      maxLines: 3,
-                      decoration: const InputDecoration(
-                        labelText: 'Question text',
-                        border: OutlineInputBorder(),
+                    if (quizType != QuizType.flashcard) ...[
+                      TextField(
+                        controller: questionController,
+                        maxLines: 3,
+                        decoration: const InputDecoration(
+                          labelText: 'Question text',
+                          border: OutlineInputBorder(),
+                        ),
                       ),
-                    ),
+                      const SizedBox(height: 10),
+                    ] else ...[
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          'Flashcards use a front and back instead of a normal question.',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                    ],
+                    if (quizType == QuizType.flashcard) ...[
+                      TextField(
+                        controller: flashcardFrontController,
+                        decoration: const InputDecoration(
+                          labelText: 'Flashcard front',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      TextField(
+                        controller: flashcardBackController,
+                        maxLines: 4,
+                        decoration: const InputDecoration(
+                          labelText: 'Flashcard back',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ] else if (quizType == QuizType.fillInTheBlanks) ...[
+                      TextField(
+                        controller: typedAnswersController,
+                        decoration: const InputDecoration(
+                          labelText: 'Accepted answers (comma-separated)',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ] else if (quizType == QuizType.evaluation) ...[
+                      TextField(
+                        controller: evaluationReferenceController,
+                        maxLines: 5,
+                        decoration: const InputDecoration(
+                          labelText: 'Reference answer',
+                          border: OutlineInputBorder(),
+                          alignLabelWithHint: true,
+                        ),
+                      ),
+                    ] else if (quizType == QuizType.matching) ...[
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          'Edit each matching pair below.',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      ...List.generate(matchingLeftControllers.length, (index) {
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: matchingLeftControllers[index],
+                                  decoration: InputDecoration(
+                                    labelText: 'Left ${index + 1}',
+                                    border: const OutlineInputBorder(),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: TextField(
+                                  controller: matchingRightControllers[index],
+                                  decoration: InputDecoration(
+                                    labelText: 'Right ${index + 1}',
+                                    border: const OutlineInputBorder(),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      }),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton.icon(
+                          onPressed: () {
+                            setDialogState(() {
+                              matchingLeftControllers.add(
+                                TextEditingController(),
+                              );
+                              matchingRightControllers.add(
+                                TextEditingController(),
+                              );
+                            });
+                          },
+                          icon: const Icon(Icons.add_rounded),
+                          label: const Text('Add pair'),
+                        ),
+                      ),
+                    ] else if (quizType == QuizType.trueFalse) ...[
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: Theme.of(
+                            context,
+                          ).colorScheme.surfaceContainerHighest,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          'True/False uses fixed choices only.',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                    ] else ...[
+                      TextField(
+                        controller: optionAController,
+                        decoration: const InputDecoration(
+                          labelText: 'Option A',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      TextField(
+                        controller: optionBController,
+                        decoration: const InputDecoration(
+                          labelText: 'Option B',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      TextField(
+                        controller: optionCController,
+                        decoration: const InputDecoration(
+                          labelText: 'Option C',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      TextField(
+                        controller: optionDController,
+                        decoration: const InputDecoration(
+                          labelText: 'Option D',
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 10),
-                    TextField(
-                      controller: optionAController,
-                      decoration: const InputDecoration(
-                        labelText: 'Option A',
-                        border: OutlineInputBorder(),
+                    if (quizType == QuizType.multipleResponse)
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Correct answers',
+                            style: Theme.of(context).textTheme.labelLarge,
+                          ),
+                          const SizedBox(height: 8),
+                          ...List.generate(4, (index) {
+                            return CheckboxListTile(
+                              value: selectedMultipleResponseIndices.contains(
+                                index,
+                              ),
+                              title: Text(
+                                'Option ${String.fromCharCode(65 + index)}',
+                              ),
+                              contentPadding: EdgeInsets.zero,
+                              onChanged: (value) {
+                                setDialogState(() {
+                                  if (value == true) {
+                                    selectedMultipleResponseIndices.add(index);
+                                  } else {
+                                    selectedMultipleResponseIndices.remove(
+                                      index,
+                                    );
+                                  }
+                                });
+                              },
+                            );
+                          }),
+                        ],
+                      )
+                    else if (quizType == QuizType.trueFalse)
+                      DropdownButtonFormField<int>(
+                        initialValue: correctIndex.clamp(0, 1),
+                        items: const [
+                          DropdownMenuItem(
+                            value: 0,
+                            child: Text('Correct: True'),
+                          ),
+                          DropdownMenuItem(
+                            value: 1,
+                            child: Text('Correct: False'),
+                          ),
+                        ],
+                        onChanged: (value) {
+                          if (value == null) {
+                            return;
+                          }
+                          setDialogState(() => correctIndex = value);
+                        },
+                        decoration: const InputDecoration(
+                          border: OutlineInputBorder(),
+                        ),
+                      )
+                    else if (quizType == QuizType.multipleChoice ||
+                        quizType == QuizType.identification)
+                      DropdownButtonFormField<int>(
+                        initialValue: correctIndex,
+                        items: const [
+                          DropdownMenuItem(value: 0, child: Text('Correct: A')),
+                          DropdownMenuItem(value: 1, child: Text('Correct: B')),
+                          DropdownMenuItem(value: 2, child: Text('Correct: C')),
+                          DropdownMenuItem(value: 3, child: Text('Correct: D')),
+                        ],
+                        onChanged: (value) {
+                          if (value == null) {
+                            return;
+                          }
+                          setDialogState(() => correctIndex = value);
+                        },
+                        decoration: const InputDecoration(
+                          border: OutlineInputBorder(),
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: optionBController,
-                      decoration: const InputDecoration(
-                        labelText: 'Option B',
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: optionCController,
-                      decoration: const InputDecoration(
-                        labelText: 'Option C',
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: optionDController,
-                      decoration: const InputDecoration(
-                        labelText: 'Option D',
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    DropdownButtonFormField<int>(
-                      initialValue: correctIndex,
-                      items: const [
-                        DropdownMenuItem(value: 0, child: Text('Correct: A')),
-                        DropdownMenuItem(value: 1, child: Text('Correct: B')),
-                        DropdownMenuItem(value: 2, child: Text('Correct: C')),
-                        DropdownMenuItem(value: 3, child: Text('Correct: D')),
-                      ],
-                      onChanged: (value) {
-                        if (value == null) {
-                          return;
-                        }
-                        setDialogState(() => correctIndex = value);
-                      },
-                      decoration: const InputDecoration(
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
                     const SizedBox(height: 10),
                     DropdownButtonFormField<String>(
                       initialValue: difficulty,
                       items: const [
-                        DropdownMenuItem(value: 'easy', child: Text('Difficulty: Easy')),
-                        DropdownMenuItem(value: 'medium', child: Text('Difficulty: Medium')),
-                        DropdownMenuItem(value: 'hard', child: Text('Difficulty: Hard')),
-                        DropdownMenuItem(value: 'exact', child: Text('Difficulty: Exact')),
+                        DropdownMenuItem(
+                          value: 'easy',
+                          child: Text('Difficulty: Easy'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'medium',
+                          child: Text('Difficulty: Medium'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'hard',
+                          child: Text('Difficulty: Hard'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'exact',
+                          child: Text('Difficulty: Exact'),
+                        ),
                       ],
                       onChanged: (value) {
                         if (value == null) {
@@ -328,8 +815,10 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
                   child: const Text('Cancel'),
                 ),
                 FilledButton(
-                  onPressed: save,
-                  child: Text(_savingQuestion ? 'Saving...' : 'Save'),
+                  onPressed: dialogSaving
+                      ? null
+                      : () => save(setDialogState, dialogContext),
+                  child: Text(dialogSaving ? 'Saving...' : 'Save'),
                 ),
               ],
             );
@@ -343,6 +832,16 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
     optionBController.dispose();
     optionCController.dispose();
     optionDController.dispose();
+    flashcardFrontController.dispose();
+    flashcardBackController.dispose();
+    typedAnswersController.dispose();
+    evaluationReferenceController.dispose();
+    for (final controller in matchingLeftControllers) {
+      controller.dispose();
+    }
+    for (final controller in matchingRightControllers) {
+      controller.dispose();
+    }
 
     if (saved == true) {
       await _loadQuestions();
@@ -376,227 +875,252 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
                   return RefreshIndicator(
                     onRefresh: _loadQuestions,
                     child: ListView(
-                      padding: EdgeInsets.fromLTRB(horizontal, 16, horizontal, 16),
-                  children: [
-                    Form(
-                      key: _formKey,
-                      child: Card(
-                        child: Padding(
-                          padding: const EdgeInsets.all(12),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Text(
-                                'Quiz set information',
-                                style: Theme.of(context).textTheme.titleMedium,
-                              ),
-                              const SizedBox(height: 10),
-                              TextFormField(
-                                controller: _fileNameController,
-                                decoration: const InputDecoration(
-                                  labelText: 'Quiz set name',
-                                  border: OutlineInputBorder(),
-                                ),
-                                validator: (value) {
-                                  if (value == null || value.trim().isEmpty) {
-                                    return 'Enter a quiz set name.';
-                                  }
-                                  return null;
-                                },
-                              ),
-                              const SizedBox(height: 10),
-                              TextFormField(
-                                controller: _fileTypeController,
-                                decoration: const InputDecoration(
-                                  labelText: 'File type',
-                                  border: OutlineInputBorder(),
-                                ),
-                              ),
-                              const SizedBox(height: 10),
-                              TextFormField(
-                                controller: _extractedTextController,
-                                maxLines: 6,
-                                decoration: const InputDecoration(
-                                  labelText: 'Extracted source text',
-                                  border: OutlineInputBorder(),
-                                  alignLabelWithHint: true,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
+                      padding: EdgeInsets.fromLTRB(
+                        horizontal,
+                        16,
+                        horizontal,
+                        16,
                       ),
-                    ),
-                    const SizedBox(height: 14),
-                    Card(
-                      child: Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Questions in this quiz set (${_questions.length})',
-                              style: Theme.of(context).textTheme.titleMedium,
-                            ),
-                            const SizedBox(height: 10),
-                            Text(
-                              'Track all generated questions with answers and sort by type.',
-                              style: Theme.of(context).textTheme.bodySmall,
-                            ),
-                            const SizedBox(height: 10),
-                            TextField(
-                              controller: _searchController,
-                              onChanged: (_) => setState(() {}),
-                              decoration: const InputDecoration(
-                                labelText: 'Search questions, options, or type',
-                                prefixIcon: Icon(Icons.search_rounded),
-                                border: OutlineInputBorder(),
-                              ),
-                            ),
-                            const SizedBox(height: 10),
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 8,
-                              children: [
-                                FilterChip(
-                                  label: const Text('All'),
-                                  selected: _selectedType == null,
-                                  onSelected: (_) {
-                                    setState(() => _selectedType = null);
-                                  },
-                                ),
-                                ...studyQuizTypes().map(
-                                  (type) => FilterChip(
-                                    label: Text(type.label),
-                                    selected: _selectedType == type,
-                                    onSelected: (_) {
-                                      setState(() => _selectedType = type);
+                      children: [
+                        Form(
+                          key: _formKey,
+                          child: Card(
+                            child: Padding(
+                              padding: const EdgeInsets.all(12),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Text(
+                                    'Quiz set information',
+                                    style: Theme.of(
+                                      context,
+                                    ).textTheme.titleMedium,
+                                  ),
+                                  const SizedBox(height: 10),
+                                  TextFormField(
+                                    controller: _fileNameController,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Quiz set name',
+                                      border: OutlineInputBorder(),
+                                    ),
+                                    validator: (value) {
+                                      if (value == null ||
+                                          value.trim().isEmpty) {
+                                        return 'Enter a quiz set name.';
+                                      }
+                                      return null;
                                     },
                                   ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 10),
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 8,
-                              children: studyQuizTypes().map((type) {
-                                final count = typeCounts[type] ?? 0;
-                                return Chip(
-                                  label: Text('${type.label}: $count'),
-                                );
-                              }).toList(growable: false),
-                            ),
-                            const SizedBox(height: 10),
-                            DropdownButtonFormField<_QuestionSortMode>(
-                              initialValue: _sortMode,
-                              decoration: const InputDecoration(
-                                labelText: 'Sort questions by',
-                                border: OutlineInputBorder(),
+                                  const SizedBox(height: 10),
+                                  TextFormField(
+                                    controller: _fileTypeController,
+                                    decoration: const InputDecoration(
+                                      labelText: 'File type',
+                                      border: OutlineInputBorder(),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 10),
+                                  TextFormField(
+                                    controller: _extractedTextController,
+                                    maxLines: 6,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Extracted source text',
+                                      border: OutlineInputBorder(),
+                                      alignLabelWithHint: true,
+                                    ),
+                                  ),
+                                ],
                               ),
-                              items: const [
-                                DropdownMenuItem(
-                                  value: _QuestionSortMode.quizType,
-                                  child: Text('Quiz type (A-Z)'),
-                                ),
-                                DropdownMenuItem(
-                                  value: _QuestionSortMode.questionAZ,
-                                  child: Text('Question text (A-Z)'),
-                                ),
-                              ],
-                              onChanged: (value) {
-                                if (value == null) {
-                                  return;
-                                }
-                                setState(() => _sortMode = value);
-                              },
                             ),
-                            const SizedBox(height: 10),
-                            Text(
-                              'Showing ${visibleQuestions.length} question(s)',
-                              style: Theme.of(context).textTheme.bodySmall,
-                            ),
-                          ],
+                          ),
                         ),
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    if (visibleQuestions.isEmpty)
-                      const Card(
-                        child: Padding(
-                          padding: EdgeInsets.all(16),
-                          child: Text('No questions found for the selected type.'),
-                        ),
-                      )
-                    else
-                      ...visibleQuestions.map((q) {
-                        final type = inferQuizType(q);
-                        final labels = ['A', 'B', 'C', 'D'];
-                        final safeCorrectIndex =
-                            q.correctIndex >= 0 && q.correctIndex < q.options.length
-                                ? q.correctIndex
-                                : 0;
-                        final correctAnswer = q.options[safeCorrectIndex];
-                        return Card(
+                        const SizedBox(height: 14),
+                        Card(
                           child: Padding(
-                            padding: const EdgeInsets.all(10),
+                            padding: const EdgeInsets.all(12),
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Row(
+                                Text(
+                                  'Questions in this quiz set (${_questions.length})',
+                                  style: Theme.of(
+                                    context,
+                                  ).textTheme.titleMedium,
+                                ),
+                                const SizedBox(height: 10),
+                                Text(
+                                  'Review generated questions and sort them by type.',
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                                const SizedBox(height: 10),
+                                TextField(
+                                  controller: _searchController,
+                                  onChanged: (_) => setState(() {}),
+                                  decoration: const InputDecoration(
+                                    labelText:
+                                        'Search questions, options, or type',
+                                    prefixIcon: Icon(Icons.search_rounded),
+                                    border: OutlineInputBorder(),
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 8,
                                   children: [
-                                    Expanded(
-                                      child: Text(
-                                        type.label,
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .labelLarge,
-                                      ),
+                                    FilterChip(
+                                      label: const Text('All'),
+                                      selected: _selectedType == null,
+                                      onSelected: (_) {
+                                        setState(() => _selectedType = null);
+                                      },
                                     ),
-                                    Semantics(
-                                      button: true,
-                                      label: 'Edit question',
-                                      child: TextButton.icon(
-                                        onPressed: () => _openEditQuestionDialog(q),
-                                        icon: const Icon(Icons.edit_outlined),
-                                        label: const Text('Edit'),
+                                    ...studyQuizTypes().map(
+                                      (type) => FilterChip(
+                                        label: Text(type.label),
+                                        selected: _selectedType == type,
+                                        onSelected: (_) {
+                                          setState(() => _selectedType = type);
+                                        },
                                       ),
                                     ),
                                   ],
                                 ),
-                                const SizedBox(height: 4),
-                                Text(q.question),
-                                const SizedBox(height: 8),
-                                ...List.generate(q.options.length, (index) {
-                                  final correct = index == safeCorrectIndex;
-                                  return Padding(
-                                    padding: const EdgeInsets.only(bottom: 4),
-                                    child: Text(
-                                      '${labels[index]}. ${q.options[index]}${correct ? '  ✓' : ''}',
-                                      style: TextStyle(
-                                        fontWeight:
-                                            correct ? FontWeight.w600 : FontWeight.w400,
-                                      ),
+                                const SizedBox(height: 10),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 8,
+                                  children: studyQuizTypes()
+                                      .map((type) {
+                                        final count = typeCounts[type] ?? 0;
+                                        return Chip(
+                                          label: Text('${type.label}: $count'),
+                                        );
+                                      })
+                                      .toList(growable: false),
+                                ),
+                                const SizedBox(height: 10),
+                                DropdownButtonFormField<_QuestionSortMode>(
+                                  initialValue: _sortMode,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Sort questions by',
+                                    border: OutlineInputBorder(),
+                                  ),
+                                  items: const [
+                                    DropdownMenuItem(
+                                      value: _QuestionSortMode.quizType,
+                                      child: Text('Quiz type (A-Z)'),
                                     ),
-                                  );
-                                }),
-                                const SizedBox(height: 8),
+                                    DropdownMenuItem(
+                                      value: _QuestionSortMode.questionAZ,
+                                      child: Text('Question text (A-Z)'),
+                                    ),
+                                  ],
+                                  onChanged: (value) {
+                                    if (value == null) {
+                                      return;
+                                    }
+                                    setState(() => _sortMode = value);
+                                  },
+                                ),
+                                const SizedBox(height: 10),
                                 Text(
-                                  'Correct answer: ${labels[safeCorrectIndex]}. $correctAnswer',
-                                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                        fontWeight: FontWeight.w700,
-                                      ),
+                                  'Showing ${visibleQuestions.length} question(s)',
+                                  style: Theme.of(context).textTheme.bodySmall,
                                 ),
                               ],
                             ),
                           ),
-                        );
-                      }),
-                    ],
-                  ),
-                );
-              },
-            ),
+                        ),
+                        const SizedBox(height: 10),
+                        if (visibleQuestions.isEmpty)
+                          const Card(
+                            child: Padding(
+                              padding: EdgeInsets.all(16),
+                              child: Text(
+                                'No questions found for the selected type.',
+                              ),
+                            ),
+                          )
+                        else
+                          ...visibleQuestions.map((q) {
+                            final type = inferQuizType(q);
+                            final labels = ['A', 'B', 'C', 'D'];
+                            final safeCorrectIndex =
+                                q.correctIndex >= 0 &&
+                                    q.correctIndex < q.options.length
+                                ? q.correctIndex
+                                : 0;
+                            final correctAnswer = q.options[safeCorrectIndex];
+                            return Card(
+                              child: Padding(
+                                padding: const EdgeInsets.all(10),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            type.label,
+                                            style: Theme.of(
+                                              context,
+                                            ).textTheme.labelLarge,
+                                          ),
+                                        ),
+                                        Semantics(
+                                          button: true,
+                                          label: 'Edit question',
+                                          child: TextButton.icon(
+                                            onPressed: () =>
+                                                _openEditQuestionDialog(q),
+                                            icon: const Icon(
+                                              Icons.edit_outlined,
+                                            ),
+                                            label: const Text('Edit'),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(q.question),
+                                    const SizedBox(height: 8),
+                                    ...List.generate(q.options.length, (index) {
+                                      final correct = index == safeCorrectIndex;
+                                      return Padding(
+                                        padding: const EdgeInsets.only(
+                                          bottom: 4,
+                                        ),
+                                        child: Text(
+                                          '${labels[index]}. ${q.options[index]}${correct ? '  ✓' : ''}',
+                                          style: TextStyle(
+                                            fontWeight: correct
+                                                ? FontWeight.w600
+                                                : FontWeight.w400,
+                                          ),
+                                        ),
+                                      );
+                                    }),
+                                    const SizedBox(height: 8),
+                                    Text(
+                                      'Correct answer: ${labels[safeCorrectIndex]}. $correctAnswer',
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodySmall
+                                          ?.copyWith(
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            );
+                          }),
+                      ],
+                    ),
+                  );
+                },
+              ),
       ),
     );
   }

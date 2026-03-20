@@ -8,9 +8,12 @@ import org.apache.poi.hwpf.HWPFDocument
 import org.apache.poi.hwpf.extractor.WordExtractor
 import org.apache.poi.xslf.usermodel.XSLFGroupShape
 import org.apache.poi.xslf.usermodel.XSLFShape
+import org.apache.poi.xslf.usermodel.XSLFTextParagraph
 import org.apache.poi.xslf.usermodel.XSLFTextShape
 import org.apache.poi.xslf.usermodel.XMLSlideShow
 import org.apache.poi.xwpf.usermodel.XWPFDocument
+import org.apache.poi.xwpf.usermodel.XWPFParagraph
+import org.apache.poi.xwpf.usermodel.XWPFTable
 import java.io.File
 import java.io.FileInputStream
 import java.nio.charset.Charset
@@ -94,7 +97,11 @@ object DocumentTextExtractor {
     private fun extractPdf(file: File): String {
         return try {
             PDDocument.load(file).use { doc ->
-                PDFTextStripper().getText(doc)
+                PDFTextStripper().apply {
+                    sortByPosition = true
+                    lineSeparator = "\n"
+                    paragraphEnd = "\n\n"
+                }.getText(doc)
             }
         } catch (_: Exception) {
             ""
@@ -106,29 +113,10 @@ object DocumentTextExtractor {
             FileInputStream(file).use { input ->
                 XWPFDocument(input).use { doc ->
                     buildString {
-                        doc.paragraphs
-                            .mapNotNull { it.text?.trim() }
-                            .filter { it.isNotEmpty() }
-                            .forEach { appendLine(it) }
-
-                        doc.tables
-                            .flatMap { table -> table.rows }
-                            .flatMap { row -> row.tableCells }
-                            .mapNotNull { it.text?.trim() }
-                            .filter { it.isNotEmpty() }
-                            .forEach { appendLine(it) }
-
-                        doc.headerList
-                            .flatMap { it.paragraphs }
-                            .mapNotNull { it.text?.trim() }
-                            .filter { it.isNotEmpty() }
-                            .forEach { appendLine(it) }
-
-                        doc.footerList
-                            .flatMap { it.paragraphs }
-                            .mapNotNull { it.text?.trim() }
-                            .filter { it.isNotEmpty() }
-                            .forEach { appendLine(it) }
+                        appendStructuredParagraphs(doc.paragraphs)
+                        appendStructuredTables(doc.tables)
+                        appendStructuredParagraphs(doc.headerList.flatMap { it.paragraphs })
+                        appendStructuredParagraphs(doc.footerList.flatMap { it.paragraphs })
                     }
                 }
             }
@@ -157,11 +145,20 @@ object DocumentTextExtractor {
         return try {
             FileInputStream(file).use { input ->
                 XMLSlideShow(input).use { slideshow ->
-                    slideshow.slides.joinToString("\n") { slide ->
-                        slide.shapes
-                            .flatMap { shape -> extractShapeTexts(shape) }
-                            .filter { it.isNotBlank() }
-                            .joinToString("\n")
+                    buildString {
+                        slideshow.slides.forEachIndexed { index, slide ->
+                            val lines = slide.shapes
+                                .flatMap { shape -> extractShapeTexts(shape) }
+                                .map { it.trim() }
+                                .filter { it.isNotBlank() }
+                            if (lines.isEmpty()) {
+                                return@forEachIndexed
+                            }
+                            if (index > 0 && isNotEmpty()) {
+                                appendLine()
+                            }
+                            lines.forEach { appendLine(it) }
+                        }
                     }
                 }
             }
@@ -186,14 +183,76 @@ object DocumentTextExtractor {
 
     private fun extractShapeTexts(shape: XSLFShape): List<String> {
         return when (shape) {
-            is XSLFTextShape -> listOf(shape.text ?: "")
+            is XSLFTextShape -> shape.textParagraphs
+                .mapNotNull { paragraph -> paragraphText(paragraph) }
             is XSLFGroupShape -> shape.shapes.flatMap { extractShapeTexts(it) }
             else -> emptyList()
         }
     }
 
+    private fun paragraphText(paragraph: XSLFTextParagraph): String? {
+        val text = paragraph.text
+            ?.replace(Regex("\\s+"), " ")
+            ?.trim()
+            .orEmpty()
+        if (text.isEmpty()) {
+            return null
+        }
+        return if (paragraph.isBullet && !text.startsWith("\u2022") && !text.startsWith("-")) {
+            "\u2022 $text"
+        } else {
+            text
+        }
+    }
+
+    private fun StringBuilder.appendStructuredParagraphs(paragraphs: List<XWPFParagraph>) {
+        paragraphs
+            .mapNotNull { paragraphToLine(it) }
+            .forEach { appendLine(it) }
+    }
+
+    private fun StringBuilder.appendStructuredTables(tables: List<XWPFTable>) {
+        tables.forEach { table ->
+            table.rows.forEach { row ->
+                val line = row.tableCells
+                    .mapNotNull { cell ->
+                        cell.text
+                            ?.replace(Regex("\\s+"), " ")
+                            ?.trim()
+                            ?.takeIf { it.isNotEmpty() }
+                    }
+                    .joinToString(" | ")
+                if (line.isNotBlank()) {
+                    appendLine(line)
+                }
+            }
+        }
+    }
+
+    private fun paragraphToLine(paragraph: XWPFParagraph): String? {
+        val text = paragraph.text
+            ?.replace(Regex("\\s+"), " ")
+            ?.trim()
+            .orEmpty()
+        if (text.isEmpty()) {
+            return null
+        }
+        val style = paragraph.style.orEmpty()
+        val isList = paragraph.numID != null ||
+            style.contains("list", ignoreCase = true) ||
+            style.contains("bullet", ignoreCase = true)
+        return if (isList && !text.startsWith("\u2022") && !text.startsWith("-")) {
+            "\u2022 $text"
+        } else {
+            text
+        }
+    }
+
     private fun String.sanitize(): String {
-        return replace("\u0000", "")
+        return replace("\u00E2\u20AC\u00A2", "\u2022")
+            .replace("\u00E2\u20AC\u201C", "\u2013")
+            .replace("\u00E2\u20AC\u201D", "\u2014")
+            .replace("\u0000", "")
             .replace(Regex("[\\t\\x0B\\f\\r ]+"), " ")
             .replace(Regex("\\n{3,}"), "\n\n")
             .trim()

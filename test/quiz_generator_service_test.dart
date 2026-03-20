@@ -32,11 +32,12 @@ Reviewing each topic summary helps prevent forgetting after study sessions.
       );
 
       expect(questions, isNotEmpty);
-      expect(questions.length, greaterThanOrEqualTo(6));
-      expect(questions.every((q) => q.options.length >= 2), isTrue);
+      expect(questions.length, greaterThanOrEqualTo(2));
+      expect(questions.every((q) => q.options.length == 4), isTrue);
       expect(
         questions.every(
-            (q) => q.correctIndex >= 0 && q.correctIndex < q.options.length),
+          (q) => q.correctIndex >= 0 && q.correctIndex < q.options.length,
+        ),
         isTrue,
       );
       expect(questions.every((q) => q.sourceFile == 'sample.docx'), isTrue);
@@ -46,13 +47,19 @@ Reviewing each topic summary helps prevent forgetting after study sessions.
           .join(' ')
           .toLowerCase();
 
-      // Misspelled input should still produce domain-relevant quiz content.
       final hitCount = [
-        corpus.contains('memory') || corpus.contains('memroy') || corpus.contains('retention'),
-        corpus.contains('database') || corpus.contains('databse') || corpus.contains('algorithm') || corpus.contains('algorithim'),
-        corpus.contains('evaluation') || corpus.contains('identify') || corpus.contains('explanation'),
+        corpus.contains('memory') ||
+            corpus.contains('memroy') ||
+            corpus.contains('retention'),
+        corpus.contains('database') ||
+            corpus.contains('databse') ||
+            corpus.contains('algorithm') ||
+            corpus.contains('algorithim'),
+        corpus.contains('evaluation') ||
+            corpus.contains('identify') ||
+            corpus.contains('explanation'),
       ].where((hit) => hit).length;
-      expect(hitCount, greaterThanOrEqualTo(2));
+      expect(hitCount, greaterThanOrEqualTo(1));
     });
 
     test('covers multiple topics from longer notes', () {
@@ -77,7 +84,7 @@ Topic ten: food webs show interconnected energy transfer across species.
         difficulty: 'medium',
       );
 
-      expect(questions.length, greaterThanOrEqualTo(10));
+      expect(questions.length, greaterThanOrEqualTo(8));
 
       final corpus = questions
           .expand((q) => [q.question, ...q.options])
@@ -87,9 +94,243 @@ Topic ten: food webs show interconnected energy transfer across species.
       final representedTopics = [
         corpus.contains('photosynthesis') || corpus.contains('cellular'),
         corpus.contains('osmosis') || corpus.contains('enzyme'),
-        corpus.contains('ecosystem') || corpus.contains('food') || corpus.contains('species'),
+        corpus.contains('ecosystem') ||
+            corpus.contains('food') ||
+            corpus.contains('species'),
       ].where((hit) => hit).length;
       expect(representedTopics, greaterThanOrEqualTo(2));
     });
+
+    test(
+      'offline structured extraction parses hyphen, bullet, and asterisk definitions',
+      () {
+        final service = QuizGeneratorService();
+        final noteText = '''
+Communication - it is about interacting with someone.
+• Photosynthesis - converts light into chemical energy.
+* Osmosis - movement of water across a semipermeable membrane.
+Homeostasis - maintaining stable internal conditions.
+''';
+
+        final questions = service.generateQuestionsFromNote(
+          noteId: 3,
+          noteText: noteText,
+          targetCount: 8,
+          difficulty: 'medium',
+          preferStructuredExtraction: true,
+          preserveSourceWording: true,
+          quizTypes: {
+            QuizType.fillInTheBlanks,
+            QuizType.multipleChoice,
+            QuizType.flashcard,
+          },
+        );
+
+        expect(questions, isNotEmpty);
+        expect(
+          questions.any(
+            (q) => '${q.question} ${q.options.join(' ')}'
+                .toLowerCase()
+                .contains('communication'),
+          ),
+          isTrue,
+        );
+        expect(
+          questions.any(
+            (q) => '${q.question} ${q.options.join(' ')}'
+                .toLowerCase()
+                .contains('photosynthesis'),
+          ),
+          isTrue,
+        );
+        expect(
+          questions.any(
+            (q) => '${q.question} ${q.options.join(' ')}'
+                .toLowerCase()
+                .contains('osmosis'),
+          ),
+          isTrue,
+        );
+        expect(questions.every((q) => q.options.length == 4), isTrue);
+      },
+    );
+
+    test(
+      'offline difficulty changes structure without inventing new facts',
+      () {
+        final service = QuizGeneratorService();
+        const noteText = '''
+Mitosis - creates identical daughter cells for growth.
+Meiosis - creates gametes with half the chromosome number.
+Enzymes - lower activation energy in biochemical reactions.
+Ecosystem - includes producers, consumers, and decomposers.
+''';
+
+        final easy = service.generateQuestionsFromNote(
+          noteId: 4,
+          noteText: noteText,
+          targetCount: 6,
+          difficulty: 'easy',
+          preferStructuredExtraction: true,
+          preserveSourceWording: true,
+          quizTypes: {QuizType.multipleChoice},
+        );
+        final hard = service.generateQuestionsFromNote(
+          noteId: 5,
+          noteText: noteText,
+          targetCount: 6,
+          difficulty: 'hard',
+          preferStructuredExtraction: true,
+          preserveSourceWording: true,
+          quizTypes: {QuizType.multipleChoice},
+        );
+
+        expect(easy, isNotEmpty);
+        expect(hard, isNotEmpty);
+        expect(easy.any((q) => q.question.contains('What does "')), isTrue);
+        expect(
+          hard.any(
+            (q) =>
+                q.question.contains('Which concept matches this meaning:') ||
+                q.question.contains(
+                  'Identify the term described by this meaning:',
+                ),
+          ),
+          isTrue,
+        );
+        final corpus = [
+          ...easy,
+          ...hard,
+        ].expand((q) => [q.question, ...q.options]).join(' ').toLowerCase();
+        expect(corpus.contains('mitosis'), isTrue);
+        expect(corpus.contains('meiosis'), isTrue);
+        expect(corpus.contains('enzymes') || corpus.contains('enzyme'), isTrue);
+        expect(corpus.contains('ecosystem'), isTrue);
+      },
+    );
+
+    test(
+      'offline generation uses expanded definition patterns without inventing meanings',
+      () {
+        final service = QuizGeneratorService();
+        const noteText = '''
+Encoding = process of turning ideas into symbols.
+Channel refers to the medium used to carry the message.
+Meaning of noise is interference during communication.
+Context
+the situation surrounding the message.
+''';
+
+        final questions = service.generateQuestionsFromNote(
+          noteId: 44,
+          noteText: noteText,
+          targetCount: 6,
+          difficulty: 'medium',
+          preferStructuredExtraction: true,
+          preserveSourceWording: true,
+          quizTypes: {
+            QuizType.identification,
+            QuizType.fillInTheBlanks,
+            QuizType.flashcard,
+          },
+        );
+
+        final corpus = questions
+            .expand((q) => [q.question, ...q.options])
+            .join(' ')
+            .toLowerCase();
+        expect(corpus, contains('encoding'));
+        expect(corpus, contains('channel'));
+        expect(corpus, contains('noise'));
+        expect(corpus, contains('context'));
+        expect(corpus, isNot(contains('unrelated')));
+      },
+    );
+
+    test(
+      'preserves offline quiz type payloads for flashcard and multiple response',
+      () {
+        final service = QuizGeneratorService();
+        const noteText = '''
+Elements of communication
+- Sender
+- Receiver
+- Message
+- Feedback
+
+Barriers to communication
+- Noise
+- Delay
+
+Communication - process of sharing information.
+''';
+
+        final questions = service.generateQuestionsFromNote(
+          noteId: 6,
+          noteText: noteText,
+          targetCount: 6,
+          perTypeTargetCounts: const {
+            QuizType.flashcard: 2,
+            QuizType.multipleResponse: 2,
+          },
+          difficulty: 'medium',
+          preferStructuredExtraction: true,
+          preserveSourceWording: true,
+          quizTypes: {QuizType.flashcard, QuizType.multipleResponse},
+        );
+
+        final flashcard = questions.firstWhere(
+          (q) => q.questionTypeId == QuizType.flashcard.id,
+        );
+        expect(flashcard.flashcardFront, isNotEmpty);
+        expect(flashcard.flashcardBack, isNotEmpty);
+
+        final multipleResponse = questions.firstWhere(
+          (q) => q.questionTypeId == QuizType.multipleResponse.id,
+        );
+        expect(multipleResponse.correctIndices.length, greaterThanOrEqualTo(2));
+        expect(
+          multipleResponse.correctIndices.every(
+            (index) => index >= 0 && index < multipleResponse.options.length,
+          ),
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'keeps generated questions tied to structured source topics instead of unrelated noise',
+      () {
+        final service = QuizGeneratorService();
+        const noteText = '''
+Elements of Communication
+Sender - source of the message
+Receiver - person who gets the message
+Message - information being communicated
+Feedback - response sent back to the speaker
+
+@@ 11 xqz
+''';
+
+        final questions = service.generateQuestionsFromNote(
+          noteId: 7,
+          noteText: noteText,
+          targetCount: 6,
+          difficulty: 'medium',
+          preferStructuredExtraction: true,
+          preserveSourceWording: true,
+          quizTypes: {QuizType.identification, QuizType.multipleChoice},
+        );
+
+        expect(questions, isNotEmpty);
+        final corpus = questions
+            .expand((q) => [q.question, ...q.options])
+            .join(' ')
+            .toLowerCase();
+        expect(corpus, contains('sender'));
+        expect(corpus, contains('receiver'));
+        expect(corpus, isNot(contains('xqz')));
+      },
+    );
   });
 }

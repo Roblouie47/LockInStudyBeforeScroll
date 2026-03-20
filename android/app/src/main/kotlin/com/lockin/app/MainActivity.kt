@@ -16,6 +16,7 @@ import com.lockin.app.service.ForegroundAppMonitorService
 import com.lockin.app.service.LockedAppsStore
 import com.lockin.app.service.MonitoringDiagnostics
 import com.lockin.app.service.PermissionUtils
+import com.lockin.app.util.AppLaunchHelper
 import com.lockin.app.util.DocumentTextExtractor
 import com.lockin.app.util.nlp.NlpQuestionGenerator
 import kotlinx.coroutines.Dispatchers
@@ -29,14 +30,27 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        pendingLockPayload = extractLockPayload(intent)
+        pendingLockPayload = consumeLockPayload(intent)
     }
 
     override fun onResume() {
         super.onResume()
         if (pendingLockPayload == null) {
-            pendingLockPayload = extractLockPayload(intent)
+            pendingLockPayload = consumeLockPayload(intent)
         }
+    }
+
+    private fun consumeLockPayload(intent: Intent?): Map<String, Any?>? {
+        val payload = extractLockPayload(intent) ?: return null
+        intent?.removeExtra("show_lock_overlay")
+        intent?.removeExtra("locked_package")
+        intent?.removeExtra("required_correct_answers")
+        intent?.removeExtra("relock_interval_minutes")
+        intent?.removeExtra("quiz_type")
+        intent?.removeExtra("quiz_types")
+        intent?.removeExtra("source_files")
+        setIntent(intent)
+        return payload
     }
 
     private fun extractLockPayload(intent: Intent?): Map<String, Any?>? {
@@ -44,10 +58,24 @@ class MainActivity : FlutterActivity() {
             return null
         }
 
+        val quizTypes = intent.getStringArrayListExtra("quiz_types")
+            ?.map { it.trim().lowercase() }
+            ?.filter { it.isNotBlank() }
+            ?.distinct()
+            ?: emptyList()
+        val sourceFiles = intent.getStringArrayListExtra("source_files")
+            ?.map { it.trim() }
+            ?.filter { it.isNotBlank() }
+            ?.distinct()
+            ?: emptyList()
+
         return mapOf(
             "showLockOverlay" to true,
             "lockedPackage" to intent.getStringExtra("locked_package"),
-            "requiredCorrectAnswers" to intent.getIntExtra("required_correct_answers", 3)
+            "requiredCorrectAnswers" to intent.getIntExtra("required_correct_answers", 3),
+            "relockIntervalMinutes" to intent.getIntExtra("relock_interval_minutes", 10),
+            "quizTypes" to quizTypes,
+            "sourceFiles" to sourceFiles,
         )
     }
 
@@ -138,6 +166,15 @@ class MainActivity : FlutterActivity() {
                     "stopMonitoring" -> {
                         stopService(Intent(this, ForegroundAppMonitorService::class.java))
                         result.success(true)
+                    }
+                    "launchAppByPackage" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val packageName = (args?.get("packageName") as? String)?.trim().orEmpty()
+                        if (packageName.isBlank()) {
+                            result.success(false)
+                            return@setMethodCallHandler
+                        }
+                        result.success(AppLaunchHelper.launchPackage(this, packageName))
                     }
                     "getMonitoringDiagnostics" -> {
                         result.success(MonitoringDiagnostics.snapshot(this))
@@ -363,6 +400,15 @@ class MainActivity : FlutterActivity() {
                         val sourceFile = args?.get("sourceFile") as? String
                         runBlocking(Dispatchers.IO) {
                             repository.recordStudyAttempt(correct, difficulty, sourceFile)
+                        }
+                        result.success(true)
+                    }
+                    "recordQuizSessionDuration" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val startedAt = args?.get("startedAt") as? String
+                        val endedAt = args?.get("endedAt") as? String
+                        runBlocking(Dispatchers.IO) {
+                            repository.recordQuizSessionDuration(startedAt, endedAt)
                         }
                         result.success(true)
                     }

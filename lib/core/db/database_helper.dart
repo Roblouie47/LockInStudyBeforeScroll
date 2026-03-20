@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 
 import '../models/models.dart';
+import '../services/study_file_integrity_service.dart';
 
 class DatabaseHelper {
   DatabaseHelper._();
@@ -25,9 +26,7 @@ class DatabaseHelper {
   }
 
   Future<void> deleteNote(int id) async {
-    await _channel.invokeMethod<void>('deleteNote', {
-      'id': id,
-    });
+    await _channel.invokeMethod<void>('deleteNote', {'id': id});
   }
 
   Future<bool> updateNote(NoteModel note) async {
@@ -61,15 +60,47 @@ class DatabaseHelper {
   }
 
   Future<List<QuestionModel>> getQuestionsBySourceFile(
-      String sourceFile) async {
-    final raw = await _channel.invokeMethod<dynamic>('getQuestionsBySourceFile', {
-      'sourceFile': sourceFile,
-    });
+    String sourceFile,
+  ) async {
+    final raw = await _channel.invokeMethod<dynamic>(
+      'getQuestionsBySourceFile',
+      {'sourceFile': sourceFile},
+    );
     final list = (raw as List<dynamic>? ?? <dynamic>[])
         .map((e) => Map<String, Object?>.from(e as Map))
         .map(QuestionModel.fromMap)
         .toList();
     return list;
+  }
+
+  Future<List<QuestionModel>> getQuestionsBySourceFiles(
+    List<String> sourceFiles,
+  ) async {
+    final normalized = sourceFiles
+        .map((value) => value.trim())
+        .where((value) => value.isNotEmpty)
+        .toSet()
+        .toList(growable: false);
+
+    if (normalized.isEmpty) {
+      return const <QuestionModel>[];
+    }
+
+    final batches = await Future.wait(normalized.map(getQuestionsBySourceFile));
+
+    final merged = <QuestionModel>[];
+    final seen = <String>{};
+    for (final batch in batches) {
+      for (final question in batch) {
+        final key = question.id != null
+            ? 'id:${question.id}'
+            : '${question.noteId}|${question.sourceFile ?? ''}|${question.question.trim().toLowerCase()}|${question.correctIndex}';
+        if (seen.add(key)) {
+          merged.add(question);
+        }
+      }
+    }
+    return merged;
   }
 
   Future<bool> updateQuestion(QuestionModel question) async {
@@ -88,10 +119,11 @@ class DatabaseHelper {
 
   Future<List<StudyFileModel>> getStudyFiles() async {
     final raw = await _channel.invokeMethod<dynamic>('getStudyFiles');
-    return (raw as List<dynamic>? ?? <dynamic>[])
+    final files = (raw as List<dynamic>? ?? <dynamic>[])
         .map((e) => Map<String, Object?>.from(e as Map))
         .map(StudyFileModel.fromMap)
         .toList();
+    return StudyFileIntegrityService.deduplicateFiles(files);
   }
 
   Future<bool> updateStudyFileQuizSet({
@@ -148,9 +180,7 @@ class DatabaseHelper {
   }
 
   Future<void> recordStudyStat({required bool correct}) async {
-    await _channel.invokeMethod<void>('recordStudyStat', {
-      'correct': correct,
-    });
+    await _channel.invokeMethod<void>('recordStudyStat', {'correct': correct});
   }
 
   Future<void> recordStudyAttempt({
@@ -162,6 +192,16 @@ class DatabaseHelper {
       'correct': correct,
       'difficulty': difficulty,
       'sourceFile': sourceFile,
+    });
+  }
+
+  Future<void> recordQuizSessionDuration({
+    required DateTime startedAt,
+    required DateTime endedAt,
+  }) async {
+    await _channel.invokeMethod<void>('recordQuizSessionDuration', {
+      'startedAt': startedAt.toUtc().toIso8601String(),
+      'endedAt': endedAt.toUtc().toIso8601String(),
     });
   }
 
@@ -187,13 +227,16 @@ class DatabaseHelper {
     final map = Map<String, Object?>.from(raw as Map);
     return StudyStatModel(
       id: map['id'] as int?,
-      dateKey: (map['date_key'] as String?) ??
+      dateKey:
+          (map['date_key'] as String?) ??
           DateTime.now().toIso8601String().split('T').first,
       questionsAnswered: (map['questions_answered'] as int?) ?? 0,
       questionsCorrect: (map['questions_correct'] as int?) ?? 0,
       distractionSecondsPrevented:
           (map['distraction_seconds_prevented'] as int?) ?? 0,
       streak: (map['streak'] as int?) ?? 0,
+      quizSecondsSpent: (map['quiz_seconds_spent'] as int?) ?? 0,
+      targetAppSecondsSpent: (map['target_app_seconds_spent'] as int?) ?? 0,
     );
   }
 
@@ -213,6 +256,9 @@ class DatabaseHelper {
             distractionSecondsPrevented:
                 (map['distraction_seconds_prevented'] as int?) ?? 0,
             streak: (map['streak'] as int?) ?? 0,
+            quizSecondsSpent: (map['quiz_seconds_spent'] as int?) ?? 0,
+            targetAppSecondsSpent:
+                (map['target_app_seconds_spent'] as int?) ?? 0,
           ),
         )
         .toList();

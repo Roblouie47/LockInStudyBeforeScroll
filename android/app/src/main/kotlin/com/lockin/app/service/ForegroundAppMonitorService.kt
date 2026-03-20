@@ -20,6 +20,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import java.time.Instant
 import java.util.concurrent.atomic.AtomicLong
 
 class ForegroundAppMonitorService : Service() {
@@ -48,6 +49,8 @@ class ForegroundAppMonitorService : Service() {
     private var lastDetectedPackage: String? = null
     private var lastDetectedTime: Long = 0L
     private var pollDelayMs: Long = 700L
+    private var activeUnlockedPackage: String? = null
+    private var activeUnlockedStartedAtMs: Long = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -131,6 +134,12 @@ class ForegroundAppMonitorService : Service() {
         }
         lastEventTime = now
 
+        if (currentPackage != null) {
+            updateUnlockedUsageSession(currentPackage, now)
+        } else {
+            maybeRelockUnlockedSession(now)
+        }
+
         currentPackage?.let { packageName ->
             if (LockSafety.shouldIgnorePackage(packageName, applicationContext.packageName)) {
                 return
@@ -148,6 +157,8 @@ class ForegroundAppMonitorService : Service() {
                 pollDelayMs = 450L
                 MonitoringDiagnostics.recordTrigger()
                 OverlayLockService.show(this, packageName)
+            } else if (LockedAppsStore.contains(packageName)) {
+                pollDelayMs = 600L
             } else {
                 pollDelayMs = if (LockedAppsStore.hasAnyLockedApps()) 700L else 1800L
             }
@@ -156,10 +167,65 @@ class ForegroundAppMonitorService : Service() {
         }
     }
 
+    private fun updateUnlockedUsageSession(currentPackage: String, now: Long) {
+        if (activeUnlockedPackage != null && currentPackage != activeUnlockedPackage) {
+            flushUnlockedUsageSession(now)
+        }
+
+        if (!LockedAppsStore.contains(currentPackage)) {
+            return
+        }
+
+        if (LockedAppsStore.isCurrentlyLocked(currentPackage)) {
+            return
+        }
+
+        if (activeUnlockedPackage == currentPackage) {
+            return
+        }
+
+        activeUnlockedPackage = currentPackage
+        activeUnlockedStartedAtMs = now
+    }
+
+    private fun maybeRelockUnlockedSession(now: Long) {
+        val packageName = activeUnlockedPackage ?: return
+        if (!LockedAppsStore.isCurrentlyLocked(packageName)) {
+            return
+        }
+
+        flushUnlockedUsageSession(now)
+        lastDetectedPackage = packageName
+        lastDetectedTime = now
+        pollDelayMs = 450L
+        MonitoringDiagnostics.recordTrigger()
+        OverlayLockService.show(this, packageName)
+    }
+
+    private fun flushUnlockedUsageSession(now: Long = System.currentTimeMillis()) {
+        val packageName = activeUnlockedPackage ?: return
+        val startedAtMs = activeUnlockedStartedAtMs
+        activeUnlockedPackage = null
+        activeUnlockedStartedAtMs = 0L
+
+        if (startedAtMs <= 0L || now <= startedAtMs) {
+            return
+        }
+
+        runBlocking(Dispatchers.IO) {
+            repository.recordUnlockedAppUsageDuration(
+                packageName = packageName,
+                startedAt = Instant.ofEpochMilli(startedAtMs).toString(),
+                endedAt = Instant.ofEpochMilli(now).toString(),
+            )
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
         isRunning = false
+        flushUnlockedUsageSession()
         scope.cancel()
         super.onDestroy()
     }

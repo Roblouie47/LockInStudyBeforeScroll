@@ -8,12 +8,16 @@ import com.lockin.app.data.room.entities.QuestionEntity
 import com.lockin.app.data.room.entities.StudyAttemptEntity
 import com.lockin.app.data.room.entities.StudyFileEntity
 import com.lockin.app.data.room.entities.StudyStatEntity
+import java.time.Duration
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 class LockInRepository(context: Context) {
     private val db = LockInDatabase.get(context)
+    private val systemZone: ZoneId = ZoneId.systemDefault()
 
     suspend fun insertNote(noteMap: Map<String, Any?>): Int {
         val id = db.noteDao().insert(
@@ -77,7 +81,10 @@ class LockInRepository(context: Context) {
                 optionD = options[3],
                 correctOption = (it["correct_option"] as? Number)?.toInt() ?: 0,
                 difficulty = (it["difficulty"] as? String ?: "medium").lowercase(),
-                sourceFile = it["source_file"] as? String
+                sourceFile = it["source_file"] as? String,
+                questionType = it["question_type"] as? String ?: "multiple_choice",
+                answerPayload = it["answer_payload"] as? String,
+                tracePayload = it["trace_payload"] as? String
             )
         }
         db.questionDao().insertAll(entities)
@@ -95,7 +102,10 @@ class LockInRepository(context: Context) {
                 "option_d" to it.optionD,
                 "correct_option" to it.correctOption,
                 "difficulty" to it.difficulty,
-                "source_file" to it.sourceFile
+                "source_file" to it.sourceFile,
+                "question_type" to it.questionType,
+                "answer_payload" to it.answerPayload,
+                "trace_payload" to it.tracePayload
             )
         }
     }
@@ -112,7 +122,10 @@ class LockInRepository(context: Context) {
                 "option_d" to it.optionD,
                 "correct_option" to it.correctOption,
                 "difficulty" to it.difficulty,
-                "source_file" to it.sourceFile
+                "source_file" to it.sourceFile,
+                "question_type" to it.questionType,
+                "answer_payload" to it.answerPayload,
+                "trace_payload" to it.tracePayload
             )
         }
     }
@@ -128,18 +141,42 @@ class LockInRepository(context: Context) {
             optionD = raw["option_d"] as? String ?: "",
             correctOption = ((raw["correct_option"] as? Number)?.toInt() ?: 0).coerceIn(0, 3),
             difficulty = (raw["difficulty"] as? String ?: "medium").lowercase(),
-            sourceFile = raw["source_file"] as? String
+            sourceFile = raw["source_file"] as? String,
+            questionType = raw["question_type"] as? String ?: "multiple_choice",
+            answerPayload = raw["answer_payload"] as? String,
+            tracePayload = raw["trace_payload"] as? String
         )
         return updated > 0
     }
 
     suspend fun insertStudyFile(raw: Map<String, Any?>): Int {
+        val fileName = (raw["file_name"] as? String)?.trim().orEmpty().ifBlank { "Unknown" }
+        val fileType = (raw["file_type"] as? String)?.trim().orEmpty().ifBlank { "text" }
+        val extractedText = raw["extracted_text"] as? String ?: ""
+        val createdAt = raw["created_at"] as? String ?: LocalDate.now().toString()
+        val existing = db.studyFileDao().findLatestByFileNameNormalized(fileName)
+
+        if (existing != null) {
+            db.studyFileDao().replaceContentById(
+                id = existing.id,
+                fileName = fileName,
+                fileType = fileType,
+                extractedText = extractedText,
+                createdAt = createdAt,
+            )
+            db.studyFileDao().deleteDuplicateRowsByNormalizedFileNameExceptId(
+                fileName = fileName,
+                keepId = existing.id,
+            )
+            return existing.id
+        }
+
         val id = db.studyFileDao().insert(
             StudyFileEntity(
-                fileName = raw["file_name"] as? String ?: "Unknown",
-                fileType = raw["file_type"] as? String ?: "text",
-                extractedText = raw["extracted_text"] as? String ?: "",
-                createdAt = raw["created_at"] as? String ?: LocalDate.now().toString()
+                fileName = fileName,
+                fileType = fileType,
+                extractedText = extractedText,
+                createdAt = createdAt
             )
         )
         return id.toInt()
@@ -166,6 +203,11 @@ class LockInRepository(context: Context) {
         }
         val fileType = (raw["file_type"] as? String)?.trim().orEmpty().ifBlank { "text" }
         val extractedText = (raw["extracted_text"] as? String) ?: ""
+        val existing = db.studyFileDao().findLatestByFileNameNormalized(newFileName)
+
+        if (existing != null && existing.id != id) {
+            return false
+        }
 
         val updated = db.studyFileDao().updateById(
             id = id,
@@ -181,6 +223,11 @@ class LockInRepository(context: Context) {
         if (oldFileName.isNotBlank() && !oldFileName.equals(newFileName, ignoreCase = false)) {
             db.questionDao().renameSourceFile(oldFileName, newFileName)
         }
+
+        db.studyFileDao().deleteDuplicateRowsByNormalizedFileNameExceptId(
+            fileName = newFileName,
+            keepId = id,
+        )
 
         return true
     }
@@ -230,7 +277,7 @@ class LockInRepository(context: Context) {
                     questionsAnswered = 1,
                     questionsCorrect = if (correct) 1 else 0,
                     distractionSecondsPrevented = if (correct) 45 else 0,
-                    streak = 1
+                    streak = 1,
                 )
             )
             return
@@ -240,8 +287,33 @@ class LockInRepository(context: Context) {
             existing.copy(
                 questionsAnswered = existing.questionsAnswered + 1,
                 questionsCorrect = existing.questionsCorrect + if (correct) 1 else 0,
-                distractionSecondsPrevented = existing.distractionSecondsPrevented + if (correct) 45 else 0
+                distractionSecondsPrevented = existing.distractionSecondsPrevented + if (correct) 45 else 0,
             )
+        )
+    }
+
+    suspend fun recordQuizSessionDuration(startedAt: String?, endedAt: String?) {
+        recordTimedUsage(
+            startedAt = startedAt,
+            endedAt = endedAt,
+            quizSecondsDelta = true,
+            targetAppSecondsDelta = false,
+        )
+    }
+
+    suspend fun recordUnlockedAppUsageDuration(
+        packageName: String,
+        startedAt: String?,
+        endedAt: String?,
+    ) {
+        if (packageName.isBlank()) {
+            return
+        }
+        recordTimedUsage(
+            startedAt = startedAt,
+            endedAt = endedAt,
+            quizSecondsDelta = false,
+            targetAppSecondsDelta = true,
         )
     }
 
@@ -276,7 +348,9 @@ class LockInRepository(context: Context) {
             "questions_answered" to stat.questionsAnswered,
             "questions_correct" to stat.questionsCorrect,
             "distraction_seconds_prevented" to stat.distractionSecondsPrevented,
-            "streak" to stat.streak
+            "streak" to stat.streak,
+            "quiz_seconds_spent" to stat.quizSecondsSpent,
+            "target_app_seconds_spent" to stat.targetAppSecondsSpent,
         )
     }
 
@@ -295,8 +369,91 @@ class LockInRepository(context: Context) {
                     "questions_answered" to stat.questionsAnswered,
                     "questions_correct" to stat.questionsCorrect,
                     "distraction_seconds_prevented" to stat.distractionSecondsPrevented,
-                    "streak" to stat.streak
+                    "streak" to stat.streak,
+                    "quiz_seconds_spent" to stat.quizSecondsSpent,
+                    "target_app_seconds_spent" to stat.targetAppSecondsSpent,
                 )
             }
+    }
+
+    private suspend fun recordTimedUsage(
+        startedAt: String?,
+        endedAt: String?,
+        quizSecondsDelta: Boolean,
+        targetAppSecondsDelta: Boolean,
+    ) {
+        val startInstant = parseInstant(startedAt) ?: return
+        val endInstant = parseInstant(endedAt) ?: return
+        if (!endInstant.isAfter(startInstant)) {
+            return
+        }
+
+        var cursor = startInstant.atZone(systemZone)
+        val zonedEnd = endInstant.atZone(systemZone)
+
+        while (cursor.toLocalDate().isBefore(zonedEnd.toLocalDate())) {
+            val nextDayStart = cursor.toLocalDate().plusDays(1).atStartOfDay(systemZone)
+            val seconds = Duration.between(cursor, nextDayStart).seconds.toInt()
+            addUsageSeconds(
+                date = cursor.toLocalDate(),
+                quizSeconds = if (quizSecondsDelta) seconds else 0,
+                targetAppSeconds = if (targetAppSecondsDelta) seconds else 0,
+            )
+            cursor = nextDayStart
+        }
+
+        val trailingSeconds = Duration.between(cursor, zonedEnd).seconds.toInt()
+        addUsageSeconds(
+            date = cursor.toLocalDate(),
+            quizSeconds = if (quizSecondsDelta) trailingSeconds else 0,
+            targetAppSeconds = if (targetAppSecondsDelta) trailingSeconds else 0,
+        )
+    }
+
+    private suspend fun addUsageSeconds(
+        date: LocalDate,
+        quizSeconds: Int,
+        targetAppSeconds: Int,
+    ) {
+        if (quizSeconds <= 0 && targetAppSeconds <= 0) {
+            return
+        }
+
+        val dateKey = date.toString()
+        val existing = db.studyStatDao().getByDate(dateKey)
+        if (existing == null) {
+            db.studyStatDao().insert(
+                StudyStatEntity(
+                    dateKey = dateKey,
+                    questionsAnswered = 0,
+                    questionsCorrect = 0,
+                    distractionSecondsPrevented = 0,
+                    streak = 0,
+                    quizSecondsSpent = quizSeconds,
+                    targetAppSecondsSpent = targetAppSeconds,
+                )
+            )
+            return
+        }
+
+        db.studyStatDao().update(
+            existing.copy(
+                quizSecondsSpent = existing.quizSecondsSpent + quizSeconds,
+                targetAppSecondsSpent =
+                    existing.targetAppSecondsSpent + targetAppSeconds,
+            )
+        )
+    }
+
+    private fun parseInstant(value: String?): Instant? {
+        val normalized = value?.trim().orEmpty()
+        if (normalized.isBlank()) {
+            return null
+        }
+
+        return runCatching { Instant.parse(normalized) }.getOrNull()
+            ?: runCatching {
+                LocalDateTime.parse(normalized).atZone(systemZone).toInstant()
+            }.getOrNull()
     }
 }

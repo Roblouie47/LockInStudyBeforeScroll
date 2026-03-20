@@ -340,7 +340,391 @@ class LockInDatabaseMigrationTest {
     }
 
     @Test
-    fun migrate1To4_fullChain_preservesNotes() {
+    fun migrate4To5_addsUsageTimeColumns() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        context.deleteDatabase(dbName)
+        val factory = FrameworkSQLiteOpenHelperFactory()
+
+        val v4Config = SupportSQLiteOpenHelper.Configuration.builder(context)
+            .name(dbName)
+            .callback(object : SupportSQLiteOpenHelper.Callback(4) {
+                override fun onCreate(db: SupportSQLiteDatabase) {
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS Notes (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            title TEXT NOT NULL,
+                            content TEXT NOT NULL,
+                            source_type TEXT NOT NULL,
+                            created_at TEXT NOT NULL
+                        )
+                        """.trimIndent()
+                    )
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS Questions (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            note_id INTEGER NOT NULL,
+                            question_text TEXT NOT NULL,
+                            option_a TEXT NOT NULL,
+                            option_b TEXT NOT NULL,
+                            option_c TEXT NOT NULL,
+                            option_d TEXT NOT NULL,
+                            correct_option INTEGER NOT NULL,
+                            difficulty TEXT NOT NULL DEFAULT 'medium',
+                            source_file TEXT,
+                            FOREIGN KEY(note_id) REFERENCES Notes(id) ON DELETE CASCADE
+                        )
+                        """.trimIndent()
+                    )
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS LockedApps (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            package_name TEXT NOT NULL,
+                            app_name TEXT NOT NULL,
+                            is_locked INTEGER NOT NULL,
+                            temporary_unlock_until TEXT
+                        )
+                        """.trimIndent()
+                    )
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS StudyFiles (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            file_name TEXT NOT NULL,
+                            file_type TEXT NOT NULL,
+                            extracted_text TEXT NOT NULL,
+                            created_at TEXT NOT NULL
+                        )
+                        """.trimIndent()
+                    )
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS StudyAttempts (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            difficulty TEXT NOT NULL,
+                            is_correct INTEGER NOT NULL,
+                            source_file TEXT,
+                            created_at TEXT NOT NULL
+                        )
+                        """.trimIndent()
+                    )
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS StudyStats (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            date_key TEXT NOT NULL,
+                            questions_answered INTEGER NOT NULL,
+                            questions_correct INTEGER NOT NULL,
+                            distraction_seconds_prevented INTEGER NOT NULL,
+                            streak INTEGER NOT NULL
+                        )
+                        """.trimIndent()
+                    )
+                }
+
+                override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+            })
+            .build()
+
+        factory.create(v4Config).writableDatabase.close()
+
+        val v5Config = SupportSQLiteOpenHelper.Configuration.builder(context)
+            .name(dbName)
+            .callback(object : SupportSQLiteOpenHelper.Callback(5) {
+                override fun onCreate(db: SupportSQLiteDatabase) {}
+
+                override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                    if (oldVersion == 4 && newVersion == 5) {
+                        LockInDatabase.MIGRATION_4_5.migrate(db)
+                    }
+                }
+            })
+            .build()
+
+        val db = factory.create(v5Config).writableDatabase
+        db.query("PRAGMA table_info('StudyStats')").use { cursor ->
+            var hasQuizSeconds = false
+            var hasAppSeconds = false
+            while (cursor.moveToNext()) {
+                when (cursor.getString(1)) {
+                    "quiz_seconds_spent" -> hasQuizSeconds = true
+                    "target_app_seconds_spent" -> hasAppSeconds = true
+                }
+            }
+            assertEquals(true, hasQuizSeconds)
+            assertEquals(true, hasAppSeconds)
+        }
+        db.close()
+    }
+
+    @Test
+    fun migrate5To6_addsQuestionTracePayload() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        context.deleteDatabase(dbName)
+        val factory = FrameworkSQLiteOpenHelperFactory()
+
+        val v5Config = SupportSQLiteOpenHelper.Configuration.builder(context)
+            .name(dbName)
+            .callback(object : SupportSQLiteOpenHelper.Callback(5) {
+                override fun onCreate(db: SupportSQLiteDatabase) {
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS Notes (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            title TEXT NOT NULL,
+                            content TEXT NOT NULL,
+                            source_type TEXT NOT NULL,
+                            created_at TEXT NOT NULL
+                        )
+                        """.trimIndent()
+                    )
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS Questions (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            note_id INTEGER NOT NULL,
+                            question_text TEXT NOT NULL,
+                            option_a TEXT NOT NULL,
+                            option_b TEXT NOT NULL,
+                            option_c TEXT NOT NULL,
+                            option_d TEXT NOT NULL,
+                            correct_option INTEGER NOT NULL,
+                            difficulty TEXT NOT NULL DEFAULT 'medium',
+                            source_file TEXT,
+                            FOREIGN KEY(note_id) REFERENCES Notes(id) ON DELETE CASCADE
+                        )
+                        """.trimIndent()
+                    )
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS LockedApps (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            package_name TEXT NOT NULL,
+                            app_name TEXT NOT NULL,
+                            is_locked INTEGER NOT NULL,
+                            temporary_unlock_until TEXT
+                        )
+                        """.trimIndent()
+                    )
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS StudyFiles (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            file_name TEXT NOT NULL,
+                            file_type TEXT NOT NULL,
+                            extracted_text TEXT NOT NULL,
+                            created_at TEXT NOT NULL
+                        )
+                        """.trimIndent()
+                    )
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS StudyAttempts (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            difficulty TEXT NOT NULL,
+                            is_correct INTEGER NOT NULL,
+                            source_file TEXT,
+                            created_at TEXT NOT NULL
+                        )
+                        """.trimIndent()
+                    )
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS StudyStats (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            date_key TEXT NOT NULL,
+                            questions_answered INTEGER NOT NULL,
+                            questions_correct INTEGER NOT NULL,
+                            distraction_seconds_prevented INTEGER NOT NULL,
+                            streak INTEGER NOT NULL,
+                            quiz_seconds_spent INTEGER NOT NULL DEFAULT 0,
+                            target_app_seconds_spent INTEGER NOT NULL DEFAULT 0
+                        )
+                        """.trimIndent()
+                    )
+                    db.execSQL(
+                        "INSERT INTO Notes (id, title, content, source_type, created_at) VALUES (1, 'Legacy', 'biology chapter', 'manual', '2026-03-15')"
+                    )
+                    db.execSQL(
+                        "INSERT INTO Questions (note_id, question_text, option_a, option_b, option_c, option_d, correct_option, difficulty, source_file) VALUES (1, 'What is a cell?', 'basic unit', 'tissue', 'organ', 'system', 0, 'medium', 'bio.txt')"
+                    )
+                }
+
+                override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+            })
+            .build()
+
+        factory.create(v5Config).writableDatabase.close()
+
+        val v6Config = SupportSQLiteOpenHelper.Configuration.builder(context)
+            .name(dbName)
+            .callback(object : SupportSQLiteOpenHelper.Callback(6) {
+                override fun onCreate(db: SupportSQLiteDatabase) {}
+
+                override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                    if (oldVersion == 5 && newVersion == 6) {
+                        LockInDatabase.MIGRATION_5_6.migrate(db)
+                    }
+                }
+            })
+            .build()
+
+        val db = factory.create(v6Config).writableDatabase
+        db.query("PRAGMA table_info('Questions')").use { cursor ->
+            var hasTracePayload = false
+            while (cursor.moveToNext()) {
+                if (cursor.getString(1) == "trace_payload") {
+                    hasTracePayload = true
+                    break
+                }
+            }
+            assertEquals(true, hasTracePayload)
+        }
+        db.query("SELECT COUNT(*) FROM Questions WHERE source_file = 'bio.txt'").use { cursor ->
+            cursor.moveToFirst()
+            assertEquals(1, cursor.getInt(0))
+        }
+        db.close()
+    }
+
+    @Test
+    fun migrate6To7_addsQuestionTypeAndAnswerPayload() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        context.deleteDatabase(dbName)
+        val factory = FrameworkSQLiteOpenHelperFactory()
+
+        val v6Config = SupportSQLiteOpenHelper.Configuration.builder(context)
+            .name(dbName)
+            .callback(object : SupportSQLiteOpenHelper.Callback(6) {
+                override fun onCreate(db: SupportSQLiteDatabase) {
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS Notes (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            title TEXT NOT NULL,
+                            content TEXT NOT NULL,
+                            source_type TEXT NOT NULL,
+                            created_at TEXT NOT NULL
+                        )
+                        """.trimIndent()
+                    )
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS Questions (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            note_id INTEGER NOT NULL,
+                            question_text TEXT NOT NULL,
+                            option_a TEXT NOT NULL,
+                            option_b TEXT NOT NULL,
+                            option_c TEXT NOT NULL,
+                            option_d TEXT NOT NULL,
+                            correct_option INTEGER NOT NULL,
+                            difficulty TEXT NOT NULL DEFAULT 'medium',
+                            source_file TEXT,
+                            trace_payload TEXT,
+                            FOREIGN KEY(note_id) REFERENCES Notes(id) ON DELETE CASCADE
+                        )
+                        """.trimIndent()
+                    )
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS LockedApps (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            package_name TEXT NOT NULL,
+                            app_name TEXT NOT NULL,
+                            is_locked INTEGER NOT NULL,
+                            temporary_unlock_until TEXT
+                        )
+                        """.trimIndent()
+                    )
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS StudyFiles (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            file_name TEXT NOT NULL,
+                            file_type TEXT NOT NULL,
+                            extracted_text TEXT NOT NULL,
+                            created_at TEXT NOT NULL
+                        )
+                        """.trimIndent()
+                    )
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS StudyAttempts (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            difficulty TEXT NOT NULL,
+                            is_correct INTEGER NOT NULL,
+                            source_file TEXT,
+                            created_at TEXT NOT NULL
+                        )
+                        """.trimIndent()
+                    )
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS StudyStats (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            date_key TEXT NOT NULL,
+                            questions_answered INTEGER NOT NULL,
+                            questions_correct INTEGER NOT NULL,
+                            distraction_seconds_prevented INTEGER NOT NULL,
+                            streak INTEGER NOT NULL,
+                            quiz_seconds_spent INTEGER NOT NULL DEFAULT 0,
+                            target_app_seconds_spent INTEGER NOT NULL DEFAULT 0
+                        )
+                        """.trimIndent()
+                    )
+                    db.execSQL(
+                        "INSERT INTO Notes (id, title, content, source_type, created_at) VALUES (1, 'Legacy', 'history chapter', 'manual', '2026-03-15')"
+                    )
+                    db.execSQL(
+                        "INSERT INTO Questions (note_id, question_text, option_a, option_b, option_c, option_d, correct_option, difficulty, source_file, trace_payload) VALUES (1, 'Flashcard: Treaty of Paris', 'Ended the war', 'Battle', 'Speech', 'Map', 0, 'exact', 'history.txt', '{\"source\":\"legacy\"}')"
+                    )
+                }
+
+                override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+            })
+            .build()
+
+        factory.create(v6Config).writableDatabase.close()
+
+        val v7Config = SupportSQLiteOpenHelper.Configuration.builder(context)
+            .name(dbName)
+            .callback(object : SupportSQLiteOpenHelper.Callback(7) {
+                override fun onCreate(db: SupportSQLiteDatabase) {}
+
+                override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                    if (oldVersion == 6 && newVersion == 7) {
+                        LockInDatabase.MIGRATION_6_7.migrate(db)
+                    }
+                }
+            })
+            .build()
+
+        val db = factory.create(v7Config).writableDatabase
+        db.query("PRAGMA table_info('Questions')").use { cursor ->
+            var hasQuestionType = false
+            var hasAnswerPayload = false
+            while (cursor.moveToNext()) {
+                when (cursor.getString(1)) {
+                    "question_type" -> hasQuestionType = true
+                    "answer_payload" -> hasAnswerPayload = true
+                }
+            }
+            assertEquals(true, hasQuestionType)
+            assertEquals(true, hasAnswerPayload)
+        }
+        db.query("SELECT question_type, answer_payload FROM Questions LIMIT 1").use { cursor ->
+            cursor.moveToFirst()
+            assertEquals("multiple_choice", cursor.getString(0))
+            assertEquals(null, cursor.getString(1))
+        }
+        db.close()
+    }
+
+    @Test
+    fun migrate1To7_fullChain_preservesNotes() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         context.deleteDatabase(dbName)
         val factory = FrameworkSQLiteOpenHelperFactory()
@@ -407,22 +791,25 @@ class LockInDatabaseMigrationTest {
 
         factory.create(v1Config).writableDatabase.close()
 
-        val v4Config = SupportSQLiteOpenHelper.Configuration.builder(context)
+        val v7Config = SupportSQLiteOpenHelper.Configuration.builder(context)
             .name(dbName)
-            .callback(object : SupportSQLiteOpenHelper.Callback(4) {
+            .callback(object : SupportSQLiteOpenHelper.Callback(7) {
                 override fun onCreate(db: SupportSQLiteDatabase) {}
 
                 override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
-                    if (oldVersion == 1 && newVersion == 4) {
+                    if (oldVersion == 1 && newVersion == 7) {
                         LockInDatabase.MIGRATION_1_2.migrate(db)
                         LockInDatabase.MIGRATION_2_3.migrate(db)
                         LockInDatabase.MIGRATION_3_4.migrate(db)
+                        LockInDatabase.MIGRATION_4_5.migrate(db)
+                        LockInDatabase.MIGRATION_5_6.migrate(db)
+                        LockInDatabase.MIGRATION_6_7.migrate(db)
                     }
                 }
             })
             .build()
 
-        val db = factory.create(v4Config).writableDatabase
+        val db = factory.create(v7Config).writableDatabase
         db.query("SELECT COUNT(*) FROM Notes WHERE title = 'Legacy'").use { cursor ->
             cursor.moveToFirst()
             assertEquals(1, cursor.getInt(0))
@@ -430,6 +817,33 @@ class LockInDatabaseMigrationTest {
         db.query("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='StudyAttempts'").use { cursor ->
             cursor.moveToFirst()
             assertEquals(1, cursor.getInt(0))
+        }
+        db.query("PRAGMA table_info('StudyStats')").use { cursor ->
+            var hasQuizSeconds = false
+            var hasAppSeconds = false
+            while (cursor.moveToNext()) {
+                when (cursor.getString(1)) {
+                    "quiz_seconds_spent" -> hasQuizSeconds = true
+                    "target_app_seconds_spent" -> hasAppSeconds = true
+                }
+            }
+            assertEquals(true, hasQuizSeconds)
+            assertEquals(true, hasAppSeconds)
+        }
+        db.query("PRAGMA table_info('Questions')").use { cursor ->
+            var hasTracePayload = false
+            var hasQuestionType = false
+            var hasAnswerPayload = false
+            while (cursor.moveToNext()) {
+                when (cursor.getString(1)) {
+                    "trace_payload" -> hasTracePayload = true
+                    "question_type" -> hasQuestionType = true
+                    "answer_payload" -> hasAnswerPayload = true
+                }
+            }
+            assertEquals(true, hasTracePayload)
+            assertEquals(true, hasQuestionType)
+            assertEquals(true, hasAnswerPayload)
         }
         db.close()
     }

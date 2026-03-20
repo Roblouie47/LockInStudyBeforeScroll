@@ -2,7 +2,7 @@ package com.lockin.app.service
 
 import android.content.Context
 import android.content.Intent
-import com.lockin.app.overlay.LockOverlayActivity
+import com.lockin.app.MainActivity
 
 object OverlayLockService {
     @Volatile
@@ -31,9 +31,11 @@ object OverlayLockService {
 
         val rule = LockedAppsStore.getRule(packageName)
 
-        val intent = Intent(context, LockOverlayActivity::class.java).apply {
+        val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                Intent.FLAG_ACTIVITY_SINGLE_TOP
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("show_lock_overlay", true)
             putExtra("locked_package", packageName)
             putExtra("required_correct_answers", rule.requiredCorrectAnswers)
             putExtra("relock_interval_minutes", rule.relockIntervalMinutes)

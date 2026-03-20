@@ -37,5 +37,11 @@ data class QuestionEntity(
     val correctOption: Int,
     val difficulty: String,
     @ColumnInfo(name = "source_file")
-    val sourceFile: String?
+    val sourceFile: String?,
+    @ColumnInfo(name = "question_type")
+    val questionType: String,
+    @ColumnInfo(name = "answer_payload")
+    val answerPayload: String?,
+    @ColumnInfo(name = "trace_payload")
+    val tracePayload: String?
 )

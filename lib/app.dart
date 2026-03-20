@@ -6,7 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'core/db/database_helper.dart';
 import 'core/i18n/app_strings.dart';
-import 'core/services/billing_service.dart';
+import 'core/services/quiz_action_ad_service.dart';
 import 'core/services/launch_metrics_service.dart';
 import 'core/services/native_channel_service.dart';
 import 'core/services/operational_event_service.dart';
@@ -54,6 +54,7 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
     with WidgetsBindingObserver {
   static const _uploadHintDismissedKey = 'upload_hint_dismissed';
   static const _guidedSetupCompletedKey = 'guided_setup_completed';
+  static const _lockRequestPollInterval = Duration(milliseconds: 1400);
 
   int _index = 0;
   bool _consumingLockRequest = false;
@@ -66,20 +67,20 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
   bool _hasQuizSets = false;
 
   List<Widget> get _screens => [
-        HomeDashboardScreen(
-          showUploadHint: _showUploadHint,
-          onTapUploadCta: _openUploadTab,
-          onStartGuidedSetup: _startGuidedSetup,
-        ),
-        StudyUploadScreen(
-          guidedMode: _guidedSetupActive,
-          onGuidedGenerateComplete: _onGuidedGenerateComplete,
-        ),
-        const NotesScreen(),
-        const LockedAppsScreen(),
-        const StatisticsScreen(),
-        const DataTrustCenterScreen(),
-      ];
+    HomeDashboardScreen(
+      showUploadHint: _showUploadHint,
+      onTapUploadCta: _openUploadTab,
+      onStartGuidedSetup: _startGuidedSetup,
+    ),
+    StudyUploadScreen(
+      guidedMode: _guidedSetupActive,
+      onGuidedGenerateComplete: _onGuidedGenerateComplete,
+    ),
+    const NotesScreen(),
+    const LockedAppsScreen(),
+    const StatisticsScreen(),
+    const DataTrustCenterScreen(),
+  ];
 
   static const List<_RootNavItem> _navItems = [
     _RootNavItem(
@@ -119,7 +120,7 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _startupStopwatch.start();
-    BillingService.initialize();
+    QuizActionAdService.initialize();
     SyncQueueService.instance.initialize();
     _loadUploadHintState();
     _loadGuidedSetupState();
@@ -151,9 +152,11 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
   }
 
   void _startLockRequestPolling() {
-    _lockRequestPoller?.cancel();
+    if (_lockRequestPoller?.isActive == true) {
+      return;
+    }
     _lockRequestPoller = Timer.periodic(
-      const Duration(milliseconds: 800),
+      _lockRequestPollInterval,
       (_) => _consumePendingLockRequest(),
     );
   }
@@ -228,8 +231,10 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
         continue;
       }
 
-      final validByContent =
-          _looksLikeValidQuizSet(file.fileName, file.extractedText);
+      final validByContent = _looksLikeValidQuizSet(
+        file.fileName,
+        file.extractedText,
+      );
       if (validByContent) {
         return true;
       }
@@ -410,6 +415,18 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
       final packageName = (payload['lockedPackage'] as String?) ?? '';
       final requiredCorrectAnswers =
           (payload['requiredCorrectAnswers'] as int?) ?? 3;
+      final relockIntervalMinutes =
+          (payload['relockIntervalMinutes'] as int?) ?? 10;
+      final quizTypeIds =
+          (payload['quizTypes'] as List<dynamic>? ?? const <dynamic>[])
+              .map((value) => value.toString().trim().toLowerCase())
+              .where((value) => value.isNotEmpty)
+              .toList(growable: false);
+      final sourceFiles =
+          (payload['sourceFiles'] as List<dynamic>? ?? const <dynamic>[])
+              .map((value) => value.toString().trim())
+              .where((value) => value.isNotEmpty)
+              .toList(growable: false);
 
       if (packageName.isEmpty) {
         return;
@@ -428,6 +445,10 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
           builder: (_) => QuizUnlockScreen(
             packageName: packageName,
             requiredCorrectAnswers: requiredCorrectAnswers,
+            initialUnlockIntervalMinutes: relockIntervalMinutes,
+            initialSourceFiles: sourceFiles,
+            initialQuizTypeIds: quizTypeIds,
+            enforceAssignedQuiz: true,
           ),
           fullscreenDialog: true,
         ),
@@ -440,18 +461,15 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: IndexedStack(
-        index: _index,
-        children: _screens,
-      ),
+      body: IndexedStack(index: _index, children: _screens),
       bottomNavigationBar: SafeArea(
         top: false,
         child: Container(
-          height: 108,
+          height: 96,
           color: const Color(0xFFF1EEF7),
-          padding: const EdgeInsets.fromLTRB(8, 8, 8, 10),
+          padding: const EdgeInsets.fromLTRB(10, 6, 10, 8),
           child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               for (var i = 0; i < _navItems.length; i++)
                 Expanded(
@@ -486,38 +504,51 @@ class _BottomNavItem extends StatelessWidget {
     const unselectedColor = Color(0xFF4A4957);
 
     return InkWell(
-      borderRadius: BorderRadius.circular(22),
+      borderRadius: BorderRadius.circular(20),
       onTap: onTap,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 2),
+        padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 2),
         child: Column(
-          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Container(
-              width: 104,
-              height: 58,
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeOutCubic,
+              width: selected ? 74 : 68,
+              height: 42,
               decoration: BoxDecoration(
                 color: selected ? const Color(0xFFE5E1F4) : Colors.transparent,
-                borderRadius: BorderRadius.circular(22),
+                borderRadius: BorderRadius.circular(18),
+                boxShadow: selected
+                    ? [
+                        BoxShadow(
+                          color: const Color(
+                            0xFF2C2A3A,
+                          ).withValues(alpha: 0.08),
+                          blurRadius: 12,
+                          offset: const Offset(0, 4),
+                        ),
+                      ]
+                    : null,
               ),
               alignment: Alignment.center,
               child: Icon(
                 selected ? item.selectedIcon : item.icon,
-                size: 36,
+                size: 26,
                 color: selected ? selectedColor : unselectedColor,
               ),
             ),
-            const SizedBox(height: 6),
-            Text(
-              item.label,
-              maxLines: 2,
-              textAlign: TextAlign.center,
+            const SizedBox(height: 5),
+            AnimatedDefaultTextStyle(
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeOutCubic,
               style: TextStyle(
-                height: 1.1,
-                fontSize: 17,
+                height: 1.05,
+                fontSize: 12.5,
                 fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                 color: selected ? selectedColor : unselectedColor,
               ),
+              child: Text(item.label, maxLines: 2, textAlign: TextAlign.center),
             ),
           ],
         ),

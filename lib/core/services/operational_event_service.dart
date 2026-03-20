@@ -38,7 +38,9 @@ class OperationalEventService {
         : recent;
     await prefs.setStringList(_recentEventsKey, trimmed);
 
-    debugPrint('[ops_event] ${jsonEncode(payload)}');
+    if (kDebugMode) {
+      debugPrint('[ops_event] ${jsonEncode(payload)}');
+    }
   }
 
   static Future<Map<String, int>> getEventCounts() async {

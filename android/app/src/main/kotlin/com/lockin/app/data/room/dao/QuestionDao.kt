@@ -49,7 +49,10 @@ interface QuestionDao {
                 option_d = :optionD,
                 correct_option = :correctOption,
                 difficulty = :difficulty,
-                source_file = :sourceFile
+                source_file = :sourceFile,
+                question_type = :questionType,
+                answer_payload = :answerPayload,
+                trace_payload = :tracePayload
             WHERE id = :id
             """
         )
@@ -62,7 +65,10 @@ interface QuestionDao {
             optionD: String,
             correctOption: Int,
             difficulty: String,
-            sourceFile: String?
+            sourceFile: String?,
+            questionType: String,
+            answerPayload: String?,
+            tracePayload: String?
         ): Int
 
         @Query("UPDATE Questions SET source_file = :newFileName WHERE source_file = :oldFileName")

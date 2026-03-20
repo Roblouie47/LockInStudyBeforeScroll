@@ -8,8 +8,24 @@ import '../../../../core/models/models.dart';
 import '../../../../core/repositories/local_first_repository.dart';
 import '../../../../core/widgets/modern_toast.dart';
 
+class NotesReviewScreen extends StatelessWidget {
+  const NotesReviewScreen({super.key, this.initialSearchQuery});
+
+  final String? initialSearchQuery;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Review Notes')),
+      body: NotesScreen(initialSearchQuery: initialSearchQuery),
+    );
+  }
+}
+
 class NotesScreen extends StatefulWidget {
-  const NotesScreen({super.key});
+  const NotesScreen({super.key, this.initialSearchQuery});
+
+  final String? initialSearchQuery;
 
   @override
   State<NotesScreen> createState() => _NotesScreenState();
@@ -44,6 +60,10 @@ class _NotesScreenState extends State<NotesScreen> {
   @override
   void initState() {
     super.initState();
+    final initialSearch = widget.initialSearchQuery?.trim() ?? '';
+    if (initialSearch.isNotEmpty) {
+      _searchController.text = initialSearch;
+    }
     _loadInitialState();
     _titleController.addListener(_scheduleDraftSave);
     _contentController.addListener(_scheduleDraftSave);
@@ -66,11 +86,7 @@ class _NotesScreenState extends State<NotesScreen> {
 
   Future<void> _loadInitialState() async {
     setState(() => _isLoading = true);
-    await Future.wait([
-      _loadNotes(),
-      _loadPinnedIds(),
-      _restoreDraft(),
-    ]);
+    await Future.wait([_loadNotes(), _loadPinnedIds(), _restoreDraft()]);
     if (!mounted) {
       return;
     }
@@ -117,7 +133,7 @@ class _NotesScreenState extends State<NotesScreen> {
     }
     if (error is StateError) {
       if (error.message == 'NOTE_UPDATE_FAILED') {
-        return 'Could not update note because the original note was not found. Refresh notes and retry.';
+        return 'Could not update the note. Refresh and try again.';
       }
       return 'Could not $label note right now. Please retry.';
     }
@@ -133,9 +149,7 @@ class _NotesScreenState extends State<NotesScreen> {
     setState(() {
       _pinnedIds
         ..clear()
-        ..addAll(
-          values.map(int.tryParse).whereType<int>(),
-        );
+        ..addAll(values.map(int.tryParse).whereType<int>());
     });
   }
 
@@ -191,7 +205,8 @@ class _NotesScreenState extends State<NotesScreen> {
 
     if (title.isEmpty || content.isEmpty) {
       setState(() {
-        _saveErrorMessage = 'Title and note content are required before saving.';
+        _saveErrorMessage =
+            'Title and note content are required before saving.';
       });
       ModernToast.show(
         context,
@@ -239,8 +254,9 @@ class _NotesScreenState extends State<NotesScreen> {
       }
       ModernToast.show(
         context,
-        message:
-            wasEditing ? 'Note saved successfully.' : 'Note saved successfully.',
+        message: wasEditing
+            ? 'Note saved successfully.'
+            : 'Note saved successfully.',
         type: ToastType.success,
       );
     } catch (e) {
@@ -340,7 +356,7 @@ class _NotesScreenState extends State<NotesScreen> {
         return AlertDialog(
           title: const Text('Delete selected notes?'),
           content: Text(
-            'Are you sure you want to delete $selectedCount note${selectedCount == 1 ? '' : 's'}? This action cannot be undone.',
+            'Delete $selectedCount note${selectedCount == 1 ? '' : 's'}? This cannot be undone.',
           ),
           actions: [
             TextButton(
@@ -401,7 +417,7 @@ class _NotesScreenState extends State<NotesScreen> {
     ModernToast.show(
       context,
       message:
-          'Deleted $deletedCount note${deletedCount == 1 ? '' : 's'}; ${failedIds.length} failed. Retry deletion for remaining selected notes.',
+          'Deleted $deletedCount note${deletedCount == 1 ? '' : 's'}; ${failedIds.length} failed. Try again for the rest.',
       type: ToastType.error,
       duration: const Duration(milliseconds: 2800),
     );
@@ -518,8 +534,9 @@ class _NotesScreenState extends State<NotesScreen> {
         context: context,
         isScrollControlled: true,
         shape: const RoundedRectangleBorder(
-          borderRadius:
-              BorderRadius.vertical(top: Radius.circular(_cardRadius)),
+          borderRadius: BorderRadius.vertical(
+            top: Radius.circular(_cardRadius),
+          ),
         ),
         builder: (context) {
           final theme = Theme.of(context);
@@ -595,8 +612,12 @@ class _NotesScreenState extends State<NotesScreen> {
 
               return SafeArea(
                 child: Padding(
-                  padding: EdgeInsets.fromLTRB(16, 12, 16,
-                      16 + MediaQuery.of(context).viewInsets.bottom),
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    12,
+                    16,
+                    16 + MediaQuery.of(context).viewInsets.bottom,
+                  ),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -677,12 +698,13 @@ class _NotesScreenState extends State<NotesScreen> {
                           Expanded(
                             child: OutlinedButton.icon(
                               onPressed: isEditing
-                                  ? () =>
-                                      setSheetState(() => isEditing = false)
+                                  ? () => setSheetState(() => isEditing = false)
                                   : () => _copyNote(note),
-                              icon: Icon(isEditing
-                                  ? Icons.close_rounded
-                                  : Icons.content_copy_rounded),
+                              icon: Icon(
+                                isEditing
+                                    ? Icons.close_rounded
+                                    : Icons.content_copy_rounded,
+                              ),
                               label: Text(isEditing ? 'Cancel' : 'Copy'),
                               style: OutlinedButton.styleFrom(
                                 minimumSize: const Size(0, _buttonHeight),
@@ -695,15 +717,20 @@ class _NotesScreenState extends State<NotesScreen> {
                               onPressed: isUpdating
                                   ? null
                                   : (isEditing
-                                      ? saveInline
-                                      : () =>
-                                          setSheetState(() => isEditing = true)),
-                              icon: Icon(isEditing
-                                  ? Icons.save_rounded
-                                  : Icons.edit_note_rounded),
-                              label: Text(isEditing
-                                  ? (isUpdating ? 'Saving...' : 'Save')
-                                  : 'Edit'),
+                                        ? saveInline
+                                        : () => setSheetState(
+                                            () => isEditing = true,
+                                          )),
+                              icon: Icon(
+                                isEditing
+                                    ? Icons.save_rounded
+                                    : Icons.edit_note_rounded,
+                              ),
+                              label: Text(
+                                isEditing
+                                    ? (isUpdating ? 'Saving...' : 'Save')
+                                    : 'Edit',
+                              ),
                               style: FilledButton.styleFrom(
                                 minimumSize: const Size(0, _buttonHeight),
                               ),
@@ -746,10 +773,7 @@ class _NotesScreenState extends State<NotesScreen> {
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.all(16),
           children: [
-            Text(
-              'Notes',
-              style: theme.textTheme.titleLarge,
-            ),
+            Text('Notes', style: theme.textTheme.titleLarge),
             const SizedBox(height: 8),
             Text(
               'Capture, pin, search, and revise study notes quickly.',
@@ -834,41 +858,6 @@ class _NotesScreenState extends State<NotesScreen> {
               ],
             ),
             const SizedBox(height: 12),
-            if (_isSelectionMode) ...[
-              Card(
-                elevation: 0,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(_cardRadius),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          '${_selectedNoteIds.length} selected',
-                          style: theme.textTheme.titleSmall,
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: 'Delete selected notes',
-                        onPressed: _confirmDeleteSelectedNotes,
-                        icon: const Icon(Icons.delete_rounded),
-                      ),
-                      IconButton(
-                        tooltip: 'Cancel selection',
-                        onPressed: _clearSelectionMode,
-                        icon: const Icon(Icons.close_rounded),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-            ],
             Card(
               elevation: 0,
               shape: RoundedRectangleBorder(
@@ -918,10 +907,7 @@ class _NotesScreenState extends State<NotesScreen> {
                       ),
                     ),
                     const SizedBox(height: 10),
-                    Text(
-                      'Quick templates',
-                      style: theme.textTheme.labelLarge,
-                    ),
+                    Text('Quick templates', style: theme.textTheme.labelLarge),
                     const SizedBox(height: 6),
                     Wrap(
                       spacing: 8,
@@ -985,11 +971,13 @@ class _NotesScreenState extends State<NotesScreen> {
                           child: FilledButton.icon(
                             onPressed: _isSaving ? null : _saveNote,
                             icon: const Icon(Icons.save_rounded),
-                            label: Text(_isSaving
-                                ? 'Saving...'
-                                : (_editingNoteId == null
-                                    ? 'Save note'
-                                    : 'Update note')),
+                            label: Text(
+                              _isSaving
+                                  ? 'Saving...'
+                                  : (_editingNoteId == null
+                                        ? 'Save note'
+                                        : 'Update note'),
+                            ),
                             style: FilledButton.styleFrom(
                               minimumSize: const Size(0, _buttonHeight),
                             ),
@@ -1017,18 +1005,101 @@ class _NotesScreenState extends State<NotesScreen> {
             const SizedBox(height: 12),
             Row(
               children: [
-                Text(
-                  'Your Notes',
-                  style: theme.textTheme.titleMedium,
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Your Notes', style: theme.textTheme.titleMedium),
+                      if (_isSelectionMode)
+                        Text(
+                          'Selection mode active',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.primary,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
                 const SizedBox(width: 8),
-                Text(
-                  '${visible.length}',
-                  style: theme.textTheme.bodySmall,
-                ),
+                Text('${visible.length}', style: theme.textTheme.bodySmall),
               ],
             ),
             const SizedBox(height: 8),
+            AnimatedSwitcher(
+              duration: const Duration(milliseconds: 220),
+              switchInCurve: Curves.easeOut,
+              switchOutCurve: Curves.easeIn,
+              child: !_isSelectionMode
+                  ? const SizedBox.shrink()
+                  : Card(
+                      key: const ValueKey<String>('notes-selection-toolbar'),
+                      elevation: 0,
+                      color: theme.colorScheme.secondaryContainer.withValues(
+                        alpha: 0.7,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(_cardRadius),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 12,
+                        ),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 36,
+                              height: 36,
+                              decoration: BoxDecoration(
+                                color: theme.colorScheme.primary.withValues(
+                                  alpha: 0.12,
+                                ),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              alignment: Alignment.center,
+                              child: Icon(
+                                Icons.checklist_rounded,
+                                color: theme.colorScheme.primary,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    '${_selectedNoteIds.length} selected',
+                                    style: theme.textTheme.titleSmall?.copyWith(
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  Text(
+                                    'Delete notes or clear the current selection.',
+                                    style: theme.textTheme.bodySmall,
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            FilledButton.tonalIcon(
+                              onPressed: _confirmDeleteSelectedNotes,
+                              icon: const Icon(Icons.delete_rounded),
+                              label: const Text('Delete'),
+                            ),
+                            const SizedBox(width: 4),
+                            IconButton(
+                              tooltip: 'Cancel selection',
+                              onPressed: _clearSelectionMode,
+                              icon: const Icon(Icons.close_rounded),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+            ),
+            if (_isSelectionMode) const SizedBox(height: 10),
             if (_isLoading)
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 40),
@@ -1042,31 +1113,38 @@ class _NotesScreenState extends State<NotesScreen> {
                 ),
                 child: const Padding(
                   padding: EdgeInsets.all(14),
-                  child:
-                      Text('No notes found. Create a note or change filters.'),
+                  child: Text(
+                    'No notes found. Create a note or change filters.',
+                  ),
                 ),
               )
             else
               ...visible.map((note) {
                 final noteId = note.id;
                 final pinned = noteId != null && _pinnedIds.contains(noteId);
-                final selected = noteId != null && _selectedNoteIds.contains(noteId);
+                final selected =
+                    noteId != null && _selectedNoteIds.contains(noteId);
                 return Card(
                   elevation: 0,
                   margin: const EdgeInsets.only(bottom: 10),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(_cardRadius),
                     side: selected
-                        ? BorderSide(color: theme.colorScheme.primary, width: 1.4)
+                        ? BorderSide(
+                            color: theme.colorScheme.primary,
+                            width: 1.4,
+                          )
                         : BorderSide.none,
                   ),
                   color: selected
-                      ? theme.colorScheme.primaryContainer.withValues(alpha: 0.5)
+                      ? theme.colorScheme.primaryContainer.withValues(
+                          alpha: 0.5,
+                        )
                       : null,
                   child: ListTile(
                     selected: selected,
-                    selectedTileColor:
-                        theme.colorScheme.primaryContainer.withValues(alpha: 0.45),
+                    selectedTileColor: theme.colorScheme.primaryContainer
+                        .withValues(alpha: 0.45),
                     onLongPress: () {
                       if (_isSelectionMode) {
                         _toggleNoteSelection(note);

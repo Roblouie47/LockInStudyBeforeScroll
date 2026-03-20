@@ -1,3 +1,7 @@
+import 'dart:convert';
+
+import '../smart_quiz/smart_quiz_models.dart';
+
 class NoteModel {
   NoteModel({
     this.id,
@@ -39,11 +43,14 @@ class QuestionModel {
     this.id,
     required this.noteId,
     required this.question,
-    required this.options,
+    required List<String> options,
     required this.correctIndex,
     this.difficulty = 'medium',
     this.sourceFile,
-  });
+    this.traceability,
+    this.questionTypeId,
+    this.answerPayload,
+  }) : options = _normalizedOptions(options);
 
   final int? id;
   final int noteId;
@@ -52,23 +59,209 @@ class QuestionModel {
   final int correctIndex;
   final String difficulty;
   final String? sourceFile;
+  final QuizSourceTraceModel? traceability;
+  final String? questionTypeId;
+  final Map<String, Object?>? answerPayload;
+
+  static List<String> _normalizedOptions(List<String> options) {
+    final normalized = List<String>.from(
+      options.map((option) => option.trimRight()),
+      growable: true,
+    );
+    while (normalized.length < 4) {
+      normalized.add('');
+    }
+    return normalized.take(4).toList(growable: false);
+  }
+
+  List<String> get nonEmptyOptions => options
+      .map((option) => option.trim())
+      .where((option) => option.isNotEmpty)
+      .toList(growable: false);
+
+  List<int> get correctIndices {
+    final raw = answerPayload?['correct_indices'];
+    if (raw is List) {
+      final indices =
+          raw
+              .map(
+                (value) =>
+                    value is num ? value.toInt() : int.tryParse('$value'),
+              )
+              .whereType<int>()
+              .where((value) => value >= 0 && value < options.length)
+              .toSet()
+              .toList(growable: false)
+            ..sort();
+      if (indices.isNotEmpty) {
+        return indices;
+      }
+    }
+    return correctIndex >= 0 && correctIndex < options.length
+        ? [correctIndex]
+        : const <int>[];
+  }
+
+  String? get flashcardFront => answerPayload?['flashcard_front'] as String?;
+
+  String? get flashcardBack => answerPayload?['flashcard_back'] as String?;
+
+  List<String> get acceptableAnswers {
+    final values = <String>{};
+    final raw = answerPayload?['acceptable_answers'];
+    if (raw is List) {
+      for (final value in raw) {
+        final normalized = '$value'.trim();
+        if (normalized.isNotEmpty) {
+          values.add(normalized);
+        }
+      }
+    }
+    if (values.isEmpty &&
+        correctIndex >= 0 &&
+        correctIndex < options.length &&
+        options[correctIndex].trim().isNotEmpty) {
+      values.add(options[correctIndex].trim());
+    }
+    return values.toList(growable: false);
+  }
+
+  String? get evaluationReferenceAnswer {
+    final fromPayload =
+        (answerPayload?['reference_answer'] as String?)?.trim() ??
+        (answerPayload?['expected_answer'] as String?)?.trim() ??
+        (answerPayload?['sample_answer'] as String?)?.trim();
+    if (fromPayload != null && fromPayload.isNotEmpty) {
+      return fromPayload;
+    }
+    if (correctIndex >= 0 &&
+        correctIndex < options.length &&
+        options[correctIndex].trim().isNotEmpty) {
+      return options[correctIndex].trim();
+    }
+    return null;
+  }
+
+  List<String> get evaluationKeywords {
+    final raw = answerPayload?['expected_keywords'];
+    if (raw is List) {
+      return raw
+          .map((value) => '$value'.trim())
+          .where((value) => value.isNotEmpty)
+          .toList(growable: false);
+    }
+    return const <String>[];
+  }
+
+  List<Map<String, String>> get matchingPairs {
+    final raw = answerPayload?['matching_pairs'];
+    if (raw is List) {
+      return raw
+          .whereType<Map>()
+          .map(
+            (entry) => <String, String>{
+              'left': '${entry['left'] ?? ''}'.trim(),
+              'right': '${entry['right'] ?? ''}'.trim(),
+            },
+          )
+          .where(
+            (entry) => entry['left']!.isNotEmpty && entry['right']!.isNotEmpty,
+          )
+          .toList(growable: false);
+    }
+    return const <Map<String, String>>[];
+  }
+
+  List<String> get matchingLeftItems {
+    final fromPairs = matchingPairs
+        .map((entry) => entry['left']!)
+        .toList(growable: false);
+    if (fromPairs.isNotEmpty) {
+      return fromPairs;
+    }
+    final raw = answerPayload?['left_items'];
+    if (raw is List) {
+      return raw
+          .map((value) => '$value'.trim())
+          .where((value) => value.isNotEmpty)
+          .toList(growable: false);
+    }
+    return const <String>[];
+  }
+
+  List<String> get matchingRightItems {
+    final fromPairs = matchingPairs
+        .map((entry) => entry['right']!)
+        .toSet()
+        .toList(growable: false);
+    if (fromPairs.isNotEmpty) {
+      return fromPairs;
+    }
+    final raw = answerPayload?['right_items'];
+    if (raw is List) {
+      return raw
+          .map((value) => '$value'.trim())
+          .where((value) => value.isNotEmpty)
+          .toList(growable: false);
+    }
+    return nonEmptyOptions;
+  }
 
   Map<String, Object?> toMap() {
+    final paddedOptions = List<String>.from(options.take(4), growable: true);
+    while (paddedOptions.length < 4) {
+      paddedOptions.add('');
+    }
     return {
       'id': id,
       'note_id': noteId,
       'question_text': question,
-      'option_a': options[0],
-      'option_b': options[1],
-      'option_c': options[2],
-      'option_d': options[3],
+      'option_a': paddedOptions[0],
+      'option_b': paddedOptions[1],
+      'option_c': paddedOptions[2],
+      'option_d': paddedOptions[3],
       'correct_option': correctIndex,
       'difficulty': difficulty,
       'source_file': sourceFile,
+      'trace_payload': traceability == null
+          ? null
+          : jsonEncode(traceability!.toMap()),
+      'question_type': questionTypeId,
+      'answer_payload': answerPayload == null
+          ? null
+          : jsonEncode(answerPayload),
     };
   }
 
   factory QuestionModel.fromMap(Map<String, Object?> map) {
+    QuizSourceTraceModel? traceability;
+    Map<String, Object?>? answerPayload;
+    final tracePayload = map['trace_payload'];
+    if (tracePayload is String && tracePayload.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(tracePayload);
+        if (decoded is Map<String, dynamic>) {
+          traceability = QuizSourceTraceModel.fromMap(
+            Map<String, Object?>.from(decoded),
+          );
+        }
+      } catch (_) {}
+    } else if (tracePayload is Map) {
+      traceability = QuizSourceTraceModel.fromMap(
+        Map<String, Object?>.from(tracePayload),
+      );
+    }
+    final rawAnswerPayload = map['answer_payload'];
+    if (rawAnswerPayload is String && rawAnswerPayload.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawAnswerPayload);
+        if (decoded is Map<String, dynamic>) {
+          answerPayload = Map<String, Object?>.from(decoded);
+        }
+      } catch (_) {}
+    } else if (rawAnswerPayload is Map) {
+      answerPayload = Map<String, Object?>.from(rawAnswerPayload);
+    }
     return QuestionModel(
       id: map['id'] as int?,
       noteId: map['note_id'] as int,
@@ -82,6 +275,9 @@ class QuestionModel {
       correctIndex: map['correct_option'] as int,
       difficulty: (map['difficulty'] as String?) ?? 'medium',
       sourceFile: map['source_file'] as String?,
+      traceability: traceability,
+      questionTypeId: map['question_type'] as String?,
+      answerPayload: answerPayload,
     );
   }
 }
@@ -168,6 +364,8 @@ class StudyStatModel {
     required this.questionsCorrect,
     required this.distractionSecondsPrevented,
     required this.streak,
+    this.quizSecondsSpent = 0,
+    this.targetAppSecondsSpent = 0,
   });
 
   final int? id;
@@ -176,6 +374,24 @@ class StudyStatModel {
   final int questionsCorrect;
   final int distractionSecondsPrevented;
   final int streak;
+  final int quizSecondsSpent;
+  final int targetAppSecondsSpent;
+
+  int get totalTrackedUsageSeconds => quizSecondsSpent + targetAppSecondsSpent;
+
+  double get quizUsageShare {
+    if (totalTrackedUsageSeconds <= 0) {
+      return 0;
+    }
+    return quizSecondsSpent / totalTrackedUsageSeconds;
+  }
+
+  double get targetAppUsageShare {
+    if (totalTrackedUsageSeconds <= 0) {
+      return 0;
+    }
+    return targetAppSecondsSpent / totalTrackedUsageSeconds;
+  }
 }
 
 class DifficultyAnalyticsModel {
@@ -194,6 +410,100 @@ class DifficultyAnalyticsModel {
       return 0;
     }
     return correctAttempts / totalAttempts;
+  }
+}
+
+class MissedQuizReviewModel {
+  MissedQuizReviewModel({
+    required this.id,
+    required this.question,
+    required this.options,
+    required this.correctAnswer,
+    required this.questionTypeId,
+    required this.difficulty,
+    required this.attempts,
+    required this.correctAttempts,
+    required this.missedAttempts,
+    required this.topics,
+    this.lastUserAnswer,
+    this.sourceFile,
+    this.lastAttemptAt,
+    this.lastMissedAt,
+  });
+
+  final String id;
+  final String question;
+  final List<String> options;
+  final String correctAnswer;
+  final String questionTypeId;
+  final String difficulty;
+  final int attempts;
+  final int correctAttempts;
+  final int missedAttempts;
+  final List<String> topics;
+  final String? lastUserAnswer;
+  final String? sourceFile;
+  final DateTime? lastAttemptAt;
+  final DateTime? lastMissedAt;
+
+  double get accuracy => attempts == 0 ? 0 : correctAttempts / attempts;
+
+  Map<String, Object?> toMap() {
+    return {
+      'id': id,
+      'question': question,
+      'options': options,
+      'correct_answer': correctAnswer,
+      'question_type_id': questionTypeId,
+      'difficulty': difficulty,
+      'attempts': attempts,
+      'correct_attempts': correctAttempts,
+      'missed_attempts': missedAttempts,
+      'topics': topics,
+      'last_user_answer': lastUserAnswer,
+      'source_file': sourceFile,
+      'last_attempt_at_ms': lastAttemptAt?.millisecondsSinceEpoch,
+      'last_missed_at_ms': lastMissedAt?.millisecondsSinceEpoch,
+    };
+  }
+
+  factory MissedQuizReviewModel.fromMap(Map<String, Object?> map) {
+    final rawOptions = map['options'];
+    final rawTopics = map['topics'];
+    return MissedQuizReviewModel(
+      id: '${map['id'] ?? ''}',
+      question: '${map['question'] ?? ''}',
+      options: rawOptions is List
+          ? rawOptions
+                .map((value) => '$value'.trim())
+                .where((value) => value.isNotEmpty)
+                .toList(growable: false)
+          : const <String>[],
+      correctAnswer: '${map['correct_answer'] ?? ''}',
+      questionTypeId: '${map['question_type_id'] ?? ''}',
+      difficulty: '${map['difficulty'] ?? 'medium'}',
+      attempts: (map['attempts'] as num?)?.toInt() ?? 0,
+      correctAttempts: (map['correct_attempts'] as num?)?.toInt() ?? 0,
+      missedAttempts: (map['missed_attempts'] as num?)?.toInt() ?? 0,
+      topics: rawTopics is List
+          ? rawTopics
+                .map((value) => '$value'.trim())
+                .where((value) => value.isNotEmpty)
+                .toList(growable: false)
+          : const <String>[],
+      lastUserAnswer: (map['last_user_answer'] as String?)?.trim(),
+      sourceFile: (map['source_file'] as String?)?.trim(),
+      lastAttemptAt: (map['last_attempt_at_ms'] as num?) == null
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(
+              (map['last_attempt_at_ms'] as num).toInt(),
+            ),
+      lastMissedAt: (map['last_missed_at_ms'] as num?) == null
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(
+              (map['last_missed_at_ms'] as num).toInt(),
+            ),
+    );
   }
 }
 
@@ -369,8 +679,12 @@ class SyncQueueItem {
       id: (map['id'] as String?) ?? '',
       entityType: (map['entity_type'] as String?) ?? 'unknown',
       action: (map['action'] as String?) ?? 'upsert',
-      payload: Map<String, dynamic>.from((map['payload'] as Map?) ?? <String, dynamic>{}),
-      createdAt: DateTime.tryParse((map['created_at'] as String?) ?? '') ?? DateTime.now(),
+      payload: Map<String, dynamic>.from(
+        (map['payload'] as Map?) ?? <String, dynamic>{},
+      ),
+      createdAt:
+          DateTime.tryParse((map['created_at'] as String?) ?? '') ??
+          DateTime.now(),
       retryCount: (map['retry_count'] as int?) ?? 0,
     );
   }

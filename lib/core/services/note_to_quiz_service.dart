@@ -1,10 +1,11 @@
 import '../db/database_helper.dart';
 import '../models/models.dart';
 import '../models/quiz_type.dart';
+import '../smart_quiz/smart_quiz_models.dart';
 import 'file_text_extraction_service.dart';
 import 'local_ai_quiz_service.dart';
-import 'native_channel_service.dart';
 import 'operational_event_service.dart';
+import 'quiz_generation_mode_service.dart';
 import 'quiz_generator_service.dart';
 
 class NoteToQuizResult {
@@ -14,6 +15,8 @@ class NoteToQuizResult {
     required this.extractedText,
     required this.reportCard,
     required this.evidence,
+    required this.execution,
+    required this.preview,
   });
 
   final int noteId;
@@ -21,6 +24,8 @@ class NoteToQuizResult {
   final String extractedText;
   final QuizGenerationReportCard reportCard;
   final List<QuizQuestionEvidence> evidence;
+  final QuizGenerationExecution execution;
+  final SmartQuizPreview preview;
 }
 
 class QuizGenerationReportCard {
@@ -73,6 +78,7 @@ class QuizGenerationConfig {
     this.aiOnlyMode = false,
     this.quizTypes = const <QuizType>{},
     this.questionCountByType = const <QuizType, int>{},
+    this.preparedPreview,
   });
 
   final String title;
@@ -83,11 +89,54 @@ class QuizGenerationConfig {
   final bool aiOnlyMode;
   final Set<QuizType> quizTypes;
   final Map<QuizType, int> questionCountByType;
+  final SmartQuizPreview? preparedPreview;
+}
+
+class QuizGenerationExecution {
+  const QuizGenerationExecution({
+    required this.mode,
+    required this.deviceOnline,
+    required this.aiAvailable,
+    required this.statusLabel,
+    required this.statusMessage,
+  });
+
+  final QuizGenerationMode mode;
+  final bool deviceOnline;
+  final bool aiAvailable;
+  final String statusLabel;
+  final String statusMessage;
+
+  bool get usesOfflineExtraction =>
+      mode == QuizGenerationMode.offlineExtraction;
+}
+
+class _SafeTopUpBlank {
+  const _SafeTopUpBlank({
+    required this.answer,
+    required this.maskedLine,
+    required this.confidence,
+  });
+
+  final String answer;
+  final String maskedLine;
+  final double confidence;
+}
+
+class _StructuredDefinitionParts {
+  const _StructuredDefinitionParts({
+    required this.term,
+    required this.definition,
+    required this.confidence,
+  });
+
+  final String term;
+  final String definition;
+  final double confidence;
 }
 
 class NoteToQuizService {
   static const int _minimumQuestionCount = 10;
-  static const double _qualityThreshold = 0.62;
   static const double _relevanceHardFailThreshold = 0.22;
   static const int _minimumWordCount = 70;
   static const int _minimumDistinctTerms = 20;
@@ -96,14 +145,14 @@ class NoteToQuizService {
   NoteToQuizService({
     DatabaseHelper? db,
     QuizGeneratorService? generator,
-      LocalAiQuizService? localAi,
-  })  : _db = db ?? DatabaseHelper.instance,
-      _generator = generator ?? QuizGeneratorService(),
-      _localAi = localAi ?? const LocalAiQuizService();
+    LocalAiQuizService? localAi,
+  }) : _db = db ?? DatabaseHelper.instance,
+       _generator = generator ?? QuizGeneratorService(),
+       _localAi = localAi ?? const LocalAiQuizService();
 
   final DatabaseHelper _db;
   final QuizGeneratorService _generator;
-    final LocalAiQuizService _localAi;
+  final LocalAiQuizService _localAi;
 
   Future<NoteToQuizResult> createQuestionsAndSave({
     required String title,
@@ -140,28 +189,40 @@ class NoteToQuizService {
     final aiOnlyMode = config.aiOnlyMode;
     final quizTypes = config.quizTypes;
     final questionCountByType = config.questionCountByType;
+    final preparedPreview = config.preparedPreview;
 
     final inputText = (rawNoteText ?? '').trim();
 
     String content = inputText;
     if (content.isEmpty && filePath != null && filePath.trim().isNotEmpty) {
-      content =
-          await FileTextExtractionService.extractTextFromFile(filePath.trim());
+      content = await FileTextExtractionService.extractTextFromFile(
+        filePath.trim(),
+      );
     }
 
     if (content.trim().isEmpty) {
       await OperationalEventService.logEvent(
         'quiz_generation_failed',
-        fields: {
-          'reason': 'empty_source_content',
-          'ai_only_mode': aiOnlyMode,
-        },
+        fields: {'reason': 'empty_source_content', 'ai_only_mode': aiOnlyMode},
       );
       throw StateError('No text content found to generate questions.');
     }
 
+    final availability = await QuizGenerationModeService.resolve(
+      localAi: _localAi,
+    );
+    final execution = QuizGenerationExecution(
+      mode: aiOnlyMode ? QuizGenerationMode.aiAssisted : availability.mode,
+      deviceOnline: availability.isOnline,
+      aiAvailable: availability.aiAvailable,
+      statusLabel: aiOnlyMode ? 'AI-only mode' : availability.statusLabel,
+      statusMessage: aiOnlyMode
+          ? 'AI-only mode needs GPT4All to be available.'
+          : availability.statusMessage,
+    );
+
     try {
-      _assertSourceQuality(content);
+      _assertSourceQuality(content, allowStructuredOfflineFallback: true);
     } on StateError catch (e) {
       await OperationalEventService.logEvent(
         'quiz_generation_failed',
@@ -169,13 +230,16 @@ class NoteToQuizService {
           'reason': 'source_quality_gate',
           'message': e.message,
           'ai_only_mode': aiOnlyMode,
+          'mode': availability.mode.name,
         },
       );
       rethrow;
     }
 
     final sourceType = _resolveSourceType(
-        filePath: filePath, hasRawText: inputText.isNotEmpty);
+      filePath: filePath,
+      hasRawText: inputText.isNotEmpty,
+    );
     final normalizedDifficulty = exactMode ? 'exact' : difficulty.toLowerCase();
     final normalizedQuizTypes = quizTypes.isEmpty ? allQuizTypes() : quizTypes;
     final normalizedQuestionCountByType = {
@@ -183,10 +247,13 @@ class NoteToQuizService {
         if (normalizedQuizTypes.contains(entry.key) && entry.value > 0)
           entry.key: entry.value.clamp(1, 100),
     };
-    final requestedTotal = normalizedQuestionCountByType.values
-        .fold<int>(0, (sum, value) => sum + value);
-    final requiredQuestionCount =
-        requestedTotal > 0 ? requestedTotal : _minimumQuestionCount;
+    final requestedTotal = normalizedQuestionCountByType.values.fold<int>(
+      0,
+      (sum, value) => sum + value,
+    );
+    final requiredQuestionCount = requestedTotal > 0
+        ? requestedTotal
+        : _minimumQuestionCount;
     final sourceFileName = _extractFileName(filePath);
 
     await OperationalEventService.logEvent(
@@ -197,6 +264,9 @@ class NoteToQuizService {
         'target_count': requiredQuestionCount,
         'quiz_type_count': normalizedQuizTypes.length,
         'has_source_file': sourceFileName != null,
+        'generation_mode': execution.mode.name,
+        'device_online': execution.deviceOnline,
+        'ai_available': execution.aiAvailable,
       },
     );
 
@@ -228,127 +298,99 @@ class NoteToQuizService {
     );
 
     var questions = <QuestionModel>[];
-    final localAiGenerated = await _localAi.generateQuestions(
-      noteId: noteId,
-      noteText: content,
-      allNotesContext: allNotesContext,
-      targetCount: requiredQuestionCount + 2,
-      difficulty: normalizedDifficulty,
-      quizTypes: normalizedQuizTypes,
-      questionCountByType: normalizedQuestionCountByType,
-      sourceFile: sourceFileName,
-    );
+    var aiValid = false;
+    final shouldAttemptAi = aiOnlyMode;
+    final smartPreview =
+        preparedPreview ??
+        _generator.buildPreviewSync(
+          noteText: content,
+          targetCount: requiredQuestionCount + 2,
+          quizTypes: normalizedQuizTypes,
+          difficulty: normalizedDifficulty,
+          preserveSourceWording: true,
+        );
 
-    final aiValid = _isAiGenerationValid(
-      generated: localAiGenerated,
-      requiredQuestionCount: requiredQuestionCount,
-      expectedDifficulty: normalizedDifficulty,
-      selectedTypes: normalizedQuizTypes,
-      requestedCounts: normalizedQuestionCountByType,
-    );
-
-    if (aiOnlyMode && !aiValid) {
+    if (aiOnlyMode && !availability.aiAvailable) {
       await OperationalEventService.logEvent(
         'quiz_generation_failed',
         fields: {
-          'reason': 'ai_only_validation_failed',
-          'required_question_count': requiredQuestionCount,
-          'generated_count': localAiGenerated.length,
+          'reason': 'ai_only_unavailable',
           'difficulty': normalizedDifficulty,
+          'device_online': availability.isOnline,
         },
       );
       throw StateError(
-        'AI-only mode is enabled, but GPT4All did not return a valid quiz for your selected difficulty and quiz types. Ensure GPT4All local API is running, then retry.',
+        'AI-only mode is on, but GPT4All is unavailable. Turn it off or reconnect GPT4All and try again.',
       );
     }
 
-    if (localAiGenerated.isNotEmpty) {
-      questions = localAiGenerated;
-    }
-
-    if (!aiOnlyMode && normalizedQuestionCountByType.isEmpty) {
-      final nativeGenerated =
-          await NativeChannelService.generateQuestionsFromText(
+    if (shouldAttemptAi) {
+      final localAiGenerated = await _localAi.generateQuestions(
         noteId: noteId,
         noteText: content,
+        allNotesContext: allNotesContext,
         targetCount: requiredQuestionCount + 2,
         difficulty: normalizedDifficulty,
+        quizTypes: normalizedQuizTypes,
+        questionCountByType: normalizedQuestionCountByType,
         sourceFile: sourceFileName,
-        exactMode: exactMode,
       );
 
-      questions = nativeGenerated
-          .map((row) => QuestionModel.fromMap(Map<String, Object?>.from(row)))
-          .toList();
+      aiValid = _isAiGenerationValid(
+        generated: localAiGenerated,
+        requiredQuestionCount: requiredQuestionCount,
+        expectedDifficulty: normalizedDifficulty,
+        selectedTypes: normalizedQuizTypes,
+        requestedCounts: normalizedQuestionCountByType,
+      );
+
+      if (aiOnlyMode && !aiValid) {
+        await OperationalEventService.logEvent(
+          'quiz_generation_failed',
+          fields: {
+            'reason': 'ai_only_validation_failed',
+            'required_question_count': requiredQuestionCount,
+            'generated_count': localAiGenerated.length,
+            'difficulty': normalizedDifficulty,
+          },
+        );
+        throw StateError(
+          'AI-only mode is on, but GPT4All did not return a valid quiz. Check GPT4All and try again.',
+        );
+      }
 
       if (localAiGenerated.isNotEmpty) {
-        questions = _filterDuplicateQuestions([
-          ...localAiGenerated,
-          ...questions,
-        ]);
+        questions = localAiGenerated;
       }
     }
 
-    if (!aiOnlyMode && questions.length < requiredQuestionCount) {
-      final fallback = _generator.generateQuestionsFromNote(
+    if (!aiOnlyMode) {
+      final smartResult = _generator.generateFromPreview(
         noteId: noteId,
         noteText: content,
+        preview: smartPreview,
         targetCount: requiredQuestionCount + 2,
         quizTypes: normalizedQuizTypes,
         perTypeTargetCounts: normalizedQuestionCountByType,
         difficulty: normalizedDifficulty,
         sourceFile: sourceFileName,
+        preserveSourceWording: true,
       );
-      questions = [
-        ...questions,
-        ...fallback.map(
-          (q) => QuestionModel(
-            id: q.id,
-            noteId: q.noteId,
-            question: q.question,
-            options: q.options,
-            correctIndex: q.correctIndex,
-            difficulty: normalizedDifficulty,
-            sourceFile: sourceFileName,
-          ),
-        ),
-      ];
+      final fallback = _generator.toQuestionModels(
+        result: smartResult,
+        noteId: noteId,
+        difficulty: normalizedDifficulty,
+        sourceFile: sourceFileName,
+      );
+      questions = _filterDuplicateQuestions([...questions, ...fallback]);
     }
 
     final totalBeforeDedup = questions.length;
     questions = _filterDuplicateQuestions(questions);
     final totalAfterDedup = questions.length;
-    final rejectedDuplicateSameTypeCount =
-      (totalBeforeDedup - totalAfterDedup).clamp(0, totalBeforeDedup);
-    questions = _applyQualityFilter(questions);
-
-    if (!aiOnlyMode && _averageQualityScore(questions) < _qualityThreshold) {
-      final fallback = _generator.generateQuestionsFromNote(
-        noteId: noteId,
-        noteText: content,
-        targetCount: requiredQuestionCount + 2,
-        quizTypes: normalizedQuizTypes,
-        perTypeTargetCounts: normalizedQuestionCountByType,
-        difficulty: normalizedDifficulty,
-        sourceFile: sourceFileName,
-      );
-      questions = _applyQualityFilter(
-        _filterDuplicateQuestions([
-          ...questions,
-          ...fallback.map(
-            (q) => QuestionModel(
-              id: q.id,
-              noteId: q.noteId,
-              question: q.question,
-              options: q.options,
-              correctIndex: q.correctIndex,
-              difficulty: normalizedDifficulty,
-              sourceFile: sourceFileName,
-            ),
-          ),
-        ]),
-      );
-    }
+    final rejectedDuplicateSameTypeCount = (totalBeforeDedup - totalAfterDedup)
+        .clamp(0, totalBeforeDedup);
+    questions = _sortQuestionsByQuality(questions);
 
     if (!aiOnlyMode && questions.length < requiredQuestionCount) {
       final topup = _buildTopUpQuestions(
@@ -359,7 +401,7 @@ class NoteToQuizService {
         difficulty: normalizedDifficulty,
         sourceFile: sourceFileName,
       );
-      questions = _applyQualityFilter(
+      questions = _sortQuestionsByQuality(
         _filterDuplicateQuestions([...questions, ...topup]),
       );
     }
@@ -371,8 +413,8 @@ class NoteToQuizService {
       topicKeywords,
       minOverlap: 1,
     );
-    final rejectedOffTopicCount =
-        (beforeTopicFilterCount - questions.length).clamp(0, beforeTopicFilterCount);
+    final rejectedOffTopicCount = (beforeTopicFilterCount - questions.length)
+        .clamp(0, beforeTopicFilterCount);
     questions = _selectCoverageBalancedQuestions(
       questions,
       targetCount: requiredQuestionCount,
@@ -391,7 +433,7 @@ class NoteToQuizService {
         },
       );
       throw StateError(
-        'Generation blocked: relevance score is too low for reliable results. Improve topic detail or provide cleaner source text, then retry.',
+        'Generation stopped because the source is unclear. Add cleaner or more detailed text and try again.',
       );
     }
 
@@ -409,13 +451,19 @@ class NoteToQuizService {
     }
 
     final finalQuestions = questions.take(requiredQuestionCount).toList();
-    final coveragePercent = _topicCoveragePercent(finalQuestions, topicKeywords);
+    final coveragePercent = _topicCoveragePercent(
+      finalQuestions,
+      topicKeywords,
+    );
     final coverageScore = (coveragePercent / 100.0).clamp(0.0, 1.0);
     final duplicateRemovedPercent = totalBeforeDedup == 0
-      ? 0.0
+        ? 0.0
         : ((totalBeforeDedup - totalAfterDedup) / totalBeforeDedup) * 100;
-    final evidence =
-        _buildQuestionEvidence(finalQuestions, content, sourceFileName);
+    final evidence = _buildQuestionEvidence(
+      finalQuestions,
+      content,
+      sourceFileName,
+    );
 
     // Duplicate-question filtering before DB insert.
     await _db.insertQuestions(finalQuestions);
@@ -425,6 +473,7 @@ class NoteToQuizService {
       fields: {
         'difficulty': normalizedDifficulty,
         'ai_only_mode': aiOnlyMode,
+        'generation_mode': execution.mode.name,
         'accepted_count': finalQuestions.length,
         'rejected_count_off_topic': rejectedOffTopicCount,
         'rejected_count_duplicate_same_type': rejectedDuplicateSameTypeCount,
@@ -450,10 +499,15 @@ class NoteToQuizService {
         acceptedCount: finalQuestions.length,
       ),
       evidence: evidence,
+      execution: execution,
+      preview: smartPreview,
     );
   }
 
-  void _assertSourceQuality(String content) {
+  void _assertSourceQuality(
+    String content, {
+    required bool allowStructuredOfflineFallback,
+  }) {
     final words = content
         .split(RegExp(r'\s+'))
         .map((e) => e.trim())
@@ -465,10 +519,26 @@ class NoteToQuizService {
         .where((w) => w.length >= 4)
         .toSet();
 
+    final meaningfulLines = content
+        .split(RegExp(r'\r?\n+'))
+        .map((line) => line.trim())
+        .where((line) => line.length >= 6)
+        .length;
+    final structuredLineCount = content
+        .split(RegExp(r'\r?\n+'))
+        .map((line) => line.trim())
+        .where(_looksLikeStructuredDefinitionLineSafe)
+        .length;
+
+    if (allowStructuredOfflineFallback &&
+        (structuredLineCount >= 4 || meaningfulLines >= 6)) {
+      return;
+    }
+
     if (words.length < _minimumWordCount ||
         distinctTerms.length < _minimumDistinctTerms) {
       throw StateError(
-        'Source content is too short or repetitive for high-quality quiz generation. Add more detailed notes and try again.',
+        'Source text is too short or repetitive. Add more detail and try again.',
       );
     }
   }
@@ -479,10 +549,9 @@ class NoteToQuizService {
 
     for (final q in input) {
       final typeId = inferQuizType(q).id;
-      final correct =
-          q.correctIndex >= 0 && q.correctIndex < q.options.length
-              ? q.options[q.correctIndex]
-              : '';
+      final correct = q.correctIndex >= 0 && q.correctIndex < q.options.length
+          ? q.options[q.correctIndex]
+          : '';
       final key =
           '$typeId|${_normalizeQuestion(q.question)}|${_normalizeQuestion(correct)}';
       if (key.isEmpty || seen.contains(key)) {
@@ -495,30 +564,11 @@ class NoteToQuizService {
     return out;
   }
 
-  List<QuestionModel> _applyQualityFilter(List<QuestionModel> input) {
-    final scored = input
-        .map((q) => MapEntry(q, _questionQualityScore(q)))
-        .where((entry) => entry.value >= _qualityThreshold)
-        .toList()
-      ..sort((a, b) => b.value.compareTo(a.value));
-
-    if (scored.length >= _minimumQuestionCount) {
-      return scored.map((e) => e.key).toList();
-    }
-
-    final fallbackSorted = input
-        .map((q) => MapEntry(q, _questionQualityScore(q)))
-        .toList()
-      ..sort((a, b) => b.value.compareTo(a.value));
-    return fallbackSorted.map((e) => e.key).toList();
-  }
-
-  double _averageQualityScore(List<QuestionModel> input) {
-    if (input.isEmpty) {
-      return 0;
-    }
-    final total = input.map(_questionQualityScore).reduce((a, b) => a + b);
-    return total / input.length;
+  List<QuestionModel> _sortQuestionsByQuality(List<QuestionModel> input) {
+    final ranked =
+        input.map((q) => MapEntry(q, _questionQualityScore(q))).toList()
+          ..sort((a, b) => b.value.compareTo(a.value));
+    return ranked.map((entry) => entry.key).toList(growable: false);
   }
 
   double _questionQualityScore(QuestionModel q) {
@@ -550,7 +600,7 @@ class NoteToQuizService {
     final meanLength = normalizedOptions.isEmpty
         ? 0.0
         : normalizedOptions.map((o) => o.length).reduce((a, b) => a + b) /
-            normalizedOptions.length;
+              normalizedOptions.length;
     if (meanLength >= 4 && meanLength <= 22) {
       score += 0.10;
     }
@@ -584,10 +634,14 @@ class NoteToQuizService {
   }
 
   double _jaccardSimilarity(String a, String b) {
-    final sa =
-        a.split(RegExp(r'[^a-z0-9]+')).where((e) => e.isNotEmpty).toSet();
-    final sb =
-        b.split(RegExp(r'[^a-z0-9]+')).where((e) => e.isNotEmpty).toSet();
+    final sa = a
+        .split(RegExp(r'[^a-z0-9]+'))
+        .where((e) => e.isNotEmpty)
+        .toSet();
+    final sb = b
+        .split(RegExp(r'[^a-z0-9]+'))
+        .where((e) => e.isNotEmpty)
+        .toSet();
     if (sa.isEmpty && sb.isEmpty) {
       return 1.0;
     }
@@ -631,20 +685,16 @@ class NoteToQuizService {
         return b.key.length.compareTo(a.key.length);
       });
 
-    return sorted
-        .take(_maxTopicKeywords)
-        .map((e) => e.key)
-        .toSet();
+    return sorted.take(_maxTopicKeywords).map((e) => e.key).toSet();
   }
 
   int _questionTopicOverlap(QuestionModel q, Set<String> topicKeywords) {
     if (topicKeywords.isEmpty) {
       return 0;
     }
-    final correct =
-        q.correctIndex >= 0 && q.correctIndex < q.options.length
-            ? q.options[q.correctIndex]
-            : '';
+    final correct = q.correctIndex >= 0 && q.correctIndex < q.options.length
+        ? q.options[q.correctIndex]
+        : '';
     final bag = '${q.question} ${q.options.join(' ')} $correct';
     final tokens = _tokenizeContent(bag);
     return tokens.intersection(topicKeywords).length;
@@ -685,25 +735,38 @@ class NoteToQuizService {
 
     while (selected.length < targetCount && remaining.isNotEmpty) {
       remaining.sort((a, b) {
-        final aTokens = _tokenizeContent('${a.question} ${a.options.join(' ')}');
-        final bTokens = _tokenizeContent('${b.question} ${b.options.join(' ')}');
+        final aTokens = _tokenizeContent(
+          '${a.question} ${a.options.join(' ')}',
+        );
+        final bTokens = _tokenizeContent(
+          '${b.question} ${b.options.join(' ')}',
+        );
 
-        final aGain = aTokens.intersection(topicKeywords.difference(covered)).length;
-        final bGain = bTokens.intersection(topicKeywords.difference(covered)).length;
+        final aGain = aTokens
+            .intersection(topicKeywords.difference(covered))
+            .length;
+        final bGain = bTokens
+            .intersection(topicKeywords.difference(covered))
+            .length;
         if (bGain != aGain) {
           return bGain.compareTo(aGain);
         }
 
-        final aScore = _questionQualityScore(a) + (_questionTopicOverlap(a, topicKeywords) * 0.03);
-        final bScore = _questionQualityScore(b) + (_questionTopicOverlap(b, topicKeywords) * 0.03);
+        final aScore =
+            _questionQualityScore(a) +
+            (_questionTopicOverlap(a, topicKeywords) * 0.03);
+        final bScore =
+            _questionQualityScore(b) +
+            (_questionTopicOverlap(b, topicKeywords) * 0.03);
         return bScore.compareTo(aScore);
       });
 
       final best = remaining.removeAt(0);
       selected.add(best);
       covered.addAll(
-        _tokenizeContent('${best.question} ${best.options.join(' ')}')
-            .intersection(topicKeywords),
+        _tokenizeContent(
+          '${best.question} ${best.options.join(' ')}',
+        ).intersection(topicKeywords),
       );
     }
 
@@ -739,8 +802,9 @@ class NoteToQuizService {
     final covered = <String>{};
     for (final q in questions) {
       covered.addAll(
-        _tokenizeContent('${q.question} ${q.options.join(' ')}')
-            .intersection(topicKeywords),
+        _tokenizeContent(
+          '${q.question} ${q.options.join(' ')}',
+        ).intersection(topicKeywords),
       );
     }
     return ((covered.length / topicKeywords.length) * 100).clamp(0.0, 100.0);
@@ -757,9 +821,9 @@ class NoteToQuizService {
     }
 
     final sentences = source
-        .split(RegExp(r'(?<=[\.!?])\s+|\n+'))
+        .split(RegExp(r'(?<=[\.!?])\s+|\r?\n+'))
         .map((e) => e.trim())
-        .where((e) => e.length >= 20)
+        .where((e) => e.length >= 6)
         .toList(growable: false);
 
     if (sentences.isEmpty) {
@@ -775,6 +839,20 @@ class NoteToQuizService {
       final correct = (q.correctIndex >= 0 && q.correctIndex < q.options.length)
           ? q.options[q.correctIndex]
           : '';
+      final trace = q.traceability;
+      if (trace != null && trace.sourceRaw.trim().isNotEmpty) {
+        final raw = trace.sourceRaw.trim();
+        final snippet = raw.length > 260 ? '${raw.substring(0, 260)}...' : raw;
+        evidence.add(
+          QuizQuestionEvidence(
+            question: q.question,
+            correctAnswer: correct,
+            evidenceSnippet: snippet,
+            sourceLink: 'source://$fileLabel#line-${trace.sourceIndex + 1}',
+          ),
+        );
+        continue;
+      }
       final queryTokens = {
         ..._tokenizeContent(q.question),
         ..._tokenizeContent(correct),
@@ -785,7 +863,8 @@ class NoteToQuizService {
       var bestIndex = 0;
       for (var i = 0; i < sentences.length; i++) {
         final s = sentences[i];
-        final score = _tokenizeContent(s).intersection(queryTokens).length +
+        final score =
+            _tokenizeContent(s).intersection(queryTokens).length +
             (s.toLowerCase().contains(correct.toLowerCase()) ? 4 : 0);
         if (score > bestScore) {
           bestScore = score;
@@ -819,99 +898,56 @@ class NoteToQuizService {
     required String difficulty,
     required String? sourceFile,
   }) {
-    final existingKeys =
-        existing.map((q) => _normalizeQuestion(q.question)).toSet();
-    final sentences = noteText
-        .split(RegExp(r'(?<=[\.!?])\s+|\n+'))
-        .map((e) => e.trim())
-        .where((e) => e.length >= 24)
-        .take(220)
-        .toList();
-
+    final existingKeys = existing
+        .map((q) => _normalizeQuestion(q.question))
+        .toSet();
     final out = <QuestionModel>[];
-    if (sentences.isEmpty) {
-      return out;
-    }
+    final lines = noteText
+        .split(RegExp(r'\r?\n+'))
+        .map((line) => line.trim())
+        .where((line) => line.length >= 10)
+        .take(260)
+        .toList(growable: false);
 
-    final globalTerms = noteText
-        .split(RegExp(r'[^A-Za-z0-9+]'))
-        .map((e) => e.trim())
-        .where((e) => e.length >= 4)
-        .where((e) => !RegExp(r'^\d+$').hasMatch(e))
-        .map((e) => e.toLowerCase())
-        .toSet()
-        .take(220)
-        .toList();
-    if (globalTerms.length < 4) {
-      return out;
-    }
-
-    var pointer = 0;
-
-    while (existing.length + out.length < targetCount &&
-        pointer < sentences.length * 6) {
-      final sentence = sentences[pointer % sentences.length];
-      pointer++;
-
-      final sentenceTerms = sentence
-          .split(RegExp(r'[^A-Za-z0-9+]'))
-          .map((e) => e.trim())
-          .where((e) => e.length >= 4)
-          .where((e) => !RegExp(r'^\d+$').hasMatch(e))
-          .toList();
-
-      if (sentenceTerms.length < 2) {
+    for (
+      var index = 0;
+      index < lines.length && existing.length + out.length < targetCount;
+      index++
+    ) {
+      final line = lines[index];
+      final exactBlank = _safeTopUpBlankForLine(line);
+      if (exactBlank == null) {
         continue;
       }
-
-      final answer = sentenceTerms.first;
-      final answerRegex = RegExp(
-        '\\b${RegExp.escape(answer)}\\b',
-        caseSensitive: false,
-      );
-      if (!answerRegex.hasMatch(sentence)) {
-        continue;
-      }
-
-      final questionTextByType =
-          'Based on your uploaded text, fill in the blank: ${sentence.replaceFirst(answerRegex, '_____')}';
-
-      final distractors = globalTerms
-          .where((e) => e != answer.toLowerCase())
-          .where((e) => !e.contains(answer.toLowerCase()))
-          .where((e) => !answer.toLowerCase().contains(e))
-          .take(40)
-          .toList()
-        ..shuffle();
-
-      if (distractors.length < 3) {
-        continue;
-      }
-
-      final optionsByType = [
-        answer,
-        distractors[0],
-        distractors[1],
-        distractors[2],
-      ]..shuffle();
-      final correctAnswer = answer;
-
-      final key = _normalizeQuestion(questionTextByType);
+      final questionText = 'Fill in the blank: ${exactBlank.maskedLine}';
+      final key = _normalizeQuestion(questionText);
       if (existingKeys.contains(key) ||
           out.any((q) => _normalizeQuestion(q.question) == key)) {
         continue;
       }
 
-      final correctIndex = optionsByType.indexOf(correctAnswer);
-
       out.add(
         QuestionModel(
           noteId: noteId,
-          question: questionTextByType,
-          options: optionsByType,
-          correctIndex: correctIndex,
+          question: questionText,
+          options: [exactBlank.answer],
+          correctIndex: 0,
           difficulty: difficulty,
           sourceFile: sourceFile,
+          questionTypeId: QuizType.fillInTheBlanks.id,
+          answerPayload: {
+            'response_mode': 'typed_blank',
+            'acceptable_answers': [exactBlank.answer],
+            'blank_source': exactBlank.maskedLine,
+          },
+          traceability: QuizSourceTraceModel(
+            sourceRaw: line,
+            parsedItemId: 'topup-$index',
+            sourceIndex: index,
+            parserType: 'topup_exact_fill',
+            confidenceScore: exactBlank.confidence,
+            metadata: const {'strategy': 'topup_exact_fill'},
+          ),
         ),
       );
     }
@@ -919,8 +955,30 @@ class NoteToQuizService {
     return out;
   }
 
-  String _resolveSourceType(
-      {required String? filePath, required bool hasRawText}) {
+  _SafeTopUpBlank? _safeTopUpBlankForLine(String line) {
+    final structured = _extractStructuredDefinitionParts(line);
+    if (structured == null) {
+      return null;
+    }
+    final answer = structured.term;
+    final masked = line.replaceFirst(
+      RegExp('\\b${RegExp.escape(answer)}\\b', caseSensitive: false),
+      '_____',
+    );
+    if (masked == line) {
+      return null;
+    }
+    return _SafeTopUpBlank(
+      answer: answer,
+      maskedLine: masked,
+      confidence: structured.confidence,
+    );
+  }
+
+  String _resolveSourceType({
+    required String? filePath,
+    required bool hasRawText,
+  }) {
     if (hasRawText) {
       return 'manual';
     }
@@ -1032,5 +1090,119 @@ class NoteToQuizService {
     }
 
     return true;
+  }
+
+  bool _looksLikeStructuredDefinitionLineSafe(String line) {
+    if (line.length < 6) {
+      return false;
+    }
+    return _extractStructuredDefinitionParts(line.trim()) != null;
+  }
+
+  _StructuredDefinitionParts? _extractStructuredDefinitionParts(String line) {
+    final stripped = line
+        .replaceFirst(RegExp(r'^\s*(?:[-*\u2022]|\d+[\.\)])\s*'), '')
+        .trim();
+    if (stripped.isEmpty) {
+      return null;
+    }
+
+    final patterns = <({RegExp regex, double confidence, String kind})>[
+      (
+        regex: RegExp(r'^(.{2,80}?)\s*(?:=|-|\u2013|\u2014|:)\s+(.+)$'),
+        confidence: 0.68,
+        kind: 'separator',
+      ),
+      (
+        regex: RegExp(
+          r'^(.{2,80}?)\s+(?:means|refers to|is defined as|is known as|is called|known as|called|consists of|includes|contains|uses)\s+(.+)$',
+          caseSensitive: false,
+        ),
+        confidence: 0.66,
+        kind: 'trigger',
+      ),
+      (
+        regex: RegExp(
+          r'^(.{2,80}?)\s+is\s+(the process of .+|the act of .+|the study of .+|the movement of .+|the response to .+|the use of .+|the ability to .+|the state of .+|the condition of .+|a type of .+|an example of .+)$',
+          caseSensitive: false,
+        ),
+        confidence: 0.64,
+        kind: 'is_phrase',
+      ),
+      (
+        regex: RegExp(
+          r'^meaning of\s+(.{2,80}?)\s+is\s+(.+)$',
+          caseSensitive: false,
+        ),
+        confidence: 0.66,
+        kind: 'meaning_of',
+      ),
+      (
+        regex: RegExp(r'^(.{2,80}?)\s*\(([^()]{3,160})\)\s*$'),
+        confidence: 0.58,
+        kind: 'parenthetical',
+      ),
+    ];
+
+    for (final pattern in patterns) {
+      final match = pattern.regex.firstMatch(stripped);
+      if (match == null) {
+        continue;
+      }
+      final term = match.group(1)?.trim() ?? '';
+      final definition = match.group(2)?.trim() ?? '';
+      if (!_isSafeStructuredTerm(term) ||
+          !_looksLikeDefinitionBodyLite(definition)) {
+        continue;
+      }
+      return _StructuredDefinitionParts(
+        term: term,
+        definition: definition,
+        confidence: pattern.confidence,
+      );
+    }
+
+    return null;
+  }
+
+  bool _isSafeStructuredTerm(String term) {
+    final termWords = term
+        .split(RegExp(r'\s+'))
+        .where((value) => value.trim().isNotEmpty)
+        .length;
+    return term.isNotEmpty &&
+        termWords <= 8 &&
+        !term.endsWith('.') &&
+        !term.endsWith('?') &&
+        !RegExp(
+          r'\b(is|are|was|were|means|refers to|contains|includes|uses|defined as)\b',
+          caseSensitive: false,
+        ).hasMatch(term);
+  }
+
+  bool _looksLikeDefinitionBodyLite(String definition) {
+    if (definition.length < 3) {
+      return false;
+    }
+    final words = definition
+        .split(RegExp(r'\s+'))
+        .where((value) => value.trim().isNotEmpty)
+        .length;
+    return RegExp(
+          r'^(?:it\s+)?(?:is|are|means|refers to|is defined as|known as|called|consists of|includes|contains|uses|the process of|the act of|the study of|the movement of|the response to|the use of|an example of|a type of)\b',
+          caseSensitive: false,
+        ).hasMatch(definition) ||
+        RegExp(r'^[a-z]').hasMatch(definition) ||
+        words >= 4;
+  }
+
+  // ignore: unused_element
+  bool _looksLikeStructuredDefinitionLine(String line) {
+    if (line.length < 6) {
+      return false;
+    }
+    return RegExp(
+      r'^(?:[-*•]\s*)?[^-*•:\n]{2,80}\s*(?:-|–|—|:|•|\*)\s+.+$',
+    ).hasMatch(line);
   }
 }
