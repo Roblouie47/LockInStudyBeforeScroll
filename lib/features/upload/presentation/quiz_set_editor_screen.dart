@@ -3,6 +3,13 @@ import 'package:flutter/material.dart';
 import '../../../core/db/database_helper.dart';
 import '../../../core/models/models.dart';
 import '../../../core/models/quiz_type.dart';
+import '../../../core/services/note_to_quiz_service.dart';
+import '../../../core/services/operational_event_service.dart';
+import '../../../core/services/quiz_action_ad_service.dart';
+import '../../../core/services/quiz_generation_feedback_service.dart';
+import '../../../core/services/quiz_generation_follow_up_service.dart';
+import '../../../core/services/quiz_generator_service.dart';
+import '../../../core/services/source_file_quiz_set_config_service.dart';
 import '../../../core/services/study_file_integrity_service.dart';
 
 enum _QuestionSortMode { quizType, questionAZ }
@@ -18,6 +25,9 @@ class QuizSetEditorScreen extends StatefulWidget {
 
 class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
   final _db = DatabaseHelper.instance;
+  final _quizService = NoteToQuizService();
+  final _previewGenerator = QuizGeneratorService();
+  final _configService = const SourceFileQuizSetConfigService();
   final _formKey = GlobalKey<FormState>();
 
   late final TextEditingController _fileNameController;
@@ -27,11 +37,17 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
 
   bool _loading = true;
   bool _savingSet = false;
+  bool _regeneratingSet = false;
+  bool _didChange = false;
+  bool _configLoaded = false;
 
   late StudyFileModel _currentFile;
   List<QuestionModel> _questions = const [];
   QuizType? _selectedType;
   _QuestionSortMode _sortMode = _QuestionSortMode.quizType;
+  String _difficulty = 'medium';
+  Set<QuizType> _enabledQuizTypes = <QuizType>{};
+  Map<QuizType, int> _questionCountByType = <QuizType, int>{};
 
   @override
   void initState() {
@@ -57,13 +73,291 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
   Future<void> _loadQuestions() async {
     setState(() => _loading = true);
     final rows = await _db.getQuestionsBySourceFile(_currentFile.fileName);
+    SourceFileQuizSetConfig? storedConfig;
+    if (!_configLoaded) {
+      storedConfig = await _configService.loadForFile(_currentFile);
+    }
     if (!mounted) {
       return;
     }
+    final resolvedConfig = !_configLoaded
+        ? _configService.resolveForFile(
+            file: _currentFile,
+            questions: rows,
+            storedConfig: storedConfig,
+          )
+        : null;
     setState(() {
       _questions = rows;
+      if (resolvedConfig != null) {
+        _applyStoredConfig(resolvedConfig);
+        _configLoaded = true;
+      }
       _loading = false;
     });
+  }
+
+  void _applyStoredConfig(SourceFileQuizSetConfig config) {
+    _difficulty = config.difficulty;
+    _enabledQuizTypes = Set<QuizType>.from(config.quizTypes);
+    _questionCountByType = Map<QuizType, int>.from(config.questionCountByType);
+  }
+
+  SourceFileQuizSetConfig _currentQuizSetConfig() {
+    final enabledTypes = Set<QuizType>.from(_enabledQuizTypes);
+    final normalizedCounts = _configService.normalizeQuestionCountByType(
+      quizTypes: enabledTypes,
+      rawCounts: _questionCountByType,
+      questions: _questions,
+    );
+    return SourceFileQuizSetConfig(
+      difficulty: _difficulty,
+      quizTypes: enabledTypes,
+      questionCountByType: normalizedCounts,
+    );
+  }
+
+  void _toggleQuizType(QuizType type, bool enabled) {
+    setState(() {
+      if (enabled) {
+        _enabledQuizTypes.add(type);
+        _questionCountByType[type] =
+            _questionCountByType[type] ??
+            (_questionTypeCounts[type]?.clamp(1, 25) ?? 3);
+      } else {
+        _enabledQuizTypes.remove(type);
+        _questionCountByType.remove(type);
+      }
+    });
+  }
+
+  void _updateQuestionCountForType(QuizType type, int delta) {
+    final currentCount = _questionCountByType[type] ?? 1;
+    final nextCount = (currentCount + delta).clamp(1, 25);
+    setState(() {
+      _questionCountByType[type] = nextCount;
+    });
+  }
+
+  Future<bool> _persistQuizSetInfo({required bool showSuccessMessage}) async {
+    if (!(_formKey.currentState?.validate() ?? false)) {
+      return false;
+    }
+    if (_currentFile.id == null) {
+      return false;
+    }
+
+    final nextFileName = _fileNameController.text.trim();
+    final nextFileType = _fileTypeController.text.trim().isEmpty
+        ? 'text'
+        : _fileTypeController.text.trim();
+    final nextExtractedText = _extractedTextController.text.trim();
+    final config = _currentQuizSetConfig();
+    final validation = _configService.validate(
+      extractedText: nextExtractedText,
+      quizTypes: config.quizTypes,
+      questionCountByType: config.questionCountByType,
+    );
+    if (!validation.isValid) {
+      _showEditorMessage(
+        validation.message ?? 'Check your quiz set settings.',
+        isError: true,
+      );
+      return false;
+    }
+
+    final existingFiles = await _db.getStudyFiles();
+    if (StudyFileIntegrityService.hasConflictingFileName(
+      files: existingFiles,
+      nextFileName: nextFileName,
+      excludingId: _currentFile.id,
+    )) {
+      _showEditorMessage(
+        'This quiz set name is already in use. Choose a different name.',
+        isError: true,
+      );
+      return false;
+    }
+
+    if (!mounted) {
+      return false;
+    }
+
+    setState(() => _savingSet = true);
+
+    bool updated = false;
+    try {
+      updated = await _db.updateStudyFileQuizSet(
+        id: _currentFile.id!,
+        oldFileName: _currentFile.fileName,
+        fileName: nextFileName,
+        fileType: nextFileType,
+        extractedText: nextExtractedText,
+      );
+    } catch (error, stackTrace) {
+      await _logUnexpectedEditorFailure(
+        stage: 'save_quiz_set_record',
+        error: error,
+        stackTrace: stackTrace,
+      );
+      if (mounted) {
+        setState(() => _savingSet = false);
+        _showEditorMessage(
+          _quizSetSaveFailureMessageForError(error),
+          isError: true,
+        );
+      }
+      return false;
+    }
+
+    if (!mounted) {
+      return false;
+    }
+
+    setState(() => _savingSet = false);
+
+    if (!updated) {
+      _showEditorMessage(
+        "We couldn't finish saving this quiz set right now. Please try again.",
+        isError: true,
+      );
+      return false;
+    }
+
+    final updatedFile = StudyFileModel(
+      id: _currentFile.id,
+      fileName: nextFileName,
+      fileType: nextFileType,
+      extractedText: nextExtractedText,
+      createdAt: _currentFile.createdAt,
+    );
+    try {
+      await _configService.saveForFile(updatedFile, config);
+    } catch (error, stackTrace) {
+      await _logUnexpectedEditorFailure(
+        stage: 'save_quiz_set_config',
+        error: error,
+        stackTrace: stackTrace,
+      );
+      if (mounted) {
+        _showEditorMessage(
+          _quizSetSaveFailureMessageForError(error),
+          isError: true,
+        );
+      }
+      return false;
+    }
+
+    setState(() {
+      _currentFile = updatedFile;
+      _didChange = true;
+    });
+
+    final refreshHadError = await _runEditorFollowUpSteps(
+      stagePrefix: 'save_quiz_set',
+      steps: {'reload_questions': _loadQuestions},
+    );
+
+    if (!mounted) {
+      return false;
+    }
+
+    if (showSuccessMessage) {
+      _showEditorMessage(
+        refreshHadError
+            ? 'Quiz set settings saved. Reopen this screen if the latest questions are not visible yet.'
+            : 'Quiz set settings saved. Regenerate to apply new quiz types or counts.',
+      );
+    }
+    return true;
+  }
+
+  Future<void> _regenerateQuizSet() async {
+    if (_regeneratingSet || _savingSet) {
+      return;
+    }
+
+    final saved = await _persistQuizSetInfo(showSuccessMessage: false);
+    if (!saved || !mounted) {
+      return;
+    }
+
+    final gateResult = await QuizActionAdService.requireAccess(
+      context,
+      action: QuizAdAction.generateQuiz,
+    );
+    if (!gateResult.granted) {
+      _showEditorMessage(gateResult.message, isError: !gateResult.usedFallback);
+      return;
+    }
+
+    final config = _currentQuizSetConfig();
+    final preview = _previewGenerator.buildPreviewSync(
+      noteText: _currentFile.extractedText,
+      targetCount: config.totalQuestionCount + 2,
+      quizTypes: config.quizTypes,
+      difficulty: config.difficulty,
+      preserveSourceWording: true,
+    );
+    if (!QuizGenerationFeedbackService.previewLooksReady(preview)) {
+      _showEditorMessage(
+        QuizGenerationFeedbackService.weakContentMessage,
+        isError: true,
+      );
+      return;
+    }
+
+    setState(() => _regeneratingSet = true);
+    try {
+      await _quizService.createQuestionsAndSaveWithConfig(
+        config: QuizGenerationConfig(
+          title: _currentFile.fileName,
+          rawNoteText: _currentFile.extractedText,
+          sourceFileNameOverride: _currentFile.fileName,
+          sourceFileTypeOverride: _currentFile.fileType,
+          difficulty: config.difficulty == 'exact'
+              ? 'medium'
+              : config.difficulty,
+          exactMode: config.difficulty == 'exact',
+          quizTypes: config.quizTypes,
+          questionCountByType: config.questionCountByType,
+          preparedPreview: preview,
+          replaceExistingSourceQuestions: true,
+        ),
+      );
+      final refreshHadError = await _runEditorFollowUpSteps(
+        stagePrefix: 'regenerate_quiz_set',
+        steps: {'reload_questions': _loadQuestions},
+      );
+      if (!mounted) {
+        return;
+      }
+      setState(() => _didChange = true);
+      _showEditorMessage(
+        refreshHadError
+            ? 'Quiz set regenerated. Reopen this screen if the latest questions are not visible yet.'
+            : 'Quiz set updated and regenerated.',
+      );
+    } on StateError catch (error) {
+      _showEditorMessage(
+        QuizGenerationFeedbackService.messageForError(error),
+        isError: true,
+      );
+    } catch (error, stackTrace) {
+      await _logUnexpectedEditorFailure(
+        stage: 'regenerate_quiz_set',
+        error: error,
+        stackTrace: stackTrace,
+      );
+      _showEditorMessage(
+        QuizGenerationFeedbackService.messageForUnexpectedError(error),
+        isError: true,
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _regeneratingSet = false);
+      }
+    }
   }
 
   void _showEditorMessage(String message, {bool isError = false}) {
@@ -78,90 +372,59 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
     );
   }
 
-  Future<void> _saveQuizSetInfo() async {
-    if (!(_formKey.currentState?.validate() ?? false)) {
-      return;
-    }
-    if (_currentFile.id == null) {
-      return;
-    }
-
-    final nextFileName = _fileNameController.text.trim();
-    final nextFileType = _fileTypeController.text.trim().isEmpty
-        ? 'text'
-        : _fileTypeController.text.trim();
-    final nextExtractedText = _extractedTextController.text.trim();
-    final existingFiles = await _db.getStudyFiles();
-
-    if (StudyFileIntegrityService.hasConflictingFileName(
-      files: existingFiles,
-      nextFileName: nextFileName,
-      excludingId: _currentFile.id,
-    )) {
-      _showEditorMessage(
-        'This quiz set name is already in use. Choose a different name.',
-        isError: true,
-      );
-      return;
-    }
-
-    if (!mounted) {
-      return;
-    }
-
-    setState(() => _savingSet = true);
-
-    bool updated = false;
-    try {
-      updated = await _db.updateStudyFileQuizSet(
-        id: _currentFile.id!,
-        oldFileName: _currentFile.fileName,
-        fileName: nextFileName,
-        fileType: nextFileType,
-        extractedText: nextExtractedText,
-      );
-    } catch (_) {
-      if (mounted) {
-        setState(() => _savingSet = false);
-        _showEditorMessage(
-          'Something went wrong while saving your quiz. Please try again.',
-          isError: true,
+  Future<bool> _runEditorFollowUpSteps({
+    required String stagePrefix,
+    required Map<String, Future<void> Function()> steps,
+  }) async {
+    var hadError = false;
+    await QuizGenerationFollowUpService.runSteps(
+      steps: steps,
+      onStepError: (step, error, stackTrace) async {
+        hadError = true;
+        await _logUnexpectedEditorFailure(
+          stage: '${stagePrefix}_$step',
+          error: error,
+          stackTrace: stackTrace,
         );
-      }
-      return;
+      },
+    );
+    return hadError;
+  }
+
+  String _quizSetSaveFailureMessageForError(Object error) {
+    final normalized = QuizGenerationFeedbackService.debugSummaryForError(
+      error,
+    ).toLowerCase();
+    if (normalized.contains('database') ||
+        normalized.contains('sqlite') ||
+        normalized.contains('platformexception') ||
+        normalized.contains('channel')) {
+      return "We couldn't finish saving this quiz set right now. Please try again.";
     }
-
-    if (!mounted) {
-      return;
+    if (normalized.contains('setstate') || normalized.contains('mounted')) {
+      return 'This quiz set was saved, but the screen could not finish refreshing. Reopen it to continue.';
     }
+    return "We couldn't update this quiz set right now. Please try again.";
+  }
 
-    setState(() => _savingSet = false);
+  Future<void> _logUnexpectedEditorFailure({
+    required String stage,
+    required Object error,
+    required StackTrace stackTrace,
+  }) async {
+    await OperationalEventService.logEvent(
+      'quiz_set_editor_unexpected_failure',
+      fields: {
+        'stage': stage,
+        'error_type': error.runtimeType.toString(),
+        'message': QuizGenerationFeedbackService.debugSummaryForError(error),
+        'stack_head': stackTrace.toString().split('\n').first,
+      },
+    );
+  }
 
-    if (!updated) {
-      _showEditorMessage(
-        'Something went wrong while saving your quiz. Please try again.',
-        isError: true,
-      );
-      return;
-    }
-
-    setState(() {
-      _currentFile = StudyFileModel(
-        id: _currentFile.id,
-        fileName: nextFileName,
-        fileType: nextFileType,
-        extractedText: nextExtractedText,
-        createdAt: _currentFile.createdAt,
-      );
-    });
-
-    await _loadQuestions();
-
-    if (!mounted) {
-      return;
-    }
-
-    _showEditorMessage('Quiz set information updated.');
+  Future<void> _saveQuizSetInfo() async {
+    await _persistQuizSetInfo(showSuccessMessage: true);
   }
 
   List<QuestionModel> get _visibleQuestions {
@@ -270,6 +533,73 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
         .toSet()
         .take(6)
         .toList(growable: false);
+  }
+
+  Widget _buildDifficultyChip(String value, String label) {
+    final selected = _difficulty == value;
+    return ChoiceChip(
+      label: Text(label),
+      selected: selected,
+      onSelected: (_) {
+        setState(() => _difficulty = value);
+      },
+      visualDensity: VisualDensity.compact,
+    );
+  }
+
+  Widget _buildQuizTypeCountRow(BuildContext context, QuizType type) {
+    final theme = Theme.of(context);
+    final currentCount = _questionTypeCounts[type] ?? 0;
+    final targetCount = _questionCountByType[type] ?? 1;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerLowest,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: theme.colorScheme.outlineVariant),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  type.label,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Current: $currentCount • Target: $targetCount',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: 'Decrease target count',
+            onPressed: () => _updateQuestionCountForType(type, -1),
+            icon: const Icon(Icons.remove_circle_outline_rounded),
+          ),
+          Text(
+            '$targetCount',
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          IconButton(
+            tooltip: 'Increase target count',
+            onPressed: () => _updateQuestionCountForType(type, 1),
+            icon: const Icon(Icons.add_circle_outline_rounded),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _openEditQuestionDialog(QuestionModel question) async {
@@ -844,6 +1174,9 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
     }
 
     if (saved == true) {
+      if (mounted) {
+        setState(() => _didChange = true);
+      }
       await _loadQuestions();
     }
   }
@@ -855,10 +1188,14 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
 
     return Scaffold(
       appBar: AppBar(
+        leading: IconButton(
+          onPressed: () => Navigator.of(context).pop(_didChange),
+          icon: const Icon(Icons.arrow_back_rounded),
+        ),
         title: const Text('Quiz Set Manager'),
         actions: [
           TextButton(
-            onPressed: _savingSet ? null : _saveQuizSetInfo,
+            onPressed: _savingSet || _regeneratingSet ? null : _saveQuizSetInfo,
             child: Text(
               _savingSet ? 'Saving...' : 'Save Set',
               style: TextStyle(color: Theme.of(context).colorScheme.onPrimary),
@@ -931,6 +1268,139 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
                                   ),
                                 ],
                               ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        Card(
+                          child: Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Generation settings',
+                                  style: Theme.of(
+                                    context,
+                                  ).textTheme.titleMedium,
+                                ),
+                                const SizedBox(height: 8),
+                                Text(
+                                  'Update quiz types, difficulty, and target counts for this source file.',
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                                const SizedBox(height: 14),
+                                Text(
+                                  'Difficulty',
+                                  style: Theme.of(context).textTheme.labelLarge,
+                                ),
+                                const SizedBox(height: 8),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 8,
+                                  children: [
+                                    _buildDifficultyChip('easy', 'Easy'),
+                                    _buildDifficultyChip('medium', 'Medium'),
+                                    _buildDifficultyChip('hard', 'Hard'),
+                                    _buildDifficultyChip('exact', 'Exact'),
+                                  ],
+                                ),
+                                const SizedBox(height: 14),
+                                Text(
+                                  'Quiz types',
+                                  style: Theme.of(context).textTheme.labelLarge,
+                                ),
+                                const SizedBox(height: 8),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 8,
+                                  children: studyQuizTypes()
+                                      .map((type) {
+                                        final currentCount =
+                                            typeCounts[type] ?? 0;
+                                        return FilterChip(
+                                          label: Text(
+                                            currentCount > 0
+                                                ? '${type.label} ($currentCount)'
+                                                : type.label,
+                                          ),
+                                          selected: _enabledQuizTypes.contains(
+                                            type,
+                                          ),
+                                          onSelected: (selected) =>
+                                              _toggleQuizType(type, selected),
+                                        );
+                                      })
+                                      .toList(growable: false),
+                                ),
+                                const SizedBox(height: 14),
+                                if (_enabledQuizTypes.isNotEmpty) ...[
+                                  Text(
+                                    'Target question counts',
+                                    style: Theme.of(
+                                      context,
+                                    ).textTheme.labelLarge,
+                                  ),
+                                  const SizedBox(height: 8),
+                                  ...studyQuizTypes()
+                                      .where(_enabledQuizTypes.contains)
+                                      .map(
+                                        (type) => _buildQuizTypeCountRow(
+                                          context,
+                                          type,
+                                        ),
+                                      ),
+                                  const SizedBox(height: 4),
+                                ],
+                                Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.all(12),
+                                  decoration: BoxDecoration(
+                                    color: Theme.of(
+                                      context,
+                                    ).colorScheme.surfaceContainerHighest,
+                                    borderRadius: BorderRadius.circular(16),
+                                  ),
+                                  child: Text(
+                                    'Regeneration uses the same source file text and replaces the current question set for this file.',
+                                    style: Theme.of(
+                                      context,
+                                    ).textTheme.bodySmall,
+                                  ),
+                                ),
+                                const SizedBox(height: 12),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: OutlinedButton.icon(
+                                        onPressed:
+                                            _savingSet || _regeneratingSet
+                                            ? null
+                                            : _saveQuizSetInfo,
+                                        icon: const Icon(Icons.save_rounded),
+                                        label: Text(
+                                          _savingSet ? 'Saving...' : 'Save Set',
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: FilledButton.icon(
+                                        onPressed:
+                                            _savingSet || _regeneratingSet
+                                            ? null
+                                            : _regenerateQuizSet,
+                                        icon: const Icon(Icons.refresh_rounded),
+                                        label: Text(
+                                          _regeneratingSet
+                                              ? 'Regenerating...'
+                                              : 'Save Changes and Regenerate',
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
                             ),
                           ),
                         ),

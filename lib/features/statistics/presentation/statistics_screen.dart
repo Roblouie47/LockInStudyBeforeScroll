@@ -7,8 +7,8 @@ import '../../../../core/models/quiz_type.dart';
 import '../../../../core/services/community_leaderboard_service.dart';
 import '../../../../core/services/quiz_personalization_service.dart';
 import '../../../../core/theme/layout_tokens.dart';
-import '../../notes/presentation/notes_screen.dart';
 import 'missing_quiz_screen.dart';
+import 'review_notes_screen.dart';
 import 'widgets/statistics_chart.dart';
 
 class StatisticsScreen extends StatefulWidget {
@@ -133,7 +133,7 @@ class _StatisticsScreenState extends State<StatisticsScreen>
     }
     await Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => NotesReviewScreen(initialSearchQuery: topic.topic),
+        builder: (_) => StatisticsReviewNotesScreen(topic: topic),
       ),
     );
   }
@@ -517,29 +517,10 @@ class _StatisticsScreenState extends State<StatisticsScreen>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Daily balance',
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        totalTodaySeconds == 0
-                            ? 'Tracking starts after your first unlock quiz.'
-                            : 'Today compares quiz time and unlocked app time.',
-                        style: theme.textTheme.bodySmall,
-                      ),
-                    ],
-                  ),
-                ),
-                Container(
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final compact = constraints.maxWidth < 360;
+                final todayChip = Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 12,
                     vertical: 8,
@@ -555,40 +536,85 @@ class _StatisticsScreenState extends State<StatisticsScreen>
                       fontWeight: FontWeight.w700,
                     ),
                   ),
-                ),
-              ],
+                );
+
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Daily balance',
+                                style: theme.textTheme.titleMedium?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                totalTodaySeconds == 0
+                                    ? 'Tracking starts after your first unlock quiz.'
+                                    : 'Today compares quiz time and unlocked app time.',
+                                style: theme.textTheme.bodySmall,
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (!compact) ...[const SizedBox(width: 12), todayChip],
+                      ],
+                    ),
+                    if (compact) ...[const SizedBox(height: 12), todayChip],
+                  ],
+                );
+              },
             ),
             const SizedBox(height: 16),
-            Row(
-              children: [
-                Expanded(
-                  child: _UsageSplitStat(
-                    icon: Icons.quiz_rounded,
-                    title: 'Quiz Time',
-                    value: _formatDurationCompact(todayUsage.quizSecondsSpent),
-                    percentageLabel: '$todayQuizPct%',
-                    color: colorScheme.primary,
-                    backgroundColor: colorScheme.primaryContainer.withValues(
-                      alpha: 0.42,
+            LayoutBuilder(
+              builder: (context, constraints) {
+                const spacing = 12.0;
+                final compact = constraints.maxWidth < 420;
+                final itemWidth = compact
+                    ? constraints.maxWidth
+                    : (constraints.maxWidth - spacing) / 2;
+                return Wrap(
+                  spacing: spacing,
+                  runSpacing: spacing,
+                  children: [
+                    SizedBox(
+                      width: itemWidth,
+                      child: _UsageSplitStat(
+                        icon: Icons.quiz_rounded,
+                        title: 'Quiz Time',
+                        value: _formatDurationCompact(
+                          todayUsage.quizSecondsSpent,
+                        ),
+                        percentageLabel: '$todayQuizPct%',
+                        color: colorScheme.primary,
+                        backgroundColor: colorScheme.primaryContainer
+                            .withValues(alpha: 0.42),
+                      ),
                     ),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: _UsageSplitStat(
-                    icon: Icons.open_in_new_rounded,
-                    title: 'App Time',
-                    value: _formatDurationCompact(
-                      todayUsage.targetAppSecondsSpent,
+                    SizedBox(
+                      width: itemWidth,
+                      child: _UsageSplitStat(
+                        icon: Icons.open_in_new_rounded,
+                        title: 'App Time',
+                        value: _formatDurationCompact(
+                          todayUsage.targetAppSecondsSpent,
+                        ),
+                        percentageLabel: '$todayAppPct%',
+                        color: colorScheme.tertiary,
+                        backgroundColor: colorScheme.tertiaryContainer
+                            .withValues(alpha: 0.48),
+                      ),
                     ),
-                    percentageLabel: '$todayAppPct%',
-                    color: colorScheme.tertiary,
-                    backgroundColor: colorScheme.tertiaryContainer.withValues(
-                      alpha: 0.48,
-                    ),
-                  ),
-                ),
-              ],
+                  ],
+                );
+              },
             ),
             const SizedBox(height: 16),
             _UsageBalanceBar(
@@ -599,13 +625,14 @@ class _StatisticsScreenState extends State<StatisticsScreen>
               trackColor: colorScheme.surfaceContainerHighest,
             ),
             const SizedBox(height: 10),
-            Row(
+            Wrap(
+              spacing: 12,
+              runSpacing: 8,
               children: [
                 _UsageLegendDot(
                   color: colorScheme.primary,
                   label: 'Quiz answering',
                 ),
-                const SizedBox(width: 12),
                 _UsageLegendDot(
                   color: colorScheme.tertiary,
                   label: 'Unlocked app usage',
@@ -713,10 +740,9 @@ class _StatisticsScreenState extends State<StatisticsScreen>
                   builder: (context, constraints) {
                     const spacing = 12.0;
                     final cardWidth =
-                        ((constraints.maxWidth - (spacing * 2)) / 3).clamp(
-                          140.0,
-                          220.0,
-                        );
+                        ((constraints.maxWidth - (spacing * 2)) / 3)
+                            .clamp(140.0, 220.0)
+                            .toDouble();
                     final streakColor = todayStreak >= 1
                         ? Colors.redAccent
                         : colorScheme.secondary;
@@ -775,43 +801,61 @@ class _StatisticsScreenState extends State<StatisticsScreen>
                     child: Column(
                       children: [
                         // Toggles
-                        Row(
-                          children: [
-                            Expanded(
-                              child: _ChartFilterChip(
-                                label: 'Questions',
-                                isSelected:
-                                    _selectedMetric == ChartMetric.questions,
-                                color: colorScheme.primary,
-                                onTap: () => setState(
-                                  () => _selectedMetric = ChartMetric.questions,
+                        LayoutBuilder(
+                          builder: (context, constraints) {
+                            const spacing = 8.0;
+                            final compact = constraints.maxWidth < 360;
+                            final itemWidth = compact
+                                ? (constraints.maxWidth - spacing) / 2
+                                : (constraints.maxWidth - (spacing * 2)) / 3;
+                            return Wrap(
+                              spacing: spacing,
+                              runSpacing: spacing,
+                              children: [
+                                SizedBox(
+                                  width: itemWidth,
+                                  child: _ChartFilterChip(
+                                    label: 'Questions',
+                                    isSelected:
+                                        _selectedMetric ==
+                                        ChartMetric.questions,
+                                    color: colorScheme.primary,
+                                    onTap: () => setState(
+                                      () => _selectedMetric =
+                                          ChartMetric.questions,
+                                    ),
+                                  ),
                                 ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: _ChartFilterChip(
-                                label: 'Streak',
-                                isSelected:
-                                    _selectedMetric == ChartMetric.streak,
-                                color: colorScheme.secondary,
-                                onTap: () => setState(
-                                  () => _selectedMetric = ChartMetric.streak,
+                                SizedBox(
+                                  width: itemWidth,
+                                  child: _ChartFilterChip(
+                                    label: 'Streak',
+                                    isSelected:
+                                        _selectedMetric == ChartMetric.streak,
+                                    color: colorScheme.secondary,
+                                    onTap: () => setState(
+                                      () =>
+                                          _selectedMetric = ChartMetric.streak,
+                                    ),
+                                  ),
                                 ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: _ChartFilterChip(
-                                label: 'Time Saved',
-                                isSelected: _selectedMetric == ChartMetric.time,
-                                color: colorScheme.tertiary,
-                                onTap: () => setState(
-                                  () => _selectedMetric = ChartMetric.time,
+                                SizedBox(
+                                  width: compact
+                                      ? constraints.maxWidth
+                                      : itemWidth,
+                                  child: _ChartFilterChip(
+                                    label: 'Time Saved',
+                                    isSelected:
+                                        _selectedMetric == ChartMetric.time,
+                                    color: colorScheme.tertiary,
+                                    onTap: () => setState(
+                                      () => _selectedMetric = ChartMetric.time,
+                                    ),
+                                  ),
                                 ),
-                              ),
-                            ),
-                          ],
+                              ],
+                            );
+                          },
                         ),
                         const SizedBox(height: 20),
                         SizedBox(
@@ -1380,9 +1424,11 @@ class _UsageBalanceBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final hasUsage = (quizShare + appShare) > 0;
-    final normalizedQuiz = hasUsage ? quizShare.clamp(0.0, 1.0) : 0.0;
+    final normalizedQuiz = hasUsage
+        ? quizShare.clamp(0.0, 1.0).toDouble()
+        : 0.0;
     final normalizedApp = hasUsage
-        ? appShare.clamp(0.0, (1 - normalizedQuiz).clamp(0.0, 1.0))
+        ? appShare.clamp(0.0, (1 - normalizedQuiz).clamp(0.0, 1.0)).toDouble()
         : 0.0;
 
     return ClipRRect(

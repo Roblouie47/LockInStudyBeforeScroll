@@ -182,7 +182,11 @@ class SmartQuizEngine {
         config: config,
         profile: profile,
       );
+      final fallbackMatchesRequestedType =
+          fallback?.questionTypeId == requestedType.id;
+      final allowCrossTypeFallback = config.perTypeTargetCounts.isEmpty;
       if (fallback != null &&
+          (fallbackMatchesRequestedType || allowCrossTypeFallback) &&
           _validator
               .validate(fallback, existing: candidates, profile: profile)
               .isValid) {
@@ -257,6 +261,31 @@ class SmartQuizEngine {
         }
         continue;
       }
+      if (type == QuizType.trueFalse) {
+        final trueFalse = _buildTrueFalseCandidates(
+          items: orderedItems,
+          groups: activeGroups,
+          config: config,
+          profile: profile,
+          distractorBuilder: distractorBuilder,
+        );
+        for (final candidate in trueFalse.take(target)) {
+          final source = orderedItems.firstWhere(
+            (item) => item.id == candidate.traceability.parsedItemId,
+            orElse: () => orderedItems.first,
+          );
+          addCandidate(
+            candidate,
+            source: source,
+            context: 'True/False generation',
+            requestedType: type,
+          );
+          if (_countByType(candidates, type.id) >= target) {
+            break;
+          }
+        }
+        continue;
+      }
 
       for (final item in orderedItems) {
         if (_countByType(candidates, type.id) >= target) {
@@ -294,6 +323,9 @@ class SmartQuizEngine {
           right.traceability.sourceIndex,
         );
       });
+    final finalCandidates = config.perTypeTargetCounts.isEmpty
+        ? ranked.take(config.targetCount).toList(growable: false)
+        : _selectCandidatesForRequestedCounts(ranked, targets: typeTargets);
 
     return SmartQuizGenerationResult(
       preview: preview.copyWith(
@@ -306,7 +338,7 @@ class SmartQuizEngine {
         ),
         averageConfidence: _averageConfidence(activeItems),
       ),
-      candidates: ranked.take(config.targetCount).toList(growable: false),
+      candidates: finalCandidates,
       discardedCount: discardedCount,
       validationWarnings: warnings,
       usedFallbackCount: usedFallbackCount,
@@ -520,8 +552,8 @@ class SmartQuizEngine {
           metadata: {'strategy': 'definition_mcq'},
         );
       case QuizType.evaluation:
-        if (item.confidence < 0.74 ||
-            definition.split(RegExp(r'\s+')).length < 5) {
+        if (item.confidence < 0.68 ||
+            definition.split(RegExp(r'\s+')).length < 4) {
           return null;
         }
         return _candidate(
@@ -539,21 +571,25 @@ class SmartQuizEngine {
           metadata: {'strategy': 'definition_evaluation'},
         );
       case QuizType.flashcard:
+        final flashcardBack = _buildFlashcardBack(
+          front: term,
+          detail: definition,
+        );
         return _candidate(
           item: item,
           question: 'Flashcard: $term',
           options: _flashcardSupportOptions(
-            answer: definition,
+            answer: flashcardBack,
             front: term,
             seed: '${item.id}:definition_flashcard',
           ),
-          answer: definition,
+          answer: flashcardBack,
           difficulty: config.difficulty,
           questionTypeId: questionType.id,
           confidence: item.confidence.clamp(0.0, 1.0),
           answerPayload: {
             'flashcard_front': term,
-            'flashcard_back': definition,
+            'flashcard_back': flashcardBack,
             'flashcard_mode': 'term_definition',
           },
           metadata: {'strategy': 'definition_flashcard'},
@@ -599,6 +635,11 @@ class SmartQuizEngine {
     final member = _multipleResponseLabelForItem(item);
     final groupTitle =
         (group?.title ?? item.metadata['heading'] as String? ?? '').trim();
+    final groupKind =
+        ((group?.metadata['group_kind'] as String?) ??
+                (item.metadata['group_kind'] as String?) ??
+                '')
+            .trim();
     if (member.isEmpty || groupTitle.isEmpty) {
       return null;
     }
@@ -616,21 +657,25 @@ class SmartQuizEngine {
           return null;
         }
         if (questionType == QuizType.flashcard) {
+          final flashcardBack = _buildFlashcardBack(
+            front: member,
+            detail: '$member is one item under "$groupTitle".',
+          );
           return _candidate(
             item: item,
             question: 'Flashcard: $member',
             options: _flashcardSupportOptions(
-              answer: '$member belongs under $groupTitle.',
+              answer: flashcardBack,
               front: member,
               seed: '${item.id}:group_flashcard',
             ),
-            answer: '$member belongs under $groupTitle.',
+            answer: flashcardBack,
             difficulty: config.difficulty,
             questionTypeId: questionType.id,
             confidence: item.confidence.clamp(0.0, 1.0),
             answerPayload: {
               'flashcard_front': member,
-              'flashcard_back': '$member belongs under $groupTitle.',
+              'flashcard_back': flashcardBack,
               'flashcard_mode': 'group_membership',
               'group_title': groupTitle,
             },
@@ -642,7 +687,9 @@ class SmartQuizEngine {
         }
         return _candidate(
           item: item,
-          question: 'Which of the following belongs to "$groupTitle"?',
+          question: groupKind == 'process_sequence'
+              ? 'Which of the following is a step in "$groupTitle"?'
+              : 'Which of the following belongs to "$groupTitle"?',
           options: options,
           answer: member,
           difficulty: config.difficulty,
@@ -651,9 +698,14 @@ class SmartQuizEngine {
           metadata: {'strategy': 'group_membership', 'group_title': groupTitle},
         );
       case QuizType.fillInTheBlanks:
+        final blankSentence = groupKind == 'examples'
+            ? 'One example under "$groupTitle" is _____.'
+            : groupKind == 'process_sequence'
+            ? 'One step in "$groupTitle" is _____.'
+            : 'One item under "$groupTitle" is _____.';
         return _candidate(
           item: item,
-          question: 'Give one example or type under "$groupTitle".',
+          question: 'Fill in the blank: $blankSentence',
           options: <String>[member],
           answer: member,
           difficulty: config.difficulty,
@@ -661,7 +713,7 @@ class SmartQuizEngine {
           confidence: item.confidence.clamp(0.0, 1.0),
           answerPayload: _typedBlankPayload(
             answers: [member],
-            blankSource: groupTitle,
+            blankSource: blankSentence,
           ),
           metadata: {'strategy': 'group_fill_blank', 'group_title': groupTitle},
         );
@@ -677,7 +729,9 @@ class SmartQuizEngine {
         }
         return _candidate(
           item: item,
-          question: 'Give one example or type under "$groupTitle".',
+          question: groupKind == 'process_sequence'
+              ? 'Which item belongs in the sequence for "$groupTitle"?'
+              : 'Give one example or type under "$groupTitle".',
           options: options,
           answer: member,
           difficulty: config.difficulty,
@@ -719,9 +773,9 @@ class SmartQuizEngine {
     required _DistractorBuilder distractorBuilder,
   }) {
     final statement = item.displayContent;
-    final keyword =
-        ((item.metadata['primary_term'] as String?) ??
-                _firstMeaningfulToken(statement))
+    final keyword = _safeFactBlankAnswer(item, statement);
+    final relationshipKind =
+        ((item.metadata['relationship_kind'] as String?) ?? 'general_fact')
             .trim();
     final masked = _maskFirstOccurrence(statement, keyword);
     if (statement.length < 12 || keyword.isEmpty) {
@@ -761,7 +815,11 @@ class SmartQuizEngine {
         return _candidate(
           item: item,
           question: masked == null
-              ? 'Which key term is described in this statement?'
+              ? relationshipKind == 'function_purpose'
+                    ? 'Which key term is described by this function?'
+                    : relationshipKind == 'cause_effect'
+                    ? 'Which key term fits this cause or effect statement?'
+                    : 'Which key term is described in this statement?'
               : 'Which key term completes this statement: $masked',
           options: options,
           answer: keyword,
@@ -784,6 +842,10 @@ class SmartQuizEngine {
           item: item,
           question: questionType == QuizType.evaluation
               ? 'Based on your notes, which statement is accurate about $keyword?'
+              : relationshipKind == 'function_purpose'
+              ? 'Which statement correctly describes the function of $keyword?'
+              : relationshipKind == 'cause_effect'
+              ? 'Which statement correctly describes the cause or effect involving $keyword?'
               : 'Which statement correctly describes $keyword?',
           options: options,
           answer: statement,
@@ -793,12 +855,18 @@ class SmartQuizEngine {
           metadata: {'strategy': 'fact_mcq'},
         );
       case QuizType.evaluation:
-        if (item.confidence < 0.76) {
+        if (item.confidence < 0.72) {
           return null;
         }
         return _candidate(
           item: item,
-          question: 'Explain what the lesson says about $keyword.',
+          question: relationshipKind == 'compare_contrast'
+              ? 'Explain what the lesson says when comparing $keyword.'
+              : relationshipKind == 'cause_effect'
+              ? 'Explain the cause or effect described for $keyword.'
+              : relationshipKind == 'function_purpose'
+              ? 'Explain the function or purpose described for $keyword.'
+              : 'Explain what the lesson says about $keyword.',
           options: <String>[statement],
           answer: statement,
           difficulty: config.difficulty,
@@ -834,21 +902,25 @@ class SmartQuizEngine {
           metadata: {'strategy': 'fact_true_false'},
         );
       case QuizType.flashcard:
+        final flashcardBack = _buildFlashcardBack(
+          front: keyword,
+          detail: statement,
+        );
         return _candidate(
           item: item,
           question: 'Flashcard: $keyword',
           options: _flashcardSupportOptions(
-            answer: statement,
+            answer: flashcardBack,
             front: keyword,
             seed: '${item.id}:fact_flashcard',
           ),
-          answer: statement,
+          answer: flashcardBack,
           difficulty: config.difficulty,
           questionTypeId: questionType.id,
           confidence: item.confidence.clamp(0.0, 1.0),
           answerPayload: {
             'flashcard_front': keyword,
-            'flashcard_back': statement,
+            'flashcard_back': flashcardBack,
             'flashcard_mode': 'fact',
           },
           metadata: {'strategy': 'fact_flashcard'},
@@ -1041,9 +1113,10 @@ class SmartQuizEngine {
           metadata: {'strategy': 'example_evaluation'},
         );
       case QuizType.fillInTheBlanks:
+        final blankSentence = '"$example" is an example of _____.';
         return _candidate(
           item: item,
-          question: '"$example" is an example of what?',
+          question: 'Fill in the blank: $blankSentence',
           options: <String>[concept],
           answer: concept,
           difficulty: config.difficulty,
@@ -1051,7 +1124,7 @@ class SmartQuizEngine {
           confidence: item.confidence.clamp(0.0, 1.0),
           answerPayload: _typedBlankPayload(
             answers: [concept],
-            blankSource: example,
+            blankSource: blankSentence,
           ),
           metadata: {'strategy': 'example_fill_blank'},
         );
@@ -1082,6 +1155,265 @@ class SmartQuizEngine {
     }
   }
 
+  List<SmartQuizCandidate> _buildTrueFalseCandidates({
+    required List<ParsedContentItem> items,
+    required List<TopicGroup> groups,
+    required SmartQuizGenerationConfig config,
+    required _EngineProfile profile,
+    required _DistractorBuilder distractorBuilder,
+  }) {
+    if (!profile.allowTrueFalse) {
+      return const <SmartQuizCandidate>[];
+    }
+
+    final groupMap = {for (final group in groups) group.id: group};
+    final candidates = <SmartQuizCandidate>[];
+    for (final item in items) {
+      final group = item.groupId == null ? null : groupMap[item.groupId];
+      candidates.addAll(
+        _buildTrueFalseVariantsForItem(
+          item: item,
+          group: group,
+          config: config,
+          distractorBuilder: distractorBuilder,
+        ),
+      );
+    }
+    return candidates;
+  }
+
+  List<SmartQuizCandidate> _buildTrueFalseVariantsForItem({
+    required ParsedContentItem item,
+    required TopicGroup? group,
+    required SmartQuizGenerationConfig config,
+    required _DistractorBuilder distractorBuilder,
+  }) {
+    if (item.confidence < 0.42) {
+      return const <SmartQuizCandidate>[];
+    }
+
+    switch (item.type) {
+      case ParsedContentType.termDefinition:
+      case ParsedContentType.bulletTermDefinition:
+        final term = ((item.metadata['term'] as String?) ?? item.title).trim();
+        final definition =
+            ((item.metadata['definition'] as String?) ?? item.content).trim();
+        if (term.isEmpty || definition.isEmpty) {
+          return const <SmartQuizCandidate>[];
+        }
+        final trueStatement = '$term means $definition';
+        final falseDefinition = distractorBuilder.safeFalseDefinition(
+          source: item,
+          group: group,
+        );
+        final candidates = <SmartQuizCandidate>[];
+        final trueCandidate = _candidate(
+          item: item,
+          question: 'True or False: $trueStatement',
+          options: const ['True', 'False'],
+          answer: 'True',
+          difficulty: config.difficulty,
+          questionTypeId: QuizType.trueFalse.id,
+          confidence: item.confidence.clamp(0.0, 1.0),
+          answerPayload: const {'response_mode': 'true_false'},
+          metadata: {'strategy': 'definition_true_false_exact'},
+        );
+        if (trueCandidate != null) {
+          candidates.add(trueCandidate);
+        }
+        if (falseDefinition != null && falseDefinition.trim().isNotEmpty) {
+          final falseCandidate = _candidate(
+            item: item,
+            question: 'True or False: $term means $falseDefinition',
+            options: const ['True', 'False'],
+            answer: 'False',
+            difficulty: config.difficulty,
+            questionTypeId: QuizType.trueFalse.id,
+            confidence: (item.confidence - 0.03).clamp(0.0, 1.0),
+            answerPayload: const {'response_mode': 'true_false'},
+            metadata: {'strategy': 'definition_true_false_safe_false'},
+          );
+          if (falseCandidate != null) {
+            candidates.add(falseCandidate);
+          }
+        }
+        return candidates;
+      case ParsedContentType.factualStatement:
+      case ParsedContentType.questionAnswer:
+        final statement = item.displayContent.trim();
+        if (statement.length < 10) {
+          return const <SmartQuizCandidate>[];
+        }
+        final falseVariant = distractorBuilder.safeFalseStatement(
+          source: item,
+          group: group,
+        );
+        final candidates = <SmartQuizCandidate>[];
+        final trueCandidate = _candidate(
+          item: item,
+          question: 'True or False: $statement',
+          options: const ['True', 'False'],
+          answer: 'True',
+          difficulty: config.difficulty,
+          questionTypeId: QuizType.trueFalse.id,
+          confidence: item.confidence.clamp(0.0, 1.0),
+          answerPayload: const {'response_mode': 'true_false'},
+          metadata: {'strategy': 'fact_true_false_exact'},
+        );
+        if (trueCandidate != null) {
+          candidates.add(trueCandidate);
+        }
+        if (falseVariant != null && falseVariant.trim().isNotEmpty) {
+          final falseCandidate = _candidate(
+            item: item,
+            question: 'True or False: $falseVariant',
+            options: const ['True', 'False'],
+            answer: 'False',
+            difficulty: config.difficulty,
+            questionTypeId: QuizType.trueFalse.id,
+            confidence: (item.confidence - 0.04).clamp(0.0, 1.0),
+            answerPayload: const {'response_mode': 'true_false'},
+            metadata: {'strategy': 'fact_true_false_safe_false'},
+          );
+          if (falseCandidate != null) {
+            candidates.add(falseCandidate);
+          }
+        }
+        return candidates;
+      case ParsedContentType.exampleBased:
+        final concept = ((item.metadata['concept'] as String?) ?? item.title)
+            .trim();
+        final example = ((item.metadata['example'] as String?) ?? item.content)
+            .trim();
+        if (concept.isEmpty || example.isEmpty) {
+          return const <SmartQuizCandidate>[];
+        }
+        final alternativeConcept = distractorBuilder.safeFalseConcept(
+          source: item,
+          group: group,
+        );
+        final candidates = <SmartQuizCandidate>[];
+        final trueCandidate = _candidate(
+          item: item,
+          question: 'True or False: $example is an example of $concept.',
+          options: const ['True', 'False'],
+          answer: 'True',
+          difficulty: config.difficulty,
+          questionTypeId: QuizType.trueFalse.id,
+          confidence: item.confidence.clamp(0.0, 1.0),
+          answerPayload: const {'response_mode': 'true_false'},
+          metadata: {'strategy': 'example_true_false_exact'},
+        );
+        if (trueCandidate != null) {
+          candidates.add(trueCandidate);
+        }
+        if (alternativeConcept != null &&
+            alternativeConcept.trim().isNotEmpty) {
+          final falseCandidate = _candidate(
+            item: item,
+            question:
+                'True or False: $example is an example of $alternativeConcept.',
+            options: const ['True', 'False'],
+            answer: 'False',
+            difficulty: config.difficulty,
+            questionTypeId: QuizType.trueFalse.id,
+            confidence: (item.confidence - 0.04).clamp(0.0, 1.0),
+            answerPayload: const {'response_mode': 'true_false'},
+            metadata: {'strategy': 'example_true_false_safe_false'},
+          );
+          if (falseCandidate != null) {
+            candidates.add(falseCandidate);
+          }
+        }
+        return candidates;
+      case ParsedContentType.groupedItem:
+      case ParsedContentType.enumerationItem:
+        final member = _multipleResponseLabelForItem(item).trim();
+        final groupTitle =
+            (group?.title ?? item.metadata['heading'] as String? ?? '').trim();
+        if (member.isEmpty || groupTitle.isEmpty) {
+          return const <SmartQuizCandidate>[];
+        }
+        final falseGroupTitle = distractorBuilder.safeFalseGroupTitle(
+          source: item,
+          group: group,
+        );
+        final candidates = <SmartQuizCandidate>[];
+        final trueCandidate = _candidate(
+          item: item,
+          question: 'True or False: $member belongs to "$groupTitle".',
+          options: const ['True', 'False'],
+          answer: 'True',
+          difficulty: config.difficulty,
+          questionTypeId: QuizType.trueFalse.id,
+          confidence: item.confidence.clamp(0.0, 1.0),
+          answerPayload: const {'response_mode': 'true_false'},
+          metadata: {'strategy': 'group_true_false_exact'},
+        );
+        if (trueCandidate != null) {
+          candidates.add(trueCandidate);
+        }
+        if (falseGroupTitle != null && falseGroupTitle.trim().isNotEmpty) {
+          final falseCandidate = _candidate(
+            item: item,
+            question: 'True or False: $member belongs to "$falseGroupTitle".',
+            options: const ['True', 'False'],
+            answer: 'False',
+            difficulty: config.difficulty,
+            questionTypeId: QuizType.trueFalse.id,
+            confidence: (item.confidence - 0.05).clamp(0.0, 1.0),
+            answerPayload: const {'response_mode': 'true_false'},
+            metadata: {'strategy': 'group_true_false_safe_false'},
+          );
+          if (falseCandidate != null) {
+            candidates.add(falseCandidate);
+          }
+        }
+        return candidates;
+      case ParsedContentType.compareContrast:
+        final statement = item.displayContent.trim();
+        if (statement.isEmpty) {
+          return const <SmartQuizCandidate>[];
+        }
+        final candidate = _candidate(
+          item: item,
+          question: 'True or False: $statement',
+          options: const ['True', 'False'],
+          answer: 'True',
+          difficulty: config.difficulty,
+          questionTypeId: QuizType.trueFalse.id,
+          confidence: item.confidence.clamp(0.0, 1.0),
+          answerPayload: const {'response_mode': 'true_false'},
+          metadata: {'strategy': 'compare_true_false_exact'},
+        );
+        return candidate == null
+            ? const <SmartQuizCandidate>[]
+            : <SmartQuizCandidate>[candidate];
+      case ParsedContentType.groupedHeading:
+      case ParsedContentType.unknown:
+        return const <SmartQuizCandidate>[];
+    }
+  }
+
+  String _matchingPromptVariant({
+    required String groupTitle,
+    required bool reverseDirection,
+    required int variantIndex,
+  }) {
+    final prompts = reverseDirection
+        ? <String>[
+            'Matching: Match each meaning with the correct concept from "$groupTitle".',
+            'Matching: Pair each meaning with the concept it describes from "$groupTitle".',
+            'Matching: Connect each meaning to the correct concept from "$groupTitle".',
+          ]
+        : <String>[
+            'Matching: Match each concept with its meaning from "$groupTitle".',
+            'Matching: Pair each concept with the correct meaning from "$groupTitle".',
+            'Matching: Connect each concept to its correct meaning from "$groupTitle".',
+          ];
+    return prompts[variantIndex % prompts.length];
+  }
+
   List<SmartQuizCandidate> _buildMatchingCandidates({
     required List<TopicGroup> groups,
     required List<ParsedContentItem> items,
@@ -1089,21 +1421,131 @@ class SmartQuizEngine {
   }) {
     final itemMap = {for (final item in items) item.id: item};
     final candidates = <SmartQuizCandidate>[];
+
+    void appendPairCandidates({
+      required List<Map<String, String>> selectedPairs,
+      required String groupTitle,
+      required ParsedContentItem sourceItem,
+      required String strategyPrefix,
+      double? confidenceOverride,
+    }) {
+      if (selectedPairs.length < 3) {
+        return;
+      }
+      final windowSizes = <int>{
+        3,
+        if (selectedPairs.length >= 4) 4,
+      }.where((size) => size <= selectedPairs.length).toList(growable: false);
+      for (final windowSize in windowSizes) {
+        final windows = _pairWindows(
+          selectedPairs,
+          windowSize: windowSize,
+          maxWindows: 12,
+        );
+        for (var windowIndex = 0; windowIndex < windows.length; windowIndex++) {
+          final pairWindow = windows[windowIndex];
+
+          void addMatchingCandidate({
+            required List<Map<String, String>> pairs,
+            required String strategy,
+            required bool reverseDirection,
+          }) {
+            final rightItems = pairs
+                .map((pair) => pair['right']!)
+                .toList(growable: false);
+            final shuffleVariants = rightItems.length < 3
+                ? 1
+                : rightItems.length;
+            for (
+              var variantIndex = 0;
+              variantIndex < shuffleVariants;
+              variantIndex++
+            ) {
+              final shift = rightItems.isEmpty
+                  ? 0
+                  : (_seedFrom(
+                          '$groupTitle:$strategyPrefix:$windowSize:$windowIndex:$variantIndex:$strategy',
+                        ) %
+                        rightItems.length);
+              final shuffledRightItems = [
+                for (var index = 0; index < rightItems.length; index++)
+                  rightItems[(index + shift) % rightItems.length],
+              ];
+              final resolvedPrompt = _matchingPromptVariant(
+                groupTitle: groupTitle,
+                reverseDirection: reverseDirection,
+                variantIndex: variantIndex + windowIndex,
+              );
+              final candidate = _candidate(
+                item: sourceItem,
+                question: resolvedPrompt,
+                options: shuffledRightItems,
+                answer: shuffledRightItems.first,
+                difficulty: config.difficulty,
+                questionTypeId: QuizType.matching.id,
+                confidence: (confidenceOverride ?? sourceItem.confidence).clamp(
+                  0.0,
+                  1.0,
+                ),
+                answerPayload: {
+                  'matching_mode': reverseDirection
+                      ? 'reverse_pair_match'
+                      : 'pair_match',
+                  'group_title': groupTitle,
+                  'matching_pairs': pairs,
+                  'left_items': pairs
+                      .map((pair) => pair['left'])
+                      .toList(growable: false),
+                  'right_items': shuffledRightItems,
+                },
+                metadata: {
+                  'strategy': strategy,
+                  'group_title': groupTitle,
+                  'window_index': windowIndex,
+                  'variant_index': variantIndex,
+                  'window_size': windowSize,
+                },
+              );
+              if (candidate != null) {
+                candidates.add(candidate);
+              }
+            }
+          }
+
+          addMatchingCandidate(
+            pairs: pairWindow,
+            strategy: '${strategyPrefix}_pairs',
+            reverseDirection: false,
+          );
+
+          final reversedWindow = pairWindow
+              .map(
+                (pair) => <String, String>{
+                  'left': pair['right']!,
+                  'right': pair['left']!,
+                },
+              )
+              .toList(growable: false);
+          addMatchingCandidate(
+            pairs: reversedWindow,
+            strategy: '${strategyPrefix}_pairs_reverse',
+            reverseDirection: true,
+          );
+        }
+      }
+    }
+
     for (final group in groups.where(
-      (group) => group.itemIds.length >= 4 && group.confidence >= 0.72,
+      (group) => group.itemIds.length >= 3 && group.confidence >= 0.64,
     )) {
       final groupItems = group.itemIds
           .map((id) => itemMap[id])
           .whereType<ParsedContentItem>()
           .where(
-            (item) => item.isStructuredDefinition && item.confidence >= 0.7,
+            (item) => item.isStructuredDefinition && item.confidence >= 0.62,
           )
           .toList(growable: false);
-      if (groupItems.length < 4) {
-        continue;
-      }
-      final selectedPairs = groupItems
-          .take(4)
+      var selectedPairs = groupItems
           .map((item) {
             final term = ((item.metadata['term'] as String?) ?? item.title)
                 .trim();
@@ -1117,45 +1559,62 @@ class SmartQuizEngine {
           )
           .toList(growable: false);
       if (selectedPairs.length < 3) {
+        selectedPairs = group.itemIds
+            .map((id) => itemMap[id])
+            .whereType<ParsedContentItem>()
+            .where(
+              (item) =>
+                  item.type == ParsedContentType.exampleBased &&
+                  item.confidence >= 0.68,
+            )
+            .map((item) {
+              final concept =
+                  ((item.metadata['concept'] as String?) ?? item.title).trim();
+              final example =
+                  ((item.metadata['example'] as String?) ?? item.content)
+                      .trim();
+              return <String, String>{'left': concept, 'right': example};
+            })
+            .where(
+              (pair) => pair['left']!.isNotEmpty && pair['right']!.isNotEmpty,
+            )
+            .toList(growable: false);
+      }
+      if (selectedPairs.length < 3) {
         continue;
       }
-      final rightItems = selectedPairs
-          .map((pair) => pair['right']!)
-          .toList(growable: false);
-      final shift = rightItems.isEmpty
-          ? 0
-          : _seedFrom('${group.id}:matching') % rightItems.length;
-      final shuffledRightItems = [
-        for (var index = 0; index < rightItems.length; index++)
-          rightItems[(index + shift) % rightItems.length],
-      ];
-      final sourceItem = groupItems.first;
-      final candidate = _candidate(
-        item: sourceItem,
-        question:
-            'Matching: Match each concept with its meaning from "${group.title}".',
-        options: shuffledRightItems,
-        answer: shuffledRightItems.first,
-        difficulty: config.difficulty,
-        questionTypeId: QuizType.matching.id,
-        confidence: ((sourceItem.confidence + group.confidence) / 2).clamp(
-          0.0,
-          1.0,
-        ),
-        answerPayload: {
-          'matching_mode': 'pair_match',
-          'group_title': group.title,
-          'matching_pairs': selectedPairs,
-          'left_items': selectedPairs
-              .map((pair) => pair['left'])
-              .toList(growable: false),
-          'right_items': shuffledRightItems,
-        },
-        metadata: {'strategy': 'matching_pairs', 'group_title': group.title},
+      final sourceItem = groupItems.isNotEmpty ? groupItems.first : items.first;
+      appendPairCandidates(
+        selectedPairs: selectedPairs,
+        groupTitle: group.title,
+        sourceItem: sourceItem,
+        strategyPrefix: 'matching_group_${group.id}',
+        confidenceOverride: ((sourceItem.confidence + group.confidence) / 2),
       );
-      if (candidate != null) {
-        candidates.add(candidate);
-      }
+    }
+
+    final globalDefinitionPairs = items
+        .where((item) => item.isStructuredDefinition && item.confidence >= 0.58)
+        .map((item) {
+          final term = ((item.metadata['term'] as String?) ?? item.title)
+              .trim();
+          final definition =
+              ((item.metadata['definition'] as String?) ?? item.content).trim();
+          return <String, String>{'left': term, 'right': definition};
+        })
+        .where((pair) => pair['left']!.isNotEmpty && pair['right']!.isNotEmpty)
+        .toList(growable: false);
+    if (globalDefinitionPairs.length >= 3) {
+      final sourceItem = items.firstWhere(
+        (item) => item.isStructuredDefinition,
+        orElse: () => items.first,
+      );
+      appendPairCandidates(
+        selectedPairs: globalDefinitionPairs,
+        groupTitle: 'your reviewed notes',
+        sourceItem: sourceItem,
+        strategyPrefix: 'matching_global_definition',
+      );
     }
     return candidates;
   }
@@ -1168,33 +1627,25 @@ class SmartQuizEngine {
     final itemMap = {for (final item in items) item.id: item};
     final candidates = <SmartQuizCandidate>[];
     for (final group in groups.where(
-      (group) => group.itemIds.length >= 4 && group.confidence >= 0.68,
+      (group) => group.itemIds.length >= 3 && group.confidence >= 0.6,
     )) {
       final members = group.itemIds
           .map((id) => itemMap[id])
           .whereType<ParsedContentItem>()
           .where(
             (item) =>
-                item.confidence >= 0.64 &&
+                item.confidence >= 0.58 &&
                 (item.type == ParsedContentType.groupedItem ||
                     item.type == ParsedContentType.enumerationItem ||
                     item.isStructuredDefinition),
           )
           .toList(growable: false);
-      if (members.length < 3) {
+      if (members.length < 2) {
         continue;
       }
-
-      final correctMembers = members
-          .take(members.length >= 5 ? 3 : 2)
-          .toList(growable: false);
-      if (correctMembers.length < 2) {
-        continue;
-      }
-
-      final distractors = items
+      final distractorPool = items
           .where((item) => item.groupId != group.id)
-          .where((item) => item.confidence >= 0.62)
+          .where((item) => item.confidence >= 0.56)
           .where(
             (item) =>
                 item.type == ParsedContentType.groupedItem ||
@@ -1203,69 +1654,93 @@ class SmartQuizEngine {
           )
           .map(_multipleResponseLabelForItem)
           .where((value) => value.trim().isNotEmpty)
-          .where(
-            (value) => !correctMembers.any(
-              (member) =>
-                  _multipleResponseLabelForItem(member).toLowerCase() ==
-                  value.toLowerCase(),
-            ),
-          )
           .toSet()
-          .take(4)
           .toList(growable: false);
-      final neededDistractors = 4 - correctMembers.length;
-      if (distractors.length < neededDistractors) {
-        continue;
-      }
+      final windowSizes = <int>[
+        if (members.length >= 3) 3,
+        2,
+      ].where((size) => size <= members.length).toSet().toList(growable: false);
+      for (final windowSize in windowSizes) {
+        final windows = _itemWindows(
+          members,
+          windowSize: windowSize,
+          maxWindows: 12,
+        );
+        for (var windowIndex = 0; windowIndex < windows.length; windowIndex++) {
+          final correctMembers = windows[windowIndex];
+          if (correctMembers.length < 2) {
+            continue;
+          }
+          final neededDistractors = 4 - correctMembers.length;
+          final distractors = distractorPool
+              .where(
+                (value) => !correctMembers.any(
+                  (member) =>
+                      _multipleResponseLabelForItem(member).toLowerCase() ==
+                      value.toLowerCase(),
+                ),
+              )
+              .take(neededDistractors)
+              .toList(growable: false);
+          if (distractors.length < neededDistractors) {
+            continue;
+          }
 
-      final optionValues = <String>[
-        ...correctMembers.map(_multipleResponseLabelForItem),
-        ...distractors.take(neededDistractors),
-      ];
-      final shift = optionValues.isEmpty
-          ? 0
-          : _seedFrom('${group.id}:multiple_response') % optionValues.length;
-      final seeded = [
-        for (var index = 0; index < optionValues.length; index++)
-          optionValues[(index + shift) % optionValues.length],
-      ];
-      final correctIndices = <int>[
-        for (var index = 0; index < seeded.length; index++)
-          if (correctMembers.any(
-            (member) =>
-                _multipleResponseLabelForItem(member).toLowerCase() ==
-                seeded[index].toLowerCase(),
-          ))
-            index,
-      ];
-      if (correctIndices.length < 2) {
-        continue;
-      }
+          final optionValues = <String>[
+            ...correctMembers.map(_multipleResponseLabelForItem),
+            ...distractors,
+          ];
+          final shift = optionValues.isEmpty
+              ? 0
+              : _seedFrom(
+                      '${group.id}:multiple_response:$windowSize:$windowIndex',
+                    ) %
+                    optionValues.length;
+          final seeded = [
+            for (var index = 0; index < optionValues.length; index++)
+              optionValues[(index + shift) % optionValues.length],
+          ];
+          final correctIndices = <int>[
+            for (var index = 0; index < seeded.length; index++)
+              if (correctMembers.any(
+                (member) =>
+                    _multipleResponseLabelForItem(member).toLowerCase() ==
+                    seeded[index].toLowerCase(),
+              ))
+                index,
+          ];
+          if (correctIndices.length < 2) {
+            continue;
+          }
 
-      final source = correctMembers.first;
-      final candidate = _candidate(
-        item: source,
-        question: 'Select all that belong to "${group.title}".',
-        options: seeded,
-        answer: seeded[correctIndices.first],
-        difficulty: config.difficulty,
-        questionTypeId: QuizType.multipleResponse.id,
-        confidence: ((source.confidence + group.confidence) / 2).clamp(
-          0.0,
-          1.0,
-        ),
-        answerPayload: {
-          'correct_indices': correctIndices,
-          'group_title': group.title,
-          'selection_mode': 'select_all_that_apply',
-        },
-        metadata: {
-          'strategy': 'multiple_response_group',
-          'group_title': group.title,
-        },
-      );
-      if (candidate != null) {
-        candidates.add(candidate);
+          final source = correctMembers.first;
+          final candidate = _candidate(
+            item: source,
+            question: 'Select all that belong to "${group.title}".',
+            options: seeded,
+            answer: seeded[correctIndices.first],
+            difficulty: config.difficulty,
+            questionTypeId: QuizType.multipleResponse.id,
+            confidence: ((source.confidence + group.confidence) / 2).clamp(
+              0.0,
+              1.0,
+            ),
+            answerPayload: {
+              'correct_indices': correctIndices,
+              'group_title': group.title,
+              'selection_mode': 'select_all_that_apply',
+            },
+            metadata: {
+              'strategy': 'multiple_response_group',
+              'group_title': group.title,
+              'window_index': windowIndex,
+              'window_size': windowSize,
+            },
+          );
+          if (candidate != null) {
+            candidates.add(candidate);
+          }
+        }
       }
     }
     return candidates;
@@ -1301,26 +1776,29 @@ class SmartQuizEngine {
     if (item.confidence < 0.42 && !item.isStructuredDefinition) {
       return null;
     }
-    final exactFill = _buildExactFallbackCandidate(
-      item: item,
-      config: config,
-      profile: profile,
-    );
-    if (exactFill != null) {
-      return exactFill;
+    switch (requestedType) {
+      case QuizType.fillInTheBlanks:
+        return _buildExactFallbackCandidate(
+          item: item,
+          config: config,
+          profile: profile,
+        );
+      case QuizType.flashcard:
+        return _buildFlashcardFallbackCandidate(item: item, config: config);
+      case QuizType.identification:
+      case QuizType.multipleChoice:
+        return _buildExactRecallFallbackCandidate(
+          item: item,
+          requestedType: requestedType,
+          config: config,
+        );
+      case QuizType.evaluation:
+        return _buildEvaluationFallbackCandidate(item: item, config: config);
+      case QuizType.trueFalse:
+      case QuizType.matching:
+      case QuizType.multipleResponse:
+        return null;
     }
-    final flashcard = _buildFlashcardFallbackCandidate(
-      item: item,
-      config: config,
-    );
-    if (flashcard != null) {
-      return flashcard;
-    }
-    return _buildExactRecallFallbackCandidate(
-      item: item,
-      requestedType: requestedType,
-      config: config,
-    );
   }
 
   SmartQuizCandidate? _buildExactFallbackCandidate({
@@ -1372,24 +1850,56 @@ class SmartQuizEngine {
     if (front.isEmpty || back.isEmpty) {
       return null;
     }
+    final flashcardBack = _buildFlashcardBack(front: front, detail: back);
     return _candidate(
       item: item,
       question: 'Flashcard: $front',
       options: _flashcardSupportOptions(
-        answer: back,
+        answer: flashcardBack,
         front: front,
         seed: '${item.id}:flashcard_fallback',
       ),
-      answer: back,
+      answer: flashcardBack,
       difficulty: config.difficulty,
       questionTypeId: QuizType.flashcard.id,
       confidence: (item.confidence - 0.06).clamp(0.0, 1.0),
       answerPayload: {
         'flashcard_front': front,
-        'flashcard_back': back,
+        'flashcard_back': flashcardBack,
         'flashcard_mode': 'exact_fallback',
       },
       metadata: {'strategy': 'flashcard_fallback'},
+    );
+  }
+
+  SmartQuizCandidate? _buildEvaluationFallbackCandidate({
+    required ParsedContentItem item,
+    required SmartQuizGenerationConfig config,
+  }) {
+    final front = item.title.trim().isNotEmpty
+        ? item.title.trim()
+        : _firstMeaningfulToken(item.raw);
+    final reference = item.displayContent.trim().isNotEmpty
+        ? item.displayContent.trim()
+        : item.raw.trim();
+    if (reference.length < 16) {
+      return null;
+    }
+    return _candidate(
+      item: item,
+      question: front.isEmpty
+          ? 'Explain what this part of the lesson means in your own words.'
+          : 'Explain what "$front" means in your own words.',
+      options: <String>[reference],
+      answer: reference,
+      difficulty: config.difficulty,
+      questionTypeId: QuizType.evaluation.id,
+      confidence: (item.confidence - 0.05).clamp(0.0, 1.0),
+      answerPayload: _evaluationPayload(
+        referenceAnswer: reference,
+        keywords: _keywordList('$front $reference'),
+      ),
+      metadata: {'strategy': 'evaluation_fallback'},
     );
   }
 
@@ -1408,15 +1918,20 @@ class SmartQuizEngine {
     if (options.length < 4) {
       return null;
     }
+    final prompt = switch (requestedType) {
+      QuizType.multipleChoice =>
+        'Which option matches this exact source line: ${item.raw}',
+      QuizType.identification =>
+        'Identify the exact term from this source line: ${item.raw}',
+      _ => 'Identify the exact term from this source line: ${item.raw}',
+    };
     return _candidate(
       item: item,
-      question: 'Identify the exact term from this source line: ${item.raw}',
+      question: prompt,
       options: options,
       answer: answer,
       difficulty: config.difficulty,
-      questionTypeId: requestedType == QuizType.multipleResponse
-          ? QuizType.identification.id
-          : requestedType.id,
+      questionTypeId: requestedType.id,
       confidence: (item.confidence - 0.1).clamp(0.0, 1.0),
       metadata: {'strategy': 'exact_recall_fallback'},
     );
@@ -1493,9 +2008,16 @@ class SmartQuizEngine {
     required List<String> answers,
     required String blankSource,
   }) {
+    final normalizedAnswers = <String>{
+      for (final answer in answers)
+        ...{
+          answer.trim(),
+          _stripLeadingArticle(answer.trim()),
+        }.where((value) => value.isNotEmpty),
+    }.toList(growable: false);
     return {
       'response_mode': 'typed_blank',
-      'acceptable_answers': answers,
+      'acceptable_answers': normalizedAnswers,
       'blank_source': blankSource,
     };
   }
@@ -1604,8 +2126,252 @@ class SmartQuizEngine {
         .split(RegExp(r'[^A-Za-z0-9+]'))
         .map((value) => value.trim())
         .where((value) => value.length >= 3)
+        .where((value) => !_isNoiseToken(value))
         .toList(growable: false);
     return tokens.isEmpty ? '' : tokens.first;
+  }
+
+  String _stripLeadingArticle(String input) {
+    return input
+        .replaceFirst(RegExp(r'^(?:a|an|the)\s+', caseSensitive: false), '')
+        .trim();
+  }
+
+  bool _isNoiseToken(String value) {
+    const stopWords = <String>{
+      'the',
+      'and',
+      'for',
+      'with',
+      'that',
+      'this',
+      'these',
+      'those',
+      'from',
+      'into',
+      'about',
+      'because',
+      'while',
+      'when',
+      'where',
+      'what',
+      'which',
+      'who',
+      'why',
+      'how',
+      'using',
+      'used',
+      'have',
+      'has',
+      'had',
+      'are',
+      'was',
+      'were',
+    };
+    return stopWords.contains(value.toLowerCase());
+  }
+
+  String _buildFlashcardBack({required String front, required String detail}) {
+    final normalizedFront = front.trim();
+    final normalizedDetail = detail.trim();
+    if (normalizedFront.isEmpty) {
+      return normalizedDetail;
+    }
+    if (normalizedDetail.isEmpty) {
+      return normalizedFront;
+    }
+    if (normalizedDetail.toLowerCase().contains(
+      normalizedFront.toLowerCase(),
+    )) {
+      return normalizedDetail;
+    }
+    return '$normalizedFront: $normalizedDetail';
+  }
+
+  String _safeFactBlankAnswer(ParsedContentItem item, String statement) {
+    final subject = ((item.metadata['primary_term'] as String?) ?? item.title)
+        .trim();
+    if (_isSafeBlankAnswer(subject)) {
+      return _stripLeadingArticle(subject);
+    }
+
+    final leadingConcept = _leadingConceptPhrase(statement);
+    if (_isSafeBlankAnswer(leadingConcept)) {
+      return _stripLeadingArticle(leadingConcept);
+    }
+
+    return _firstMeaningfulToken(statement);
+  }
+
+  bool _isSafeBlankAnswer(String value) {
+    final normalized = _stripLeadingArticle(value.trim());
+    if (normalized.length < 3 || normalized.length > 64) {
+      return false;
+    }
+    if (_looksLikeBrokenBlankAnswer(normalized)) {
+      return false;
+    }
+    if (!RegExp(r'[A-Za-z]').hasMatch(normalized)) {
+      return false;
+    }
+    return normalized
+        .split(RegExp(r'\s+'))
+        .where((token) => token.trim().isNotEmpty)
+        .every((token) => !_isNoiseToken(token));
+  }
+
+  bool _looksLikeBrokenBlankAnswer(String value) {
+    final cleaned = value.trim();
+    if (cleaned.isEmpty) {
+      return true;
+    }
+    final alphaMatches = RegExp(r'[A-Za-z]').allMatches(cleaned).length;
+    if (alphaMatches == 0) {
+      return true;
+    }
+    final symbolMatches = RegExp(
+      r'[^A-Za-z0-9\s\-]',
+    ).allMatches(cleaned).length;
+    final alphaRatio = alphaMatches / cleaned.length;
+    return alphaRatio < 0.45 ||
+        symbolMatches > math.max(2, cleaned.length ~/ 4);
+  }
+
+  String _leadingConceptPhrase(String text) {
+    final normalized = text.trim();
+    final triggerMatch = RegExp(
+      r'^(.{2,80}?)\s+(?:is|are|has|have|includes|contains|consists of|causes|affects|results in|leads to|is used for|is responsible for|functions as|serves as|helps|allows|prevents|improves)\b',
+      caseSensitive: false,
+    ).firstMatch(normalized);
+    if (triggerMatch != null) {
+      return triggerMatch.group(1)?.trim() ?? '';
+    }
+    return '';
+  }
+
+  List<List<Map<String, String>>> _pairWindows(
+    List<Map<String, String>> pairs, {
+    required int windowSize,
+    required int maxWindows,
+  }) {
+    if (pairs.length < windowSize || windowSize < 3) {
+      return const <List<Map<String, String>>>[];
+    }
+    final out = <List<Map<String, String>>>[];
+    final seen = <String>{};
+    void addWindow(List<Map<String, String>> window) {
+      if (window.length != windowSize || out.length >= maxWindows) {
+        return;
+      }
+      final key = window
+          .map((pair) => '${pair['left']}=>${pair['right']}')
+          .join('|')
+          .toLowerCase();
+      if (seen.add(key)) {
+        out.add(window);
+      }
+    }
+
+    for (var start = 0; start + windowSize <= pairs.length; start++) {
+      addWindow(
+        pairs.sublist(start, start + windowSize).toList(growable: false),
+      );
+    }
+    if (out.length < maxWindows && pairs.length > windowSize) {
+      for (var start = 0; start < pairs.length; start++) {
+        final window = <Map<String, String>>[];
+        for (var index = 0; index < windowSize; index++) {
+          window.add(pairs[(start + index) % pairs.length]);
+        }
+        addWindow(window.toList(growable: false));
+        if (out.length >= maxWindows) {
+          break;
+        }
+      }
+    }
+    if (out.length < maxWindows && pairs.length > windowSize) {
+      void buildCombinations(int start, List<Map<String, String>> current) {
+        if (out.length >= maxWindows) {
+          return;
+        }
+        if (current.length == windowSize) {
+          addWindow(List<Map<String, String>>.from(current, growable: false));
+          return;
+        }
+        for (var index = start; index < pairs.length; index++) {
+          current.add(pairs[index]);
+          buildCombinations(index + 1, current);
+          current.removeLast();
+          if (out.length >= maxWindows) {
+            return;
+          }
+        }
+      }
+
+      buildCombinations(0, <Map<String, String>>[]);
+    }
+    return out;
+  }
+
+  List<List<ParsedContentItem>> _itemWindows(
+    List<ParsedContentItem> items, {
+    required int windowSize,
+    required int maxWindows,
+  }) {
+    if (items.length < windowSize || windowSize < 2) {
+      return const <List<ParsedContentItem>>[];
+    }
+    final out = <List<ParsedContentItem>>[];
+    final seen = <String>{};
+    void addWindow(List<ParsedContentItem> window) {
+      if (window.length != windowSize || out.length >= maxWindows) {
+        return;
+      }
+      final key = window.map((item) => item.id).join('|');
+      if (seen.add(key)) {
+        out.add(window);
+      }
+    }
+
+    for (var start = 0; start + windowSize <= items.length; start++) {
+      addWindow(
+        items.sublist(start, start + windowSize).toList(growable: false),
+      );
+    }
+    if (out.length < maxWindows && items.length > windowSize) {
+      for (var start = 0; start < items.length; start++) {
+        final window = <ParsedContentItem>[];
+        for (var index = 0; index < windowSize; index++) {
+          window.add(items[(start + index) % items.length]);
+        }
+        addWindow(window.toList(growable: false));
+        if (out.length >= maxWindows) {
+          break;
+        }
+      }
+    }
+    if (out.length < maxWindows && items.length > windowSize) {
+      void buildCombinations(int start, List<ParsedContentItem> current) {
+        if (out.length >= maxWindows) {
+          return;
+        }
+        if (current.length == windowSize) {
+          addWindow(List<ParsedContentItem>.from(current, growable: false));
+          return;
+        }
+        for (var index = start; index < items.length; index++) {
+          current.add(items[index]);
+          buildCombinations(index + 1, current);
+          current.removeLast();
+          if (out.length >= maxWindows) {
+            return;
+          }
+        }
+      }
+
+      buildCombinations(0, <ParsedContentItem>[]);
+    }
+    return out;
   }
 
   _EngineProfile _buildProfile({
@@ -1631,9 +2397,14 @@ class SmartQuizEngine {
       allowMatching:
           structuredCount >= 4 &&
           groups.any(
-            (group) => group.confidence >= 0.7 && group.itemIds.length >= 4,
+            (group) => group.confidence >= 0.64 && group.itemIds.length >= 3,
           ),
-      allowTrueFalse: averageConfidence >= 0.72,
+      allowTrueFalse: items.any(
+        (item) =>
+            item.confidence >= 0.46 &&
+            item.type != ParsedContentType.unknown &&
+            item.displayContent.trim().length >= 8,
+      ),
       exactMode: difficulty == 'exact' || preserveSourceWording,
       allowPhraseVariation:
           difficulty != 'exact' &&
@@ -1671,6 +2442,34 @@ class SmartQuizEngine {
     return order.where(input.contains).toList(growable: false);
   }
 
+  List<SmartQuizCandidate> _selectCandidatesForRequestedCounts(
+    List<SmartQuizCandidate> ranked, {
+    required Map<QuizType, int> targets,
+  }) {
+    final selected = <SmartQuizCandidate>[];
+    final usedKeys = <String>{};
+    for (final type in _questionTypeOrder(targets.keys.toList())) {
+      final target = targets[type] ?? 0;
+      if (target <= 0) {
+        continue;
+      }
+      final typeCandidates = ranked.where(
+        (candidate) => candidate.questionTypeId == type.id,
+      );
+      for (final candidate in typeCandidates) {
+        if (_countByType(selected, type.id) >= target) {
+          break;
+        }
+        final key = _smartQuizCandidateUniquenessKey(candidate);
+        if (!usedKeys.add(key)) {
+          continue;
+        }
+        selected.add(candidate);
+      }
+    }
+    return selected;
+  }
+
   int _countByType(List<SmartQuizCandidate> candidates, String typeId) {
     return candidates
         .where((candidate) => candidate.questionTypeId == typeId)
@@ -1691,30 +2490,78 @@ class SmartQuizEngine {
     final factualItems = items
         .where((item) => item.type == ParsedContentType.factualStatement)
         .length;
-    final groupedItems = items
-        .where((item) => item.type == ParsedContentType.groupedItem)
+    final questionAnswerItems = items
+        .where((item) => item.type == ParsedContentType.questionAnswer)
         .length;
+    final exampleItems = items
+        .where((item) => item.type == ParsedContentType.exampleBased)
+        .length;
+    final compareItems = items
+        .where((item) => item.type == ParsedContentType.compareContrast)
+        .length;
+    final groupedItems = items
+        .where(
+          (item) =>
+              item.type == ParsedContentType.groupedItem ||
+              item.type == ParsedContentType.enumerationItem,
+        )
+        .length;
+    final confirmedGroups = groups
+        .where((group) => group.isConfirmed && group.itemIds.length >= 2)
+        .length;
+    final multiResponseGroups = groups
+        .where((group) => group.isConfirmed && group.itemIds.length >= 3)
+        .length;
+    final recognitionPool =
+        definitionItems + factualItems + questionAnswerItems + exampleItems;
+    final analysisPool =
+        factualItems + questionAnswerItems + exampleItems + compareItems;
     var estimate = 0;
     for (final type in selected) {
       switch (type) {
         case QuizType.fillInTheBlanks:
         case QuizType.identification:
-          estimate += definitionItems + factualItems;
+          estimate += recognitionPool;
+          break;
         case QuizType.multipleChoice:
+          estimate +=
+              definitionItems +
+              factualItems +
+              questionAnswerItems +
+              exampleItems +
+              compareItems +
+              groupedItems;
+          break;
         case QuizType.evaluation:
+          estimate += analysisPool + confirmedGroups;
+          break;
         case QuizType.flashcard:
-          estimate += definitionItems + groupedItems;
+          estimate += recognitionPool + groupedItems;
+          break;
         case QuizType.matching:
-          estimate += definitionItems >= 4
-              ? math.max(1, definitionItems ~/ 4)
+          final pairPool = definitionItems + questionAnswerItems + exampleItems;
+          estimate += pairPool >= 3
+              ? math.max(1, pairPool)
+              : confirmedGroups > 0
+              ? 1
               : 0;
+          break;
         case QuizType.trueFalse:
           estimate += difficulty == 'exact'
-              ? definitionItems
-              : math.min(definitionItems + factualItems, targetCount);
+              ? recognitionPool * 2
+              : math.min((recognitionPool * 2) + compareItems, targetCount * 2);
+          break;
         case QuizType.multipleResponse:
-          estimate += groups.where((group) => group.itemIds.length >= 3).length;
+          estimate += multiResponseGroups > 0
+              ? multiResponseGroups * 3
+              : groupedItems >= 3
+              ? 1
+              : 0;
+          break;
       }
+    }
+    if (estimate == 0 && recognitionPool > 0) {
+      estimate = math.min(recognitionPool, math.max(1, targetCount));
     }
     return estimate.clamp(0, targetCount * 2);
   }
@@ -1827,6 +2674,18 @@ class _NormalizationResult {
 class _TextNormalizer {
   const _TextNormalizer();
 
+  static final RegExp _bulletLeaderPattern = RegExp(
+    r'^\s*(?:[-*\u2022\u25E6\u25AA\u25AA\u25B8\u25BA\u2013\u2014])\s+',
+  );
+  static final RegExp _numberLeaderPattern = RegExp(
+    r'^\s*(?:\d+[\.\)]|\(\d+\)|[IVXLCDM]+\.|[A-Za-z][\.\)])\s+',
+    caseSensitive: false,
+  );
+  static final RegExp _anyListLeaderPattern = RegExp(
+    r'^\s*(?:[-*\u2022\u25E6\u25AA\u25AA\u25B8\u25BA\u2013\u2014]|\d+[\.\)]|\(\d+\)|[IVXLCDM]+\.|[A-Za-z][\.\)])\s+',
+    caseSensitive: false,
+  );
+
   static const Map<String, String> _artifactReplacements = {
     'â€¢': '\u2022',
     'â€“': '\u2013',
@@ -1865,8 +2724,8 @@ class _TextNormalizer {
           : rawLine.replaceAll(RegExp(r'\s+'), ' ').trimRight();
       final text = compact.trim();
       final isBlank = text.isEmpty;
-      final isBullet = RegExp(r'^\s*[-*\u2022]\s+').hasMatch(rawLine);
-      final isNumbered = RegExp(r'^\s*\d+[\.\)]\s+').hasMatch(rawLine);
+      final isBullet = _bulletLeaderPattern.hasMatch(rawLine);
+      final isNumbered = _numberLeaderPattern.hasMatch(rawLine);
 
       if (isBlank) {
         flushPending();
@@ -2074,7 +2933,7 @@ class _TextNormalizer {
       return false;
     }
     return RegExp(
-          r'^(?:it\s+)?(?:is|are|means|refers to|is defined as|known as|called|consists of|includes|contains|uses|the process of|the act of|the study of|the movement of|the response to|the use of|an example of|a type of)\b',
+          r'^(?:it\s+)?(?:is|are|means|refers to|is defined as|known as|called|consists of|includes|contains|uses|the process of|the act of|the study of|the movement of|the response to|the use of|the function of|the purpose of|the role of|an example of|a type of|for example|such as|including|like|helps|allows|enables|used for|is used for|responsible for|is responsible for)\b',
           caseSensitive: false,
         ).hasMatch(cleaned) ||
         RegExp(r'^[a-z]').hasMatch(cleaned);
@@ -2105,7 +2964,7 @@ class _TextNormalizer {
   }
 
   bool _startsWithListMarker(String rawLine) {
-    return RegExp(r'^\s*(?:[-*\u2022]|\d+[\.\)])\s+').hasMatch(rawLine);
+    return _anyListLeaderPattern.hasMatch(rawLine);
   }
 
   bool _looksLikeBrokenContinuation(String text) {
@@ -2160,13 +3019,6 @@ class _MergedRawLine {
 class _ContentParser {
   const _ContentParser();
 
-  static final RegExp _bulletLeaderPattern = RegExp(
-    r'^\s*(?:[-*\u2022\u25E6\u25AA\u25AA\u25B8\u25BA\u2013\u2014])\s+',
-  );
-  static final RegExp _numberLeaderPattern = RegExp(
-    r'^\s*(?:\d+[\.\)]|\(\d+\)|[IVXLCDM]+\.|[A-Za-z][\.\)])\s+',
-    caseSensitive: false,
-  );
   static final RegExp _anyListLeaderPattern = RegExp(
     r'^\s*(?:[-*\u2022\u25E6\u25AA\u25AA\u25B8\u25BA\u2013\u2014]|\d+[\.\)]|\(\d+\)|[IVXLCDM]+\.|[A-Za-z][\.\)])\s+',
     caseSensitive: false,
@@ -2180,24 +3032,15 @@ class _ContentParser {
     'can be understood as',
     'is known as',
     'is called',
+    'defines',
     'describes',
     'explains',
     'pertains to',
     'involves',
-    'includes',
-    'contains',
-    'consists of',
     'belongs to',
     'is categorized as',
     'is classified as',
-    'functions as',
-    'serves as',
     'stands for',
-    'is used for',
-    'is responsible for',
-    'helps',
-    'allows',
-    'enables',
   ];
   static final List<String> _categoryLeadKeywords = [
     'types',
@@ -2215,6 +3058,7 @@ class _ContentParser {
     'advantages',
     'disadvantages',
   ];
+  static const String _quoteCharsPattern = "[\"'\\u201c\\u201d\\u2018\\u2019]";
 
   List<ParsedContentItem> parse(List<_NormalizedLine> lines) {
     final items = <ParsedContentItem>[];
@@ -2395,6 +3239,39 @@ class _ContentParser {
     }
 
     final concept = _stripListLeader(line.text);
+    final adjacentExample = _extractAdjacentExample(
+      concept: concept,
+      followUp: next.text,
+    );
+    if (adjacentExample != null) {
+      return _ParseOutcome(
+        consumedLineCount: 2,
+        items: [
+          ParsedContentItem(
+            id: 'parsed-${line.index}',
+            type: ParsedContentType.exampleBased,
+            title: concept,
+            content: adjacentExample,
+            raw: '${line.text}\n${next.text}',
+            groupId: currentGroupId,
+            sourceIndex: line.index,
+            confidence: _scoreQuality(
+              '${line.text} ${next.text}',
+              base: 0.86,
+              line: line,
+            ),
+            metadata: <String, Object?>{
+              'concept': concept,
+              'example': adjacentExample,
+              'heading': currentHeading,
+              'block_id': line.blockIndex,
+              'multi_line': true,
+              'line_span_end': next.index,
+            },
+          ),
+        ],
+      );
+    }
     if (!_looksLikeStandaloneConcept(concept) ||
         next.text.contains('?') ||
         next.text.trim().endsWith(':') ||
@@ -2429,6 +3306,7 @@ class _ContentParser {
             'heading': currentHeading,
             'block_id': line.blockIndex,
             'definition_pattern': 'adjacent_line_definition',
+            'relationship_kind': _relationshipKind(next.text),
             'multi_line': true,
             'line_span_end': next.index,
           },
@@ -2455,7 +3333,13 @@ class _ContentParser {
       final question = prefixedQa.group(1)?.trim() ?? '';
       final answer = prefixedQa.group(2)?.trim() ?? '';
       final title = question
-          .replaceAll(RegExp(r'^(?:what|who|why|how|when|where)\s+', caseSensitive: false), '')
+          .replaceAll(
+            RegExp(
+              r'^(?:what|who|why|how|when|where)\s+',
+              caseSensitive: false,
+            ),
+            '',
+          )
           .replaceAll('?', '')
           .trim();
       return ParsedContentItem(
@@ -2573,7 +3457,7 @@ class _ContentParser {
     }
 
     final compare = RegExp(
-      r'^(?:difference between\s+(.+?)\s+and\s+(.+)|similarities between\s+(.+?)\s+and\s+(.+)|(.+?)\s+vs\.?\s+(.+)|both\s+(.+?)\s+and\s+(.+?)\s+(.+)|(.+?)\b(?:while|whereas|unlike|in contrast to|compared with|compared to)\b(.+))$',
+      r'^(?:difference between\s+(.+?)\s+and\s+(.+)|similarities between\s+(.+?)\s+and\s+(.+)|(.+?)\s+vs\.?\s+(.+)|both\s+(.+?)\s+and\s+(.+?)\s+(.+)|(.+?)\s*,?\s*(?:while|whereas|unlike|in contrast to|compared with|compared to)\s+(.+))$',
       caseSensitive: false,
     ).firstMatch(text);
     if (compare != null) {
@@ -2668,7 +3552,9 @@ class _ContentParser {
       final relationshipKind = _relationshipKind(text);
       return ParsedContentItem(
         id: 'parsed-${line.index}',
-        type: ParsedContentType.factualStatement,
+        type: relationshipKind == 'compare_contrast'
+            ? ParsedContentType.compareContrast
+            : ParsedContentType.factualStatement,
         title: primaryTerm,
         content: text,
         raw: text,
@@ -2732,13 +3618,16 @@ class _ContentParser {
     }
 
     final subjectList = RegExp(
-      r'^(.+?)\s+(includes|contains|consists of|are|has(?: the following)?|uses|features)\s+(.+(?:,|;).+)$',
+      r'^(.+?)\s+(includes|contains|consists of|are|has(?: the following)?|features)\s+(.+(?:,|;).+)$',
       caseSensitive: false,
     ).firstMatch(text);
     if (subjectList != null) {
-      final heading = subjectList.group(1)?.trim() ?? '';
-      final members = _extractDelimitedItems(subjectList.group(3)?.trim() ?? '');
-      if (heading.isNotEmpty && members.length >= 2) {
+      final rawHeading = subjectList.group(1)?.trim() ?? '';
+      final heading = _stripTrailingSeparator(rawHeading);
+      final members = _extractDelimitedItems(
+        subjectList.group(3)?.trim() ?? '',
+      );
+      if (rawHeading == heading && heading.isNotEmpty && members.length >= 2) {
         final groupId = 'group-${line.index}';
         return _buildInlineGroupOutcome(
           line: line,
@@ -2850,11 +3739,13 @@ class _ContentParser {
         'heading': currentHeading,
         'block_id': line.blockIndex,
         'definition_pattern': match.pattern,
+        'relationship_kind': _relationshipKind(definition),
         ...match.metadata,
       },
     );
   }
 
+  /*
   _DefinitionPatternMatch? _extractDefinitionPattern(String text) {
     final stripped = _stripListLeader(text);
 
@@ -2912,6 +3803,26 @@ class _ContentParser {
       }
     }
 
+    final genericIs = RegExp(
+      r'^(.{2,80}?)\s+(?:is|are)\s+(.+)$',
+      caseSensitive: false,
+    ).firstMatch(stripped);
+    if (genericIs != null) {
+      final term = genericIs.group(1)?.trim() ?? '';
+      final definition = genericIs.group(2)?.trim() ?? '';
+      if (_isSafeDefinitionPair(term, definition) &&
+          (_looksLikeDefinitionBody(definition) ||
+              definition.split(RegExp(r'\s+')).length >= 5) &&
+          !_relationshipKind(stripped).contains('cause_effect')) {
+        return _DefinitionPatternMatch(
+          term: term,
+          definition: definition,
+          pattern: 'generic_is',
+          baseConfidence: 0.8,
+        );
+      }
+    }
+
     final reverse = RegExp(
       r'^(?:the\s+)?(?:meaning|definition)\s+of\s+(.{2,80}?)\s+is\s+(.+)$',
       caseSensitive: false,
@@ -2950,8 +3861,13 @@ class _ContentParser {
       r'^["“”\'‘’]?(.{2,80}?)["“”\'‘’]?\s*\(([^()]{2,160})\)\s*$',
     ).firstMatch(stripped);
     if (parenthetical != null) {
-      final term = parenthetical.group(1)?.trim() ?? '';
-      final definition = parenthetical.group(2)?.trim() ?? '';
+      var term = parenthetical.group(1)?.trim() ?? '';
+      var definition = parenthetical.group(2)?.trim() ?? '';
+      if (!_looksLikeAcronym(term) && _looksLikeAcronym(definition)) {
+        final swapped = term;
+        term = definition;
+        definition = swapped;
+      }
       if (_isSafeDefinitionPair(term, definition) &&
           (_looksLikeDefinitionBody(definition) ||
               _looksLikeAcronym(definition) ||
@@ -2979,6 +3895,230 @@ class _ContentParser {
           pattern: 'quoted_definition',
           baseConfidence: 0.86,
           metadata: {'trigger_phrase': quoted.group(2)?.trim()},
+        );
+      }
+    }
+
+    return null;
+  }
+
+  */
+  _DefinitionPatternMatch? _extractDefinitionPattern(String text) {
+    final stripped = _stripListLeader(text);
+    if (stripped.length < 4) {
+      return null;
+    }
+
+    for (final trigger in _definitionTriggers) {
+      final triggerMatch = RegExp(
+        "^$_quoteCharsPattern?(.{2,80}?)$_quoteCharsPattern?\\s+${RegExp.escape(trigger)}\\s+$_quoteCharsPattern?(.+?)$_quoteCharsPattern?\$",
+        caseSensitive: false,
+      ).firstMatch(stripped);
+      if (triggerMatch == null) {
+        continue;
+      }
+      final term = triggerMatch.group(1)?.trim() ?? '';
+      final definition = triggerMatch.group(2)?.trim() ?? '';
+      if (_isSafeDefinitionPair(term, definition)) {
+        return _DefinitionPatternMatch(
+          term: term,
+          definition: definition,
+          pattern: 'trigger_phrase',
+          baseConfidence: 0.88,
+          metadata: {'trigger_phrase': trigger},
+        );
+      }
+    }
+
+    final reverseFunction = RegExp(
+      r'^(?:the\s+)?(?:function|purpose|role)\s+of\s+(.{2,80}?)\s+is\s+(.+)$',
+      caseSensitive: false,
+    ).firstMatch(stripped);
+    if (reverseFunction != null) {
+      final term = reverseFunction.group(1)?.trim() ?? '';
+      final definition = reverseFunction.group(2)?.trim() ?? '';
+      if (_isSafeDefinitionPair(term, definition) &&
+          _looksLikeDefinitionBody(definition)) {
+        return _DefinitionPatternMatch(
+          term: term,
+          definition: definition,
+          pattern: 'function_of',
+          baseConfidence: 0.89,
+          metadata: const {'relationship_kind': 'function_purpose'},
+        );
+      }
+    }
+
+    final isPattern = RegExp(
+      r'^(.{2,80}?)\s+is\s+(the process of .+|the act of .+|the study of .+|the movement of .+|the response to .+|the use of .+|the ability to .+|the state of .+|the condition of .+|the meaning of .+|a type of .+|an example of .+|a kind of .+|the role of .+|the function of .+|the purpose of .+)$',
+      caseSensitive: false,
+    ).firstMatch(stripped);
+    if (isPattern != null) {
+      final term = isPattern.group(1)?.trim() ?? '';
+      final definition = isPattern.group(2)?.trim() ?? '';
+      if (_isSafeDefinitionPair(term, definition)) {
+        return _DefinitionPatternMatch(
+          term: term,
+          definition: definition,
+          pattern: 'is_phrase',
+          baseConfidence: 0.85,
+        );
+      }
+    }
+
+    final separator = RegExp(
+      "^$_quoteCharsPattern?(.{2,80}?)$_quoteCharsPattern?\\s*(?:=|\\||~|->|=>|\\u2192|-|\\u2013|\\u2014|:)\\s+$_quoteCharsPattern?(.+?)$_quoteCharsPattern?\$",
+    ).firstMatch(stripped);
+    if (separator != null) {
+      final term = separator.group(1)?.trim() ?? '';
+      final definition = separator.group(2)?.trim() ?? '';
+      if (_isSafeDefinitionPair(term, definition)) {
+        return _DefinitionPatternMatch(
+          term: term,
+          definition: definition,
+          pattern: 'separator',
+          baseConfidence: 0.83,
+        );
+      }
+    }
+
+    final genericIs = RegExp(
+      r'^(.{2,80}?)\s+(?:is|are)\s+(.+)$',
+      caseSensitive: false,
+    ).firstMatch(stripped);
+    if (genericIs != null) {
+      final term = genericIs.group(1)?.trim() ?? '';
+      final definition = genericIs.group(2)?.trim() ?? '';
+      final relationshipKind = _relationshipKind(stripped);
+      if (_isSafeDefinitionPair(term, definition) &&
+          !RegExp(
+            r'^(?:the\s+)?(?:meaning|definition)\s+of\b',
+            caseSensitive: false,
+          ).hasMatch(term) &&
+          relationshipKind == 'general_fact' &&
+          (_looksLikeDefinitionBody(definition) ||
+              definition.split(RegExp(r'\s+')).length >= 5) &&
+          !relationshipKind.contains('cause_effect')) {
+        return _DefinitionPatternMatch(
+          term: term,
+          definition: definition,
+          pattern: 'generic_is',
+          baseConfidence: 0.8,
+        );
+      }
+    }
+
+    final genericPhrase = RegExp(
+      r'^(.{2,80}?)\s+(?:has|have|includes|contains|consists of|features|uses)\s+(.+)$',
+      caseSensitive: false,
+    ).firstMatch(stripped);
+    if (genericPhrase != null) {
+      final term = genericPhrase.group(1)?.trim() ?? '';
+      final definition = genericPhrase.group(2)?.trim() ?? '';
+      final relationshipKind = _relationshipKind(stripped);
+      if (_isSafeDefinitionPair(term, definition) &&
+          relationshipKind == 'general_fact' &&
+          _extractDelimitedItems(definition).length <= 1 &&
+          (_looksLikeDefinitionBody(definition) ||
+              definition.split(RegExp(r'\s+')).length >= 4)) {
+        return _DefinitionPatternMatch(
+          term: term,
+          definition: definition,
+          pattern: 'generic_phrase',
+          baseConfidence: 0.82,
+          metadata: {'trigger_phrase': 'has/includes'},
+        );
+      }
+    }
+
+    final reverse = RegExp(
+      r'^(?:the\s+)?(?:meaning|definition)\s+of\s+(.{2,80}?)\s+is\s+(.+)$',
+      caseSensitive: false,
+    ).firstMatch(stripped);
+    if (reverse != null) {
+      final term = reverse.group(1)?.trim() ?? '';
+      final definition = reverse.group(2)?.trim() ?? '';
+      if (_isSafeDefinitionPair(term, definition)) {
+        return _DefinitionPatternMatch(
+          term: term,
+          definition: definition,
+          pattern: 'meaning_of',
+          baseConfidence: 0.87,
+        );
+      }
+    }
+
+    final reverseBy = RegExp(
+      "^$_quoteCharsPattern?(.{2,80}?)$_quoteCharsPattern?\\s+(?:is defined by|can be understood as)\\s+(.+)\$",
+      caseSensitive: false,
+    ).firstMatch(stripped);
+    if (reverseBy != null) {
+      final term = reverseBy.group(1)?.trim() ?? '';
+      final definition = reverseBy.group(2)?.trim() ?? '';
+      if (_isSafeDefinitionPair(term, definition)) {
+        return _DefinitionPatternMatch(
+          term: term,
+          definition: definition,
+          pattern: 'reverse_phrase',
+          baseConfidence: 0.84,
+        );
+      }
+    }
+
+    final parenthetical = RegExp(
+      "^$_quoteCharsPattern?(.{2,80}?)$_quoteCharsPattern?\\s*\\(([^()]{2,160})\\)\\s*\$",
+    ).firstMatch(stripped);
+    if (parenthetical != null) {
+      var term = parenthetical.group(1)?.trim() ?? '';
+      var definition = parenthetical.group(2)?.trim() ?? '';
+      if (!_looksLikeAcronym(term) && _looksLikeAcronym(definition)) {
+        final swapped = term;
+        term = definition;
+        definition = swapped;
+      }
+      if (_isSafeDefinitionPair(term, definition) &&
+          (_looksLikeDefinitionBody(definition) ||
+              _looksLikeAcronym(definition) ||
+              _looksLikeAcronym(term))) {
+        return _DefinitionPatternMatch(
+          term: term,
+          definition: definition,
+          pattern: 'parenthetical',
+          baseConfidence: 0.8,
+        );
+      }
+    }
+
+    final quoted = RegExp(
+      "^$_quoteCharsPattern?(.{2,80}?)$_quoteCharsPattern?\\s+(means|refers to|is|is defined as|stands for)\\s+$_quoteCharsPattern?(.+?)$_quoteCharsPattern?\$",
+      caseSensitive: false,
+    ).firstMatch(stripped);
+    if (quoted != null) {
+      final term = quoted.group(1)?.trim() ?? '';
+      final definition = quoted.group(3)?.trim() ?? '';
+      if (_isSafeDefinitionPair(term, definition)) {
+        return _DefinitionPatternMatch(
+          term: term,
+          definition: definition,
+          pattern: 'quoted_definition',
+          baseConfidence: 0.86,
+          metadata: {'trigger_phrase': quoted.group(2)?.trim()},
+        );
+      }
+    }
+
+    final impliedAcronym = RegExp(
+      r'^(.{3,120}?)\s+\(([A-Z][A-Z0-9&]{1,15})\)$',
+    ).firstMatch(stripped);
+    if (impliedAcronym != null) {
+      final fullTerm = impliedAcronym.group(1)?.trim() ?? '';
+      final acronym = impliedAcronym.group(2)?.trim() ?? '';
+      if (_isSafeDefinitionPair(acronym, fullTerm)) {
+        return _DefinitionPatternMatch(
+          term: acronym,
+          definition: fullTerm,
+          pattern: 'acronym_parenthetical',
+          baseConfidence: 0.86,
         );
       }
     }
@@ -3014,7 +4154,10 @@ class _ContentParser {
             next.isNumbered ||
             text.endsWith(':') ||
             _looksLikePotentialStructuredDefinition(next.text) ||
-            _looksLikeListMemberCandidate(next.text));
+            _looksLikeListMemberCandidate(next.text) ||
+            (_looksLikeStandaloneConcept(text) &&
+                _looksLikeDefinitionBody(next.text)) ||
+            _isSequenceLead(next.text));
   }
 
   bool _looksLikeFact(String text) {
@@ -3022,7 +4165,7 @@ class _ContentParser {
       return false;
     }
     final hasSignal = RegExp(
-      r'\b(is|are|means|refers to|consists of|uses|includes|contains)\b',
+      r'\b(is|are|has|have|includes|contains|consists of|uses|causes|affects|results in|leads to|is used for|used for|is responsible for|responsible for|functions as|serves as|helps|allows|enables|prevents|improves|is characterized by|characterized by|means|refers to|is defined as|can be defined as|can be described as|can be understood as|is known as|is called|stands for|the function of|the purpose of|the role of|the process of|the act of|a type of|a kind of|an example of|first|second|next|then|finally|because|due to|influences|contributes to|produces|creates|focuses on)\b',
       caseSensitive: false,
     ).hasMatch(text);
     if (!hasSignal) {
@@ -3062,7 +4205,7 @@ class _ContentParser {
         .split(RegExp(r'\s+'))
         .where((token) => token.trim().isNotEmpty)
         .length;
-    return words <= 6;
+    return words <= 8;
   }
 
   bool _looksLikeBrokenFragment(String text) {
@@ -3093,9 +4236,7 @@ class _ContentParser {
   }
 
   String _stripListLeader(String text) {
-    return text
-        .replaceFirst(RegExp(r'^\s*(?:[-*\u2022]|\d+[\.\)])\s*'), '')
-        .trim();
+    return text.replaceFirst(_anyListLeaderPattern, '').trim();
   }
 
   bool _isSafeDefinitionPair(String term, String definition) {
@@ -3110,12 +4251,18 @@ class _ContentParser {
       return false;
     }
     if (RegExp(
-      r'\b(is|are|was|were|means|refers to|contains|includes|uses|defined as)\b',
+      r'\b(is|are|was|were|means|refers to|contains|includes|uses|defined as|causes|results in|leads to|because)\b',
       caseSensitive: false,
     ).hasMatch(term)) {
       return false;
     }
-    return !_looksLikeHeadingOnly(term, definition);
+    if (_looksLikeHeadingOnly(term, definition)) {
+      return false;
+    }
+    if (_looksLikeBrokenFragment(definition)) {
+      return false;
+    }
+    return true;
   }
 
   bool _looksLikeDefinitionBody(String text) {
@@ -3177,7 +4324,7 @@ class _ContentParser {
       return false;
     }
     return RegExp(
-          r'^(?:it\s+)?(?:is|are|means|refers to|is defined as|known as|called|consists of|includes|contains|uses|the process of|the act of|the study of|the movement of|the response to|the use of|an example of|a type of)\b',
+          r'^(?:it\s+)?(?:is|are|means|refers to|is defined as|can be defined as|known as|called|can be described as|can be understood as|consists of|includes|contains|uses|the process of|the act of|the study of|the movement of|the response to|the use of|the function of|the purpose of|the role of|an example of|a type of|a kind of|characterized by|is characterized by|used for|is used for|responsible for|is responsible for|serves as|functions as|helps|allows|enables)\b',
           caseSensitive: false,
         ).hasMatch(cleaned) ||
         RegExp(r'^[a-z]').hasMatch(cleaned);
@@ -3211,16 +4358,197 @@ class _ContentParser {
 
   bool _looksLikeDefinitionLeadOnly(String text) {
     return RegExp(
-      r'^(?:it\s+)?(?:is|are|means|refers to|is defined as|known as|called)\b',
+      r'^(?:it\s+)?(?:is|are|means|refers to|is defined as|can be defined as|known as|called|can be described as|can be understood as|the function of|the purpose of|the role of)\b',
       caseSensitive: false,
     ).hasMatch(text.trim());
   }
 
+  String? _extractQuestionLead(String text) {
+    final trimmed = text.trim();
+    if (trimmed.endsWith('?')) {
+      return trimmed;
+    }
+    final prefixed = RegExp(
+      r'^(?:q|question)\s*[:\-]\s*(.+)$',
+      caseSensitive: false,
+    ).firstMatch(trimmed);
+    if (prefixed != null) {
+      return prefixed.group(1)?.trim();
+    }
+    return null;
+  }
+
+  List<String> _extractDelimitedItems(String input) {
+    if (input.trim().isEmpty) {
+      return const <String>[];
+    }
+    final normalized = input
+        .replaceAll(RegExp(r'\s+(?:and|or)\s+', caseSensitive: false), ', ')
+        .replaceAll(';', ',');
+    final items = normalized
+        .split(',')
+        .map((value) => value.trim())
+        .map((value) => value.replaceFirst(RegExp(r'^[\-\u2022\u25E6]\s*'), ''))
+        .map(
+          (value) => value.replaceFirst(
+            RegExp(r'^(?:\d+[\.\)]|\(\d+\)|[A-Za-z][\.\)])\s*'),
+            '',
+          ),
+        )
+        .map((value) => value.replaceAll(RegExp(r'[.]$'), '').trim())
+        .where((value) => value.length >= 2)
+        .where((value) => !_looksLikeBrokenFragment(value))
+        .toSet()
+        .toList(growable: false);
+    return items.length >= 2 ? items : const <String>[];
+  }
+
+  String _groupKindFromHeading(String heading) {
+    final normalized = heading.toLowerCase();
+    if (normalized.contains('step') ||
+        normalized.contains('stage') ||
+        normalized.contains('process') ||
+        normalized.contains('procedure') ||
+        normalized.contains('sequence')) {
+      return 'process_sequence';
+    }
+    if (normalized.contains('example')) {
+      return 'examples';
+    }
+    if (normalized.contains('characteristic') ||
+        normalized.contains('feature') ||
+        normalized.contains('property') ||
+        normalized.contains('trait')) {
+      return 'attributes';
+    }
+    if (normalized.contains('function') ||
+        normalized.contains('use') ||
+        normalized.contains('purpose') ||
+        normalized.contains('role')) {
+      return 'function_purpose';
+    }
+    return 'category_items';
+  }
+
+  String _relationshipKind(String text) {
+    final normalized = text.toLowerCase();
+    if (RegExp(
+      r'\b(while|whereas|unlike|both|similarit|difference|vs\.?)\b',
+    ).hasMatch(normalized)) {
+      return 'compare_contrast';
+    }
+    if (RegExp(
+      r'\b(causes|because|due to|results in|leads to|affects|influences|contributes to|produces|creates)\b',
+    ).hasMatch(normalized)) {
+      return 'cause_effect';
+    }
+    if (RegExp(
+      r'\b(is used for|used for|is responsible for|responsible for|functions as|serves as|helps|allows|enables|purpose of|role of|function of)\b',
+    ).hasMatch(normalized)) {
+      return 'function_purpose';
+    }
+    if (RegExp(
+      r'\b(characterized by|features of|properties of|traits|can be identified by)\b',
+    ).hasMatch(normalized)) {
+      return 'attributes';
+    }
+    if (_isSequenceLead(text)) {
+      return 'process_sequence';
+    }
+    return 'general_fact';
+  }
+
+  bool _isSequenceLead(String text) {
+    return RegExp(
+      r'^(?:first|second|third|next|then|finally|lastly)\b',
+      caseSensitive: false,
+    ).hasMatch(text.trim());
+  }
+
+  bool _looksLikeAcronym(String text) {
+    final cleaned = text.trim();
+    return RegExp(r'^[A-Z][A-Z0-9&]{1,9}$').hasMatch(cleaned);
+  }
+
+  String _stripLeadingArticle(String input) {
+    return input
+        .replaceFirst(RegExp(r'^(?:a|an|the)\s+', caseSensitive: false), '')
+        .trim();
+  }
+
+  bool _isNoiseToken(String value) {
+    const stopWords = <String>{
+      'the',
+      'and',
+      'for',
+      'with',
+      'that',
+      'this',
+      'these',
+      'those',
+      'from',
+      'into',
+      'about',
+      'because',
+      'while',
+      'when',
+      'where',
+      'what',
+      'which',
+      'who',
+      'why',
+      'how',
+      'using',
+      'used',
+      'have',
+      'has',
+      'had',
+      'are',
+      'was',
+      'were',
+    };
+    return stopWords.contains(value.toLowerCase());
+  }
+
+  String _leadingConceptPhrase(String text) {
+    final normalized = text.trim();
+    final triggerMatch = RegExp(
+      r'^(.{2,80}?)\s+(?:is|are|has|have|includes|contains|consists of|causes|affects|results in|leads to|is used for|used for|is responsible for|responsible for|functions as|serves as|helps|allows|enables|prevents|improves|is characterized by|characterized by|means|refers to|is defined as|can be defined as|is known as|is called)\b',
+      caseSensitive: false,
+    ).firstMatch(normalized);
+    if (triggerMatch != null) {
+      return triggerMatch.group(1)?.trim() ?? '';
+    }
+    return '';
+  }
+
+  bool _isSafeBlankAnswer(String value) {
+    final normalized = _stripLeadingArticle(value.trim());
+    if (normalized.length < 3 || normalized.length > 64) {
+      return false;
+    }
+    if (_looksLikeBrokenFragment(normalized)) {
+      return false;
+    }
+    if (!RegExp(r'[A-Za-z]').hasMatch(normalized)) {
+      return false;
+    }
+    return normalized
+        .split(RegExp(r'\s+'))
+        .where((token) => token.trim().isNotEmpty)
+        .every((token) => !_isNoiseToken(token));
+  }
+
   String _primaryTerm(String text) {
+    final leadingConcept = _leadingConceptPhrase(text);
+    if (_isSafeBlankAnswer(leadingConcept)) {
+      return _stripLeadingArticle(leadingConcept);
+    }
     final tokens = text
         .split(RegExp(r'[^A-Za-z0-9+]'))
         .map((token) => token.trim())
         .where((token) => token.length >= 3)
+        .where((token) => !_isNoiseToken(token))
         .toList(growable: false);
     return tokens.isEmpty ? text : tokens.first;
   }
@@ -3248,16 +4576,74 @@ class _ContentParser {
     if (text.length < 8) {
       score -= 0.12;
     }
+    final definitionPattern = _extractDefinitionPattern(text);
+    if (definitionPattern != null) {
+      switch (definitionPattern.pattern) {
+        case 'separator':
+          score += 0.01;
+          break;
+        case 'parenthetical':
+        case 'acronym_parenthetical':
+          score += 0.02;
+          break;
+        default:
+          score += 0.05;
+          break;
+      }
+    }
     if (line.isBullet || line.isNumbered) {
-      score += 0.03;
+      score += 0.01;
     }
     if (line.mergedLineCount > 1) {
       score += 0.02;
+    }
+    if (_looksLikeAcronym(text)) {
+      score += 0.03;
+    }
+    if (_relationshipKind(text) != 'general_fact') {
+      score += 0.03;
     }
     if (_looksLikeBrokenFragment(text)) {
       score -= 0.2;
     }
     return score.clamp(0.0, 1.0);
+  }
+
+  String? _extractAdjacentExample({
+    required String concept,
+    required String followUp,
+  }) {
+    if (!_looksLikeStandaloneConcept(concept)) {
+      return null;
+    }
+    final trimmed = followUp.trim();
+    if (trimmed.isEmpty || trimmed.endsWith('?')) {
+      return null;
+    }
+
+    final prefixed = RegExp(
+      r'^(?:example|for example|such as|including|like)\s*[:,-]?\s*(.+)$',
+      caseSensitive: false,
+    ).firstMatch(trimmed);
+    if (prefixed != null) {
+      final value = prefixed.group(1)?.trim() ?? '';
+      if (value.isNotEmpty && !_looksLikeBrokenFragment(value)) {
+        return value;
+      }
+    }
+
+    final sentence = RegExp(
+      r'^(.+?)\s+is\s+an?\s+example\s+of\b',
+      caseSensitive: false,
+    ).firstMatch(trimmed);
+    if (sentence != null) {
+      final value = sentence.group(1)?.trim() ?? '';
+      if (value.isNotEmpty && !_looksLikeBrokenFragment(value)) {
+        return value;
+      }
+    }
+
+    return null;
   }
 }
 
@@ -3346,11 +4732,19 @@ class _ContextGrouper {
     if (items.length < 2) {
       return false;
     }
+    final sharedHeading = items
+        .map((item) => (item.metadata['heading'] as String?)?.trim() ?? '')
+        .where((value) => value.isNotEmpty)
+        .toSet();
+    if (sharedHeading.length == 1 && items.length >= 2) {
+      return true;
+    }
     final structuredCount = items
         .where(
           (item) =>
               item.isStructuredDefinition ||
-              item.type == ParsedContentType.questionAnswer,
+              item.type == ParsedContentType.questionAnswer ||
+              item.type == ParsedContentType.exampleBased,
         )
         .length;
     final listCount = items
@@ -3407,6 +4801,17 @@ class _ContextGrouper {
   }
 
   String _groupTitle(List<ParsedContentItem> items) {
+    final metadataHeading = items
+        .map(
+          (item) =>
+              (item.metadata['heading'] as String?)?.trim() ??
+              (item.metadata['heading_title'] as String?)?.trim() ??
+              '',
+        )
+        .firstWhere((value) => value.isNotEmpty, orElse: () => '');
+    if (metadataHeading.isNotEmpty) {
+      return metadataHeading;
+    }
     final firstHeading = items.firstWhereOrNull(
       (item) => item.type == ParsedContentType.groupedHeading,
     );
@@ -3673,6 +5078,43 @@ class _DistractorBuilder {
     return null;
   }
 
+  String? safeFalseConcept({
+    required ParsedContentItem source,
+    required TopicGroup? group,
+  }) {
+    final concepts = _collect(
+      source: source,
+      group: group,
+      selector: (item) =>
+          ((item.metadata['concept'] as String?) ?? item.title).trim(),
+      sameCategoryOnly: false,
+    );
+    return concepts.cast<String?>().firstWhere(
+      (value) => value != null && value.trim().isNotEmpty,
+      orElse: () => null,
+    );
+  }
+
+  String? safeFalseGroupTitle({
+    required ParsedContentItem source,
+    required TopicGroup? group,
+  }) {
+    final sourceGroupId = group?.id ?? source.groupId;
+    final sourceHeading =
+        ((group?.title ?? source.metadata['heading']) as String?)?.trim() ?? '';
+    final candidates = _items
+        .where((item) => item.groupId != null && item.groupId != sourceGroupId)
+        .map((item) => (item.metadata['heading'] as String?)?.trim() ?? '')
+        .where((value) => value.isNotEmpty)
+        .where((value) => value.toLowerCase() != sourceHeading.toLowerCase())
+        .toSet()
+        .toList(growable: false);
+    return candidates.cast<String?>().firstWhere(
+      (value) => value != null && value.trim().isNotEmpty,
+      orElse: () => null,
+    );
+  }
+
   List<String> _collect({
     required ParsedContentItem source,
     required TopicGroup? group,
@@ -3694,7 +5136,7 @@ class _DistractorBuilder {
                 ),
               ),
             )
-            .where((entry) => entry.score >= (group == null ? 3 : 4))
+            .where((entry) => entry.score >= (group == null ? 4 : 5))
             .toList(growable: false)
           ..sort((left, right) {
             final byScore = right.score.compareTo(left.score);
@@ -3738,6 +5180,23 @@ class _DistractorBuilder {
     }
     if (candidate.type == source.type) {
       score += 3;
+    }
+    final sourceHeading = (source.metadata['heading'] as String?)?.trim() ?? '';
+    final candidateHeading =
+        (candidate.metadata['heading'] as String?)?.trim() ?? '';
+    if (sourceHeading.isNotEmpty &&
+        candidateHeading.isNotEmpty &&
+        sourceHeading.toLowerCase() == candidateHeading.toLowerCase()) {
+      score += 4;
+    }
+    final sourceKind =
+        (source.metadata['relationship_kind'] as String?)?.trim() ?? '';
+    final candidateKind =
+        (candidate.metadata['relationship_kind'] as String?)?.trim() ?? '';
+    if (sourceKind.isNotEmpty &&
+        candidateKind.isNotEmpty &&
+        sourceKind == candidateKind) {
+      score += 2;
     }
     if (candidate.isStructuredDefinition == source.isStructuredDefinition) {
       score += 1;
@@ -3931,8 +5390,12 @@ class _QuizValidator {
         candidate.traceability.confidenceScore < 0.5) {
       errors.add('Identification items require clearer source text.');
     }
-    if ((quizType == QuizType.trueFalse || quizType == QuizType.evaluation) &&
+    if (quizType == QuizType.evaluation &&
         candidate.traceability.confidenceScore < 0.68) {
+      errors.add('This quiz type needs higher-confidence source content.');
+    }
+    if (quizType == QuizType.trueFalse &&
+        candidate.traceability.confidenceScore < 0.46) {
       errors.add('This quiz type needs higher-confidence source content.');
     }
     if (candidate.question.contains('null')) {
@@ -3967,9 +5430,16 @@ class _QuizValidator {
                 .where((value) => value.isNotEmpty)
                 .toList(growable: false)
           : const <String>[];
+      final blankSource =
+          (candidate.answerPayload['blank_source'] as String?)?.trim() ?? '';
       if (answers.isEmpty) {
         errors.add(
           'Fill in the blank items must store typed acceptable answers.',
+        );
+      }
+      if (blankSource.isEmpty || !blankSource.contains('_____')) {
+        errors.add(
+          'Fill in the blank items must include a clear blank in the source prompt.',
         );
       }
     }
@@ -4020,16 +5490,63 @@ class _QuizValidator {
         }
       }
     }
-    final key =
-        '${candidate.question.toLowerCase()}|${candidate.options[candidate.correctIndex].toLowerCase()}|${candidate.questionTypeId}';
+    final key = _smartQuizCandidateUniquenessKey(candidate);
     if (existing.any((other) {
-      final otherKey =
-          '${other.question.toLowerCase()}|${other.options[other.correctIndex].toLowerCase()}|${other.questionTypeId}';
+      final otherKey = _smartQuizCandidateUniquenessKey(other);
       return otherKey == key;
     })) {
       errors.add('Quiz item duplicates an existing generated item.');
     }
     return SmartQuizValidationResult(isValid: errors.isEmpty, errors: errors);
+  }
+}
+
+String _smartQuizCandidateUniquenessKey(SmartQuizCandidate candidate) {
+  final base =
+      '${candidate.questionTypeId}|${candidate.question.toLowerCase()}|${candidate.options[candidate.correctIndex].toLowerCase()}';
+  final quizType = QuizTypeX.fromId(candidate.questionTypeId);
+  switch (quizType) {
+    case QuizType.matching:
+      final pairs =
+          (candidate.answerPayload['matching_pairs'] as List?)
+              ?.whereType<Map>()
+              .map(
+                (entry) => '${entry['left'] ?? ''}=>${entry['right'] ?? ''}'
+                    .toLowerCase(),
+              )
+              .join('|') ??
+          '';
+      final rightItems =
+          (candidate.answerPayload['right_items'] as List?)
+              ?.map((value) => '$value'.toLowerCase())
+              .join('|') ??
+          '';
+      final matchingMode =
+          (candidate.answerPayload['matching_mode'] as String?)?.trim() ?? '';
+      return '$base|$pairs|$rightItems|${matchingMode.toLowerCase()}';
+    case QuizType.multipleResponse:
+      final indices =
+          (candidate.answerPayload['correct_indices'] as List?)
+              ?.map((value) => '$value')
+              .join(',') ??
+          '';
+      return '$base|${candidate.options.join('|').toLowerCase()}|$indices';
+    case QuizType.flashcard:
+      final front =
+          (candidate.answerPayload['flashcard_front'] as String?)?.trim() ?? '';
+      final back =
+          (candidate.answerPayload['flashcard_back'] as String?)?.trim() ?? '';
+      return '$base|${front.toLowerCase()}|${back.toLowerCase()}';
+    case QuizType.fillInTheBlanks:
+      final blankSource =
+          (candidate.answerPayload['blank_source'] as String?)?.trim() ?? '';
+      return '$base|${blankSource.toLowerCase()}';
+    case QuizType.identification:
+    case QuizType.evaluation:
+    case QuizType.multipleChoice:
+    case QuizType.trueFalse:
+    case null:
+      return base;
   }
 }
 

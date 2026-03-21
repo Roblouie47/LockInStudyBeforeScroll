@@ -1,28 +1,32 @@
 import 'dart:async';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../../core/i18n/app_strings.dart';
 import '../../../../core/models/models.dart';
+import '../../../../core/theme/app_theme.dart';
 import '../../../../core/theme/layout_tokens.dart';
 import '../../../../core/services/issue_report_service.dart';
 import '../../../../core/services/launch_metrics_service.dart';
 import '../../../../core/services/native_channel_service.dart';
 import '../../../../core/services/onboarding_service.dart';
 import '../../../../core/services/quiz_action_ad_service.dart';
-import '../../quiz/presentation/quiz_unlock_screen.dart';
+import '../../quiz/presentation/take_quiz_setup_screen.dart';
 import '../../trust/presentation/data_trust_center_screen.dart';
 
 class HomeDashboardScreen extends StatefulWidget {
   const HomeDashboardScreen({
     super.key,
+    required this.activeTabIndexListenable,
     required this.showUploadHint,
     required this.onTapUploadCta,
     required this.onStartGuidedSetup,
   });
 
+  final ValueListenable<int> activeTabIndexListenable;
   final bool showUploadHint;
   final VoidCallback onTapUploadCta;
   final Future<void> Function() onStartGuidedSetup;
@@ -48,6 +52,8 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   Timer? _monitoringHealthSampler;
   bool _samplingVitals = false;
   MonitoringHealthModel? _monitoringHealth;
+  bool _isActiveTab = true;
+  bool _isAppResumed = true;
 
   static const Map<String, String> _permissionTitles = {
     'usageStats': 'Usage Access',
@@ -74,20 +80,27 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _isActiveTab = widget.activeTabIndexListenable.value == 0;
+    widget.activeTabIndexListenable.addListener(_handleActiveTabChanged);
     LaunchMetricsService.markAppOpened();
-    _loadPermissions();
-    _loadOnboarding();
-    _loadAdStatus();
-    _loadMonitoringHealth();
-    _startVitalsSampler();
-    _startMonitoringHealthSampler();
-    _sampleVitalsNow();
+    _refreshDashboard(refreshDiagnostics: true);
+  }
+
+  @override
+  void didUpdateWidget(covariant HomeDashboardScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.activeTabIndexListenable == widget.activeTabIndexListenable) {
+      return;
+    }
+    oldWidget.activeTabIndexListenable.removeListener(_handleActiveTabChanged);
+    widget.activeTabIndexListenable.addListener(_handleActiveTabChanged);
+    _handleActiveTabChanged();
   }
 
   @override
   void dispose() {
-    _vitalsSampler?.cancel();
-    _monitoringHealthSampler?.cancel();
+    widget.activeTabIndexListenable.removeListener(_handleActiveTabChanged);
+    _stopSamplers();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -95,41 +108,83 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      _loadPermissions();
-      _loadOnboarding();
-      _loadAdStatus();
-      _loadMonitoringHealth();
-      _startVitalsSampler();
-      _startMonitoringHealthSampler();
-      _sampleVitalsNow();
+      _isAppResumed = true;
+      if (_isActiveTab) {
+        _refreshDashboard(refreshDiagnostics: true);
+      }
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive ||
         state == AppLifecycleState.detached) {
-      _vitalsSampler?.cancel();
-      _vitalsSampler = null;
-      _monitoringHealthSampler?.cancel();
-      _monitoringHealthSampler = null;
+      _isAppResumed = false;
+      _stopSamplers();
     }
   }
 
-  void _startVitalsSampler() {
+  void _handleActiveTabChanged() {
+    final nextIsActiveTab = widget.activeTabIndexListenable.value == 0;
+    if (_isActiveTab == nextIsActiveTab) {
+      return;
+    }
+    _isActiveTab = nextIsActiveTab;
+    if (_isActiveTab && _isAppResumed) {
+      _refreshDashboard(refreshDiagnostics: true);
+    } else {
+      _stopSamplers();
+    }
+  }
+
+  void _refreshDashboard({required bool refreshDiagnostics}) {
+    unawaited(_loadPermissions());
+    unawaited(_loadOnboarding());
+    unawaited(_loadAdStatus());
+    if (!_isActiveTab || !_isAppResumed) {
+      return;
+    }
+    _startVitalsSampler();
+    _startMonitoringHealthSampler();
+    unawaited(_loadMonitoringHealth());
+    if (refreshDiagnostics) {
+      unawaited(_sampleVitalsNow());
+    }
+  }
+
+  void _stopSamplers() {
     _vitalsSampler?.cancel();
+    _vitalsSampler = null;
+    _monitoringHealthSampler?.cancel();
+    _monitoringHealthSampler = null;
+  }
+
+  void _startVitalsSampler() {
+    if (_vitalsSampler?.isActive == true) {
+      return;
+    }
     _vitalsSampler = Timer.periodic(const Duration(minutes: 3), (_) {
       _sampleVitalsNow();
     });
   }
 
   void _startMonitoringHealthSampler() {
-    _monitoringHealthSampler?.cancel();
-    _monitoringHealthSampler = Timer.periodic(const Duration(seconds: 5), (_) {
+    if (_monitoringHealthSampler?.isActive == true) {
+      return;
+    }
+    _monitoringHealthSampler = Timer.periodic(const Duration(seconds: 12), (_) {
       _loadMonitoringHealth();
     });
   }
 
   Future<void> _loadMonitoringHealth() async {
+    if (!_isActiveTab || !_isAppResumed) {
+      return;
+    }
     try {
       final health = await NativeChannelService.getMonitoringHealth();
-      if (!mounted) {
+      if (!mounted || !_isActiveTab || !_isAppResumed) {
+        return;
+      }
+      final previous = _monitoringHealth;
+      if (previous?.isRunning == health.isRunning &&
+          previous?.lastHeartbeatAtMs == health.lastHeartbeatAtMs) {
         return;
       }
       setState(() => _monitoringHealth = health);
@@ -139,7 +194,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   }
 
   Future<void> _sampleVitalsNow() async {
-    if (_samplingVitals) {
+    if (_samplingVitals || !_isActiveTab || !_isAppResumed) {
       return;
     }
     _samplingVitals = true;
@@ -162,7 +217,13 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     if (!mounted) {
       return;
     }
-    setState(() => _onboardingProgress = progress);
+    final shouldUpdateState =
+        _onboardingProgress.uploaded != progress.uploaded ||
+        _onboardingProgress.generated != progress.generated ||
+        _onboardingProgress.unlocked != progress.unlocked;
+    if (shouldUpdateState) {
+      setState(() => _onboardingProgress = progress);
+    }
     await LaunchMetricsService.markActivationIfEligible(
       allPermissionsEnabled: _hasAllRequiredPermissions,
       onboardingProgress: progress,
@@ -172,6 +233,13 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   Future<void> _loadAdStatus() async {
     final snapshot = await QuizActionAdService.getStatus();
     if (!mounted) {
+      return;
+    }
+    final previous = _adStatus;
+    if (previous?.isOnline == snapshot.isOnline &&
+        previous?.adReady == snapshot.adReady &&
+        previous?.statusLabel == snapshot.statusLabel &&
+        previous?.statusMessage == snapshot.statusMessage) {
       return;
     }
     setState(() => _adStatus = snapshot);
@@ -420,6 +488,9 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     if (!mounted) {
       return;
     }
+    if (mapEquals(_permissions, result)) {
+      return;
+    }
     setState(() => _permissions = result);
   }
 
@@ -564,28 +635,32 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
             await _loadAdStatus();
             await _loadMonitoringHealth();
           },
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                _buildHeader(theme),
-                const SizedBox(height: 24),
-                _buildActionCard(theme),
-                const SizedBox(height: 24),
-                if (!_hasAllRequiredPermissions) ...[
-                  _buildPermissionsWarning(theme),
-                  const SizedBox(height: 16),
-                ],
-                if (!_onboardingProgress.isComplete) ...[
-                  _buildOnboardingCard(theme),
-                  const SizedBox(height: 16),
-                ],
-                Text('Quick Actions', style: theme.textTheme.titleMedium),
-                const SizedBox(height: 10),
-                _buildQuickActions(context),
-              ],
+          child: CustomScrollView(
+            physics: const BouncingScrollPhysics(
+              parent: AlwaysScrollableScrollPhysics(),
             ),
+            slivers: [
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(20, 24, 20, 24),
+                sliver: SliverList(
+                  delegate: SliverChildListDelegate.fixed([
+                    RepaintBoundary(child: _buildHeader(theme)),
+                    const SizedBox(height: 24),
+                    RepaintBoundary(child: _buildActionPanel(theme)),
+                    const SizedBox(height: 24),
+                    if (!_hasAllRequiredPermissions) ...[
+                      _buildPermissionsWarning(theme),
+                      const SizedBox(height: 16),
+                    ],
+                    if (!_onboardingProgress.isComplete) ...[
+                      _buildOnboardingCard(theme),
+                      const SizedBox(height: 16),
+                    ],
+                    _buildQuickActionsSection(context),
+                  ]),
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -593,22 +668,381 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   }
 
   Widget _buildHeader(ThemeData theme) {
+    final progress = (_onboardingProgress.completedSteps / 3)
+        .clamp(0.0, 1.0)
+        .toDouble();
+    final protectionLabel = _isProtectionActive
+        ? 'Protected'
+        : (_hasAllRequiredPermissions ? 'Ready' : 'Setup needed');
+    final statusTone = _isProtectionActive
+        ? Colors.greenAccent
+        : (_hasAllRequiredPermissions
+              ? AppTheme.highlightColor
+              : Colors.orangeAccent);
+
+    return Container(
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          colors: [Color(0xFF4B5A8A), Color(0xFF22223B)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(30),
+        boxShadow: [
+          BoxShadow(
+            color: theme.colorScheme.primary.withValues(alpha: 0.18),
+            blurRadius: 24,
+            offset: const Offset(0, 12),
+          ),
+        ],
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(22, 22, 22, 20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                _DashboardStatusPill(
+                  icon: _isProtectionActive
+                      ? Icons.verified_rounded
+                      : Icons.flash_on_rounded,
+                  label: protectionLabel,
+                  color: statusTone,
+                ),
+                _DashboardStatusPill(
+                  icon: Icons.checklist_rounded,
+                  label: _onboardingProgress.isComplete
+                      ? 'Setup complete'
+                      : 'Setup ${_onboardingProgress.completedSteps}/3',
+                  color: Colors.white,
+                ),
+                if ((_adStatus?.statusLabel ?? '').trim().isNotEmpty)
+                  _DashboardStatusPill(
+                    icon: Icons.rocket_launch_rounded,
+                    label: _adStatus!.statusLabel,
+                    color: Colors.white,
+                  ),
+              ],
+            ),
+            const SizedBox(height: 18),
+            Text(
+              'LockIn',
+              style: theme.textTheme.displayMedium?.copyWith(
+                color: Colors.white,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Study before you scroll.',
+              style: theme.textTheme.titleMedium?.copyWith(
+                color: Colors.white.withValues(alpha: 0.9),
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+            const SizedBox(height: 18),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(999),
+              child: LinearProgressIndicator(
+                value: progress == 0 ? 0.08 : progress,
+                minHeight: 10,
+                backgroundColor: Colors.white.withValues(alpha: 0.18),
+                valueColor: const AlwaysStoppedAnimation(
+                  AppTheme.highlightColor,
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                const spacing = 12.0;
+                final compact = constraints.maxWidth < 360;
+                final itemWidth = compact
+                    ? constraints.maxWidth
+                    : (constraints.maxWidth - (spacing * 2)) / 3;
+                return Wrap(
+                  spacing: spacing,
+                  runSpacing: spacing,
+                  children: [
+                    SizedBox(
+                      width: itemWidth,
+                      child: _HeroMetric(
+                        label: 'Setup',
+                        value: _onboardingProgress.isComplete
+                            ? 'Ready'
+                            : '${_onboardingProgress.completedSteps}/3',
+                      ),
+                    ),
+                    SizedBox(
+                      width: itemWidth,
+                      child: _HeroMetric(
+                        label: 'Protection',
+                        value: _isProtectionActive ? 'On' : 'Off',
+                      ),
+                    ),
+                    SizedBox(
+                      width: itemWidth,
+                      child: _HeroMetric(
+                        label: 'Access',
+                        value: _hasAllRequiredPermissions ? 'Ready' : 'Needed',
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildActionPanel(ThemeData theme) {
+    final bool canToggle = !_startingMonitor;
+    final bool isProtected = _isProtectionActive;
+    final Color stateAccent = _startingMonitor
+        ? Colors.lightBlueAccent
+        : (isProtected ? Colors.greenAccent : Colors.amberAccent);
+    final IconData stateIcon = _startingMonitor
+        ? Icons.sync_rounded
+        : (isProtected ? Icons.verified_user_rounded : Icons.gpp_bad_rounded);
+    final completionLabel = _onboardingProgress.isComplete
+        ? 'Setup complete'
+        : 'Setup ${_onboardingProgress.completedSteps}/3';
+
+    return Container(
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surface,
+        borderRadius: BorderRadius.circular(28),
+        border: Border.all(color: theme.colorScheme.outlineVariant),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.06),
+            blurRadius: 16,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final compact = constraints.maxWidth < 360;
+              final statusDot = _StatusDot(
+                label: isProtected ? 'Live' : 'Standby',
+                color: isProtected ? Colors.green : Colors.orange,
+              );
+
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: stateAccent.withValues(alpha: 0.18),
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Icon(
+                          stateIcon,
+                          size: 28,
+                          color: theme.primaryColor,
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Focus protection',
+                              style: theme.textTheme.labelLarge?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant,
+                                letterSpacing: 0.3,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              _protectionStatusLabel,
+                              style: theme.textTheme.headlineSmall?.copyWith(
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              _protectionStatusSubtitle,
+                              style: theme.textTheme.bodyMedium,
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (!compact) ...[const SizedBox(width: 8), statusDot],
+                    ],
+                  ),
+                  if (compact) ...[const SizedBox(height: 12), statusDot],
+                ],
+              );
+            },
+          ),
+          const SizedBox(height: 16),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              const spacing = 12.0;
+              final compact = constraints.maxWidth < 360;
+              final itemWidth = compact
+                  ? constraints.maxWidth
+                  : (constraints.maxWidth - spacing) / 2;
+              return Wrap(
+                spacing: spacing,
+                runSpacing: spacing,
+                children: [
+                  SizedBox(
+                    width: itemWidth,
+                    child: _MiniSummaryTile(
+                      icon: Icons.tune_rounded,
+                      title: 'Permissions',
+                      value: _hasAllRequiredPermissions
+                          ? 'Ready'
+                          : '${_missingPermissions.length} missing',
+                    ),
+                  ),
+                  SizedBox(
+                    width: itemWidth,
+                    child: _MiniSummaryTile(
+                      icon: Icons.flag_rounded,
+                      title: 'Progress',
+                      value: completionLabel,
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+          const SizedBox(height: 18),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: canToggle
+                  ? () {
+                      if (_isProtectionActive) {
+                        _stopMonitoring();
+                      } else {
+                        _startMonitoring();
+                      }
+                    }
+                  : null,
+              style: FilledButton.styleFrom(
+                minimumSize: const Size.fromHeight(_buttonHeight),
+                backgroundColor: _startingMonitor
+                    ? theme.colorScheme.tertiary
+                    : (isProtected ? theme.colorScheme.primary : null),
+                foregroundColor: _startingMonitor
+                    ? theme.colorScheme.onTertiary
+                    : Colors.white,
+              ),
+              icon: Icon(
+                _startingMonitor
+                    ? Icons.sync_rounded
+                    : (isProtected
+                          ? Icons.verified_user_rounded
+                          : Icons.play_circle_rounded),
+              ),
+              label: Text(
+                _startingMonitor
+                    ? 'Updating...'
+                    : (isProtected
+                          ? 'Keep protection on'
+                          : 'Turn on protection'),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildQuickActionsSection(BuildContext context) {
+    final theme = Theme.of(context);
+    final t = AppStrings.of(context);
+    final actions = <_QuickActionItem>[
+      _QuickActionItem(
+        title: 'Upload new study material',
+        subtitle: 'Turn notes, files, or reviewers into quiz sets.',
+        icon: Icons.upload_file_rounded,
+        accent: const Color(0xFF4F7BFF),
+        onTap: widget.onTapUploadCta,
+      ),
+      _QuickActionItem(
+        title: 'Take a Quiz',
+        subtitle: 'Practice saved quiz sets in order or shuffled.',
+        icon: Icons.quiz_rounded,
+        accent: const Color(0xFF27AE60),
+        onTap: () => Navigator.of(
+          context,
+        ).push(MaterialPageRoute(builder: (_) => const TakeQuizSetupScreen())),
+      ),
+      _QuickActionItem(
+        title: 'Contact support',
+        subtitle: 'Check help, sync details, and ad status.',
+        icon: Icons.support_agent_rounded,
+        accent: const Color(0xFFFFA94D),
+        onTap: _openSupportCenter,
+      ),
+      _QuickActionItem(
+        title: t.tr('trustAction'),
+        subtitle: 'Review permissions, privacy, and data handling.',
+        icon: Icons.shield_rounded,
+        accent: const Color(0xFF8E6CFF),
+        onTap: () => Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => const DataTrustCenterScreen()),
+        ),
+      ),
+    ];
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('LockIn', style: theme.textTheme.displayMedium),
-        const SizedBox(height: 8),
+        Text('Quick Actions', style: theme.textTheme.titleMedium),
+        const SizedBox(height: 6),
         Text(
-          'Study before you scroll.',
-          style: theme.textTheme.titleMedium?.copyWith(
+          'Jump into your next study move without digging through menus.',
+          style: theme.textTheme.bodyMedium?.copyWith(
             color: theme.colorScheme.onSurfaceVariant,
-            fontWeight: FontWeight.normal,
           ),
+        ),
+        const SizedBox(height: 12),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            const spacing = 12.0;
+            final cardWidth = constraints.maxWidth < 460
+                ? constraints.maxWidth
+                : (constraints.maxWidth - spacing) / 2;
+            return Wrap(
+              spacing: spacing,
+              runSpacing: spacing,
+              children: actions
+                  .map(
+                    (item) => SizedBox(
+                      width: cardWidth,
+                      child: _QuickActionCard(item: item),
+                    ),
+                  )
+                  .toList(growable: false),
+            );
+          },
         ),
       ],
     );
   }
 
+  // ignore: unused_element
   Widget _buildActionCard(ThemeData theme) {
     final bool canToggle = !_startingMonitor;
     final bool isProtected = _isProtectionActive;
@@ -675,9 +1109,12 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                 foregroundColor: _startingMonitor
                     ? theme.primaryColor
                     : Colors.black87,
-                padding: const EdgeInsets.symmetric(vertical: 16),
+                minimumSize: const Size(88, AppLayoutTokens.buttonHeight),
+                padding: const EdgeInsets.symmetric(horizontal: 20),
                 shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: BorderRadius.circular(
+                    AppLayoutTokens.buttonRadius,
+                  ),
                 ),
               ),
               child: Row(
@@ -795,9 +1232,11 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                           _openPermissionSettingsWithRationale(key),
                       child: const Text('Enable'),
                       style: TextButton.styleFrom(
-                        padding: EdgeInsets.zero,
-                        minimumSize: Size(60, 30),
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        minimumSize: const Size(
+                          72,
+                          AppLayoutTokens.compactButtonHeight,
+                        ),
                       ),
                     ),
                   ],
@@ -855,6 +1294,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     );
   }
 
+  // ignore: unused_element
   Widget _buildQuickActions(BuildContext context) {
     final t = AppStrings.of(context);
     return Column(
@@ -868,15 +1308,10 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
         ),
         _buildActionTile(
           context,
-          'Test unlock quiz',
+          'Take a Quiz',
           Icons.quiz_rounded,
           () => Navigator.of(context).push(
-            MaterialPageRoute(
-              builder: (_) => const QuizUnlockScreen(
-                packageName: 'com.zhiliaoapp.musically',
-                requiredCorrectAnswers: 3,
-              ),
-            ),
+            MaterialPageRoute(builder: (_) => const TakeQuizSetupScreen()),
           ),
         ),
         _buildActionTile(
@@ -931,6 +1366,254 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
           color: theme.colorScheme.onSurfaceVariant,
         ),
         onTap: onTap,
+      ),
+    );
+  }
+}
+
+class _DashboardStatusPill extends StatelessWidget {
+  const _DashboardStatusPill({
+    required this.icon,
+    required this.label,
+    required this.color,
+  });
+
+  final IconData icon;
+  final String label;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 16, color: color),
+          const SizedBox(width: 8),
+          Text(
+            label,
+            style: Theme.of(context).textTheme.labelMedium?.copyWith(
+              color: Colors.white,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _HeroMetric extends StatelessWidget {
+  const _HeroMetric({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            value,
+            style: Theme.of(context).textTheme.titleMedium?.copyWith(
+              color: Colors.white,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            label,
+            style: Theme.of(
+              context,
+            ).textTheme.bodySmall?.copyWith(color: Colors.white70),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _StatusDot extends StatelessWidget {
+  const _StatusDot({required this.label, required this.color});
+
+  final String label;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 8,
+            height: 8,
+            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            label,
+            style: Theme.of(context).textTheme.labelMedium?.copyWith(
+              color: color,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MiniSummaryTile extends StatelessWidget {
+  const _MiniSummaryTile({
+    required this.icon,
+    required this.title,
+    required this.value,
+  });
+
+  final IconData icon;
+  final String title;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 20, color: theme.colorScheme.primary),
+          const SizedBox(height: 10),
+          Text(
+            value,
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(title, style: theme.textTheme.bodySmall),
+        ],
+      ),
+    );
+  }
+}
+
+class _QuickActionItem {
+  const _QuickActionItem({
+    required this.title,
+    required this.subtitle,
+    required this.icon,
+    required this.accent,
+    required this.onTap,
+  });
+
+  final String title;
+  final String subtitle;
+  final IconData icon;
+  final Color accent;
+  final VoidCallback onTap;
+}
+
+class _QuickActionCard extends StatelessWidget {
+  const _QuickActionCard({required this.item});
+
+  final _QuickActionItem item;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(24),
+        onTap: item.onTap,
+        child: Ink(
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            color: theme.colorScheme.surface,
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: theme.colorScheme.outlineVariant),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.04),
+                blurRadius: 14,
+                offset: const Offset(0, 8),
+              ),
+            ],
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 46,
+                height: 46,
+                decoration: BoxDecoration(
+                  color: item.accent.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                alignment: Alignment.center,
+                child: Icon(item.icon, color: item.accent, size: 24),
+              ),
+              const SizedBox(height: 14),
+              Text(
+                item.title,
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                item.subtitle,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                  height: 1.35,
+                ),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Text(
+                    'Open',
+                    style: theme.textTheme.labelLarge?.copyWith(
+                      color: item.accent,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const Spacer(),
+                  Icon(
+                    Icons.arrow_forward_rounded,
+                    size: 18,
+                    color: item.accent,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

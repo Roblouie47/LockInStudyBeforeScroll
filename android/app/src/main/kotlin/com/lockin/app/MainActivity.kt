@@ -308,6 +308,14 @@ class MainActivity : FlutterActivity() {
                         }
                         result.success(updated)
                     }
+                    "deleteQuestionsBySourceFile" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val sourceFile = (args?.get("sourceFile") as? String)?.trim().orEmpty()
+                        runBlocking(Dispatchers.IO) {
+                            repository.deleteQuestionsBySourceFile(sourceFile)
+                        }
+                        result.success(true)
+                    }
                     "insertStudyFile" -> {
                         val args = call.arguments as? Map<*, *>
                         val studyFile = (args?.get("studyFile") as? Map<*, *>)

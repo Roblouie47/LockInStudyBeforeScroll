@@ -1,0 +1,71 @@
+import '../db/database_helper.dart';
+import '../models/models.dart';
+import '../models/quiz_type.dart';
+import 'source_file_quiz_set_config_service.dart';
+
+class AvailableQuizSet {
+  const AvailableQuizSet({
+    required this.file,
+    required this.questionCount,
+    required this.quizTypes,
+    required this.difficulty,
+  });
+
+  final StudyFileModel file;
+  final int questionCount;
+  final Set<QuizType> quizTypes;
+  final String difficulty;
+
+  List<String> get quizTypeIds =>
+      quizTypes.map((type) => type.id).toList(growable: false);
+}
+
+class AvailableQuizSetService {
+  AvailableQuizSetService({DatabaseHelper? database})
+    : _database = database ?? DatabaseHelper.instance;
+
+  final DatabaseHelper _database;
+  static const SourceFileQuizSetConfigService _configService =
+      SourceFileQuizSetConfigService();
+
+  Future<List<AvailableQuizSet>> loadSourceFileQuizSets() async {
+    final files = await _database.getStudyFiles();
+    if (files.isEmpty) {
+      return const <AvailableQuizSet>[];
+    }
+
+    final results = await Future.wait(
+      files.map((file) async {
+        final questions = await _database.getQuestionsBySourceFile(
+          file.fileName,
+        );
+        if (questions.isEmpty) {
+          return null;
+        }
+
+        final inferredConfig = _configService.inferFromQuestions(questions);
+
+        return AvailableQuizSet(
+          file: file,
+          questionCount: questions.length,
+          quizTypes: inferredConfig.quizTypes,
+          difficulty: inferredConfig.difficulty,
+        );
+      }),
+    );
+
+    final available =
+        results.whereType<AvailableQuizSet>().toList(growable: false)
+          ..sort((left, right) {
+            final byDate = right.file.createdAt.compareTo(left.file.createdAt);
+            if (byDate != 0) {
+              return byDate;
+            }
+            return left.file.fileName.toLowerCase().compareTo(
+              right.file.fileName.toLowerCase(),
+            );
+          });
+
+    return available;
+  }
+}

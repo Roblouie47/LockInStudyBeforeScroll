@@ -149,6 +149,14 @@ class LockInRepository(context: Context) {
         return updated > 0
     }
 
+    suspend fun deleteQuestionsBySourceFile(sourceFile: String) {
+        if (sourceFile.isBlank()) {
+            return
+        }
+        db.questionDao().deleteBySourceFile(sourceFile)
+        db.questionDao().deleteBySourceFileNormalized(sourceFile)
+    }
+
     suspend fun insertStudyFile(raw: Map<String, Any?>): Int {
         val fileName = (raw["file_name"] as? String)?.trim().orEmpty().ifBlank { "Unknown" }
         val fileType = (raw["file_type"] as? String)?.trim().orEmpty().ifBlank { "text" }

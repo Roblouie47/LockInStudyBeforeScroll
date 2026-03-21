@@ -5,8 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'package:lockin_study_before_scroll/features/notes/presentation/notes_screen.dart';
 import 'package:lockin_study_before_scroll/features/statistics/presentation/missing_quiz_screen.dart';
+import 'package:lockin_study_before_scroll/features/statistics/presentation/review_notes_screen.dart';
 import 'package:lockin_study_before_scroll/features/statistics/presentation/statistics_screen.dart';
 
 void main() {
@@ -52,6 +52,49 @@ void main() {
             case 'getDifficultyAnalytics':
             case 'getNotes':
               return <Object?>[];
+            case 'getStudyFiles':
+              return <Object?>[
+                {
+                  'id': 1,
+                  'file_name': 'communication.txt',
+                  'file_type': 'txt',
+                  'extracted_text':
+                      'Communication - process of sharing information\n'
+                      'Noise - anything that disrupts the message\n'
+                      'Types of Communication\n'
+                      '• Verbal\n'
+                      '• Nonverbal',
+                  'created_at': DateTime(2024, 1, 1).toIso8601String(),
+                },
+              ];
+            case 'getQuestionsBySourceFile':
+            case 'getQuestions':
+              return <Object?>[
+                {
+                  'id': 11,
+                  'note_id': 1,
+                  'question_text':
+                      'Which term refers to: process of sharing information?',
+                  'option_a': 'Communication',
+                  'option_b': 'Noise',
+                  'option_c': 'Feedback',
+                  'option_d': 'Context',
+                  'correct_option': 0,
+                  'difficulty': 'medium',
+                  'source_file': 'communication.txt',
+                  'question_type': 'multiple_choice',
+                  'trace_payload': jsonEncode({
+                    'source_raw':
+                        'Communication - process of sharing information',
+                    'parsed_item_id': 'item-0',
+                    'source_index': 0,
+                    'parser_type': 'term_definition',
+                    'confidence_score': 0.96,
+                    'group_id': 'group-0',
+                    'metadata': {},
+                  }),
+                },
+              ];
             default:
               return null;
           }
@@ -96,7 +139,9 @@ void main() {
     },
   );
 
-  testWidgets('Review notes opens the notes screen', (tester) async {
+  testWidgets('Review notes opens the source-linked review screen', (
+    tester,
+  ) async {
     await pumpStatisticsScreen(tester);
 
     await tester.scrollUntilVisible(
@@ -110,6 +155,14 @@ void main() {
     await tester.tap(find.text('Review notes'));
     await tester.pumpAndSettle();
 
-    expect(find.byType(NotesReviewScreen), findsOneWidget);
+    expect(find.byType(StatisticsReviewNotesScreen), findsOneWidget);
+    expect(find.text('Review Notes'), findsWidgets);
+    expect(find.text('communication.txt'), findsOneWidget);
+    expect(
+      find.text('Which term refers to: process of sharing information?'),
+      findsOneWidget,
+    );
+    expect(find.text('Used in quiz'), findsWidgets);
+    expect(find.textContaining('process of sharing information'), findsWidgets);
   });
 }

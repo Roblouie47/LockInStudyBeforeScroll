@@ -63,23 +63,24 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
   final Stopwatch _startupStopwatch = Stopwatch();
   bool _startupLogged = false;
   Timer? _lockRequestPoller;
+  final ValueNotifier<int> _activeTabIndexNotifier = ValueNotifier<int>(0);
+  final Set<int> _initializedScreenIndexes = <int>{0};
   final _db = DatabaseHelper.instance;
   bool _hasQuizSets = false;
+  late Widget _homeScreen;
+  late Widget _uploadScreen;
+  final Widget _notesScreen = const NotesScreen();
+  final Widget _lockedAppsScreen = const LockedAppsScreen();
+  final Widget _statisticsScreen = const StatisticsScreen();
+  final Widget _trustScreen = const DataTrustCenterScreen();
 
   List<Widget> get _screens => [
-    HomeDashboardScreen(
-      showUploadHint: _showUploadHint,
-      onTapUploadCta: _openUploadTab,
-      onStartGuidedSetup: _startGuidedSetup,
-    ),
-    StudyUploadScreen(
-      guidedMode: _guidedSetupActive,
-      onGuidedGenerateComplete: _onGuidedGenerateComplete,
-    ),
-    const NotesScreen(),
-    const LockedAppsScreen(),
-    const StatisticsScreen(),
-    const DataTrustCenterScreen(),
+    _homeScreen,
+    _uploadScreen,
+    _notesScreen,
+    _lockedAppsScreen,
+    _statisticsScreen,
+    _trustScreen,
   ];
 
   static const List<_RootNavItem> _navItems = [
@@ -119,6 +120,8 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _homeScreen = _buildHomeScreen();
+    _uploadScreen = _buildUploadScreen();
     _startupStopwatch.start();
     QuizActionAdService.initialize();
     SyncQueueService.instance.initialize();
@@ -134,6 +137,7 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
   @override
   void dispose() {
     _stopLockRequestPolling();
+    _activeTabIndexNotifier.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -185,7 +189,10 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
     if (!mounted) {
       return;
     }
-    setState(() => _showUploadHint = !dismissed);
+    setState(() {
+      _showUploadHint = !dismissed;
+      _homeScreen = _buildHomeScreen();
+    });
   }
 
   Future<void> _loadGuidedSetupState() async {
@@ -323,7 +330,10 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
     setState(() {
       _guidedSetupActive = true;
       _index = 1;
+      _initializedScreenIndexes.add(1);
+      _uploadScreen = _buildUploadScreen();
     });
+    _activeTabIndexNotifier.value = 1;
     await _dismissUploadHintIfNeeded();
     if (!mounted) {
       return;
@@ -339,7 +349,11 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
     if (!_guidedSetupActive) {
       return;
     }
-    setState(() => _index = 0);
+    setState(() {
+      _index = 0;
+      _initializedScreenIndexes.add(0);
+    });
+    _activeTabIndexNotifier.value = 0;
 
     if (!mounted) {
       return;
@@ -362,6 +376,7 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
       }
       setState(() {
         _guidedSetupActive = false;
+        _uploadScreen = _buildUploadScreen();
       });
       ModernToast.show(
         context,
@@ -372,7 +387,10 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
     }
 
     if (mounted) {
-      setState(() => _guidedSetupActive = false);
+      setState(() {
+        _guidedSetupActive = false;
+        _uploadScreen = _buildUploadScreen();
+      });
     }
   }
 
@@ -385,16 +403,19 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
     if (!mounted) {
       return;
     }
-    setState(() => _showUploadHint = false);
+    setState(() {
+      _showUploadHint = false;
+      _homeScreen = _buildHomeScreen();
+    });
   }
 
   Future<void> _openUploadTab() async {
-    setState(() => _index = 1);
+    _setCurrentTab(1);
     await _dismissUploadHintIfNeeded();
   }
 
   Future<void> _onDestinationSelected(int value) async {
-    setState(() => _index = value);
+    _setCurrentTab(value);
     if (value == 1) {
       await _dismissUploadHintIfNeeded();
     }
@@ -458,31 +479,79 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
     }
   }
 
+  Widget _buildHomeScreen() {
+    return HomeDashboardScreen(
+      activeTabIndexListenable: _activeTabIndexNotifier,
+      showUploadHint: _showUploadHint,
+      onTapUploadCta: _openUploadTab,
+      onStartGuidedSetup: _startGuidedSetup,
+    );
+  }
+
+  Widget _buildUploadScreen() {
+    return StudyUploadScreen(
+      guidedMode: _guidedSetupActive,
+      onGuidedGenerateComplete: _onGuidedGenerateComplete,
+    );
+  }
+
+  void _setCurrentTab(int nextIndex) {
+    if (_index == nextIndex && _initializedScreenIndexes.contains(nextIndex)) {
+      return;
+    }
+    setState(() {
+      _index = nextIndex;
+      _initializedScreenIndexes.add(nextIndex);
+    });
+    _activeTabIndexNotifier.value = nextIndex;
+  }
+
+  List<Widget> _buildIndexedScreens() {
+    final screens = _screens;
+    return List<Widget>.generate(screens.length, (index) {
+      if (_initializedScreenIndexes.contains(index)) {
+        return screens[index];
+      }
+      return const SizedBox.shrink();
+    }, growable: false);
+  }
+
   @override
   Widget build(BuildContext context) {
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final keyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
+    final compactNav = screenWidth < 380;
+    final navHeight = compactNav ? 88.0 : 96.0;
     return Scaffold(
-      body: IndexedStack(index: _index, children: _screens),
-      bottomNavigationBar: SafeArea(
-        top: false,
-        child: Container(
-          height: 96,
-          color: const Color(0xFFF1EEF7),
-          padding: const EdgeInsets.fromLTRB(10, 6, 10, 8),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              for (var i = 0; i < _navItems.length; i++)
-                Expanded(
-                  child: _BottomNavItem(
-                    item: _navItems[i],
-                    selected: _index == i,
-                    onTap: () => _onDestinationSelected(i),
-                  ),
+      body: IndexedStack(index: _index, children: _buildIndexedScreens()),
+      bottomNavigationBar: keyboardVisible
+          ? null
+          : SafeArea(
+              top: false,
+              child: Container(
+                height: navHeight,
+                color: const Color(0xFFF1EEF7),
+                padding: EdgeInsets.fromLTRB(
+                  compactNav ? 8 : 10,
+                  compactNav ? 4 : 6,
+                  compactNav ? 8 : 10,
+                  compactNav ? 6 : 8,
                 ),
-            ],
-          ),
-        ),
-      ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    for (var i = 0; i < _navItems.length; i++)
+                      Expanded(
+                        child: _BottomNavItem(
+                          item: _navItems[i],
+                          selected: _index == i,
+                          onTap: () => _onDestinationSelected(i),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
     );
   }
 }
@@ -503,56 +572,82 @@ class _BottomNavItem extends StatelessWidget {
     const selectedColor = Color(0xFF2C2A3A);
     const unselectedColor = Color(0xFF4A4957);
 
-    return InkWell(
-      borderRadius: BorderRadius.circular(20),
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 2),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 180),
-              curve: Curves.easeOutCubic,
-              width: selected ? 74 : 68,
-              height: 42,
-              decoration: BoxDecoration(
-                color: selected ? const Color(0xFFE5E1F4) : Colors.transparent,
-                borderRadius: BorderRadius.circular(18),
-                boxShadow: selected
-                    ? [
-                        BoxShadow(
-                          color: const Color(
-                            0xFF2C2A3A,
-                          ).withValues(alpha: 0.08),
-                          blurRadius: 12,
-                          offset: const Offset(0, 4),
-                        ),
-                      ]
-                    : null,
-              ),
-              alignment: Alignment.center,
-              child: Icon(
-                selected ? item.selectedIcon : item.icon,
-                size: 26,
-                color: selected ? selectedColor : unselectedColor,
-              ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final availableWidth = constraints.maxWidth;
+        final compact = availableWidth < 82;
+        final iconPillWidth =
+            (selected ? availableWidth * 0.86 : availableWidth * 0.8)
+                .clamp(52.0, 74.0)
+                .toDouble();
+        final iconPillHeight = compact ? 38.0 : 42.0;
+        final iconSize = compact ? 22.0 : 26.0;
+        final labelSize = compact ? 11.0 : 12.5;
+        final horizontalPadding = compact ? 1.0 : 3.0;
+        final verticalGap = compact ? 4.0 : 5.0;
+
+        return InkWell(
+          borderRadius: BorderRadius.circular(20),
+          onTap: onTap,
+          child: Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: horizontalPadding,
+              vertical: 2,
             ),
-            const SizedBox(height: 5),
-            AnimatedDefaultTextStyle(
-              duration: const Duration(milliseconds: 180),
-              curve: Curves.easeOutCubic,
-              style: TextStyle(
-                height: 1.05,
-                fontSize: 12.5,
-                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                color: selected ? selectedColor : unselectedColor,
-              ),
-              child: Text(item.label, maxLines: 2, textAlign: TextAlign.center),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOutCubic,
+                  width: iconPillWidth,
+                  height: iconPillHeight,
+                  decoration: BoxDecoration(
+                    color: selected
+                        ? const Color(0xFFE5E1F4)
+                        : Colors.transparent,
+                    borderRadius: BorderRadius.circular(18),
+                    boxShadow: selected
+                        ? [
+                            BoxShadow(
+                              color: const Color(
+                                0xFF2C2A3A,
+                              ).withValues(alpha: 0.08),
+                              blurRadius: 12,
+                              offset: const Offset(0, 4),
+                            ),
+                          ]
+                        : null,
+                  ),
+                  alignment: Alignment.center,
+                  child: Icon(
+                    selected ? item.selectedIcon : item.icon,
+                    size: iconSize,
+                    color: selected ? selectedColor : unselectedColor,
+                  ),
+                ),
+                SizedBox(height: verticalGap),
+                AnimatedDefaultTextStyle(
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOutCubic,
+                  style: TextStyle(
+                    height: 1.05,
+                    fontSize: labelSize,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    color: selected ? selectedColor : unselectedColor,
+                  ),
+                  child: Text(
+                    item.label,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+              ],
             ),
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
   }
 }

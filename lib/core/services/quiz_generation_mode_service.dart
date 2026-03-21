@@ -6,6 +6,16 @@ import 'local_ai_quiz_service.dart';
 
 enum QuizGenerationMode { aiAssisted, offlineExtraction }
 
+class QuizInternetConnectionStatus {
+  const QuizInternetConnectionStatus({
+    required this.isOnline,
+    required this.checkFailed,
+  });
+
+  final bool isOnline;
+  final bool checkFailed;
+}
+
 class QuizGenerationAvailability {
   const QuizGenerationAvailability({
     required this.isOnline,
@@ -31,7 +41,8 @@ class QuizGenerationModeService {
     LocalAiQuizService? localAi,
   }) async {
     final aiService = localAi ?? const LocalAiQuizService();
-    final isOnline = await _isOnline();
+    final connectionStatus = await checkInternetConnection();
+    final isOnline = connectionStatus.isOnline;
     final aiAvailable = await aiService.isAvailable();
 
     if (!isOnline) {
@@ -69,19 +80,33 @@ class QuizGenerationModeService {
     );
   }
 
-  static Future<bool> _isOnline() async {
+  static Future<QuizInternetConnectionStatus> checkInternetConnection() async {
     if (!(Platform.isAndroid ||
         Platform.isIOS ||
         Platform.isWindows ||
         Platform.isLinux ||
         Platform.isMacOS)) {
-      return false;
+      return const QuizInternetConnectionStatus(
+        isOnline: false,
+        checkFailed: false,
+      );
     }
     try {
       final results = await Connectivity().checkConnectivity();
-      return !results.contains(ConnectivityResult.none);
+      return QuizInternetConnectionStatus(
+        isOnline: !results.contains(ConnectivityResult.none),
+        checkFailed: false,
+      );
     } catch (_) {
-      return false;
+      return const QuizInternetConnectionStatus(
+        isOnline: false,
+        checkFailed: true,
+      );
     }
+  }
+
+  static Future<bool> hasInternetConnection() async {
+    final status = await checkInternetConnection();
+    return status.isOnline;
   }
 }

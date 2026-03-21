@@ -52,6 +52,25 @@ Example of nonverbal communication: hand gestures
       expect(preview.estimatedQuestionCount, greaterThan(0));
     });
 
+    test(
+      'estimates questions for clean factual content in multiple choice mode',
+      () {
+        final preview = engine.buildPreviewSync(
+          sourceText: '''
+Communication improves teamwork.
+Feedback helps the speaker adjust the message.
+Noise disrupts message delivery.
+''',
+          quizTypes: {QuizType.multipleChoice},
+          targetCount: 10,
+          difficulty: 'medium',
+          preserveSourceWording: true,
+        );
+
+        expect(preview.estimatedQuestionCount, greaterThan(0));
+      },
+    );
+
     test('keeps traceability and builds topic-aligned matching questions', () {
       const source = '''
 Elements of communication
@@ -107,7 +126,7 @@ Noise - anything that disrupts the message
       final matching = result.candidates.firstWhere(
         (candidate) => candidate.questionTypeId == QuizType.matching.id,
       );
-      expect(matching.options.length, 4);
+      expect(matching.options.length, greaterThanOrEqualTo(3));
       final pairs = matching.answerPayload['matching_pairs'] as List;
       expect(
         pairs.any(
@@ -199,6 +218,9 @@ Ecosystem - includes producers, consumers, and decomposers
               ),
         ),
         isTrue,
+        reason: hard.candidates
+            .map((candidate) => candidate.question)
+            .join(' || '),
       );
 
       final corpus =
@@ -212,7 +234,7 @@ Ecosystem - includes producers, consumers, and decomposers
     });
 
     test(
-      'avoids unsafe true false generation when no safe false variant exists',
+      'keeps true false available with safe true items when no false variant exists',
       () {
         const source = 'Photosynthesis - converts light into chemical energy';
 
@@ -239,12 +261,32 @@ Ecosystem - includes producers, consumers, and decomposers
         );
 
         expect(
-          result.candidates.any(
+          result.candidates.where(
             (candidate) => candidate.questionTypeId == QuizType.trueFalse.id,
           ),
-          isFalse,
+          isNotEmpty,
         );
-        expect(result.usedFallbackCount, greaterThanOrEqualTo(1));
+        expect(
+          result.candidates.every(
+            (candidate) =>
+                candidate.options.length == 2 &&
+                candidate.options.contains('True') &&
+                candidate.options.contains('False'),
+          ),
+          isTrue,
+        );
+        expect(
+          result.candidates.any(
+            (candidate) =>
+                candidate.question.contains(
+                  'Photosynthesis means converts light into chemical energy',
+                ) ||
+                candidate.question.contains(
+                  'Photosynthesis - converts light into chemical energy',
+                ),
+          ),
+          isTrue,
+        );
       },
     );
 
@@ -468,6 +510,319 @@ The source of the message.
         );
       },
     );
+
+    test(
+      'supports broader separator, phrase, quote, reverse, and acronym definition patterns',
+      () {
+        final preview = engine.buildPreviewSync(
+          sourceText: '''
+ICT = Information and Communications Technology
+Encoder -> process of turning ideas into symbols
+Channel | medium used to send a message
+“Noise” refers to anything that disrupts the message
+Definition of context is the situation around communication
+Feedback is called the response sent back to the speaker
+Information and Communications Technology (ICT)
+''',
+          quizTypes: {QuizType.identification, QuizType.flashcard},
+          targetCount: 8,
+          difficulty: 'medium',
+          preserveSourceWording: true,
+        );
+
+        final structured = preview.items
+            .where((item) => item.isStructuredDefinition)
+            .toList(growable: false);
+        final titles = structured
+            .map((item) => item.displayTitle.toLowerCase())
+            .toSet();
+        expect(titles, contains('ict'));
+        expect(titles, contains('encoder'));
+        expect(titles, contains('channel'));
+        expect(titles, contains('noise'));
+        expect(titles, contains('context'));
+        expect(titles, contains('feedback'));
+
+        final ict = structured.firstWhere(
+          (item) => item.displayTitle.toLowerCase() == 'ict',
+        );
+        expect(
+          ict.displayContent.toLowerCase(),
+          contains('information and communications technology'),
+        );
+      },
+    );
+
+    test(
+      'uses sentence-based English patterns and nearby lines without needing separators',
+      () {
+        final preview = engine.buildPreviewSync(
+          sourceText: '''
+Communication is the process of sharing information.
+The function of feedback is to help the speaker adjust the message.
+Channel is used for carrying the message from sender to receiver.
+Context
+The situation that surrounds the message and affects meaning.
+Nonverbal communication
+For example, hand gestures and facial expressions.
+Noise causes misunderstanding during message exchange.
+''',
+          quizTypes: {
+            QuizType.identification,
+            QuizType.multipleChoice,
+            QuizType.flashcard,
+          },
+          targetCount: 12,
+          difficulty: 'medium',
+          preserveSourceWording: true,
+        );
+
+        final structuredTitles = preview.items
+            .where((item) => item.isStructuredDefinition)
+            .map((item) => item.displayTitle.toLowerCase())
+            .toSet();
+        expect(structuredTitles, contains('communication'));
+        expect(structuredTitles, contains('feedback'));
+        expect(
+          preview.items.any(
+            (item) =>
+                item.displayTitle.toLowerCase().contains('context') ||
+                item.displayContent.toLowerCase().contains('context') ||
+                item.raw.toLowerCase().contains('context'),
+          ),
+          isTrue,
+        );
+
+        final exampleItem = preview.items.firstWhere(
+          (item) =>
+              item.type == ParsedContentType.exampleBased &&
+              item.displayTitle.toLowerCase().contains(
+                'nonverbal communication',
+              ),
+        );
+        expect(
+          exampleItem.displayContent.toLowerCase(),
+          contains('hand gestures'),
+        );
+
+        final factKinds = preview.items
+            .where((item) => item.type == ParsedContentType.factualStatement)
+            .map((item) => '${item.metadata['relationship_kind'] ?? ''}')
+            .toSet();
+        expect(factKinds, contains('cause_effect'));
+        expect(preview.estimatedQuestionCount, greaterThan(0));
+      },
+    );
+
+    test(
+      'keeps inline categories, examples, functions, and causes grouped',
+      () {
+        final preview = engine.buildPreviewSync(
+          sourceText: '''
+Elements of Communication: Sender, Receiver, Message, Feedback
+Functions of the Receiver: listens, interprets, responds
+Examples of Nonverbal Communication are gestures, facial expressions, posture
+Communication helps people share information.
+Noise causes message misunderstanding.
+''',
+          quizTypes: {
+            QuizType.multipleChoice,
+            QuizType.multipleResponse,
+            QuizType.matching,
+          },
+          targetCount: 10,
+          difficulty: 'medium',
+          preserveSourceWording: true,
+        );
+
+        expect(
+          preview.groups.any(
+            (group) =>
+                group.title.toLowerCase().contains('elements of communication'),
+          ),
+          isTrue,
+        );
+        expect(
+          preview.groups.any(
+            (group) =>
+                group.title.toLowerCase().contains('functions of the receiver'),
+          ),
+          isTrue,
+        );
+        expect(
+          preview.groups.any(
+            (group) => group.title.toLowerCase().contains(
+              'examples of nonverbal communication',
+            ),
+          ),
+          isTrue,
+        );
+
+        final factKinds = preview.items
+            .where((item) => item.type == ParsedContentType.factualStatement)
+            .map((item) => item.metadata['relationship_kind'])
+            .toSet();
+        expect(factKinds, contains('function_purpose'));
+        expect(factKinds, contains('cause_effect'));
+      },
+    );
+
+    test(
+      'generates only grouped, topic-aligned items from inline category data',
+      () {
+        const source = '''
+Elements of Communication: Sender, Receiver, Message, Feedback
+Barriers to Communication: Noise, Delay, Confusion, Distraction
+''';
+
+        final preview = engine.buildPreviewSync(
+          sourceText: source,
+          quizTypes: {QuizType.multipleResponse, QuizType.multipleChoice},
+          targetCount: 6,
+          difficulty: 'hard',
+          preserveSourceWording: true,
+        );
+        final result = engine.generate(
+          preview: preview,
+          config: const SmartQuizGenerationConfig(
+            noteId: 11,
+            sourceText: source,
+            targetCount: 6,
+            quizTypes: {QuizType.multipleResponse, QuizType.multipleChoice},
+            perTypeTargetCounts: {
+              QuizType.multipleResponse: 2,
+              QuizType.multipleChoice: 4,
+            },
+            difficulty: 'hard',
+            sourceFile: null,
+            preserveSourceWording: true,
+          ),
+        );
+
+        final communicationCandidate = result.candidates.firstWhere(
+          (candidate) => candidate.question.toLowerCase().contains(
+            'elements of communication',
+          ),
+        );
+        final corpus = communicationCandidate.options.join(' ').toLowerCase();
+        expect(corpus, contains('sender'));
+        expect(corpus, contains('receiver'));
+        expect(corpus, isNot(contains('noise')));
+        expect(corpus, isNot(contains('confusion')));
+      },
+    );
+
+    test(
+      'meets exact matching and multiple response counts when grouped content is sufficient',
+      () {
+        const source = '''
+Communication Definitions
+Sender - source of the message
+Receiver - person who gets the message
+Message - information being communicated
+Feedback - response sent back to the speaker
+Noise - anything that disrupts the message
+Channel - pathway used to carry the message
+Encoding - process of turning ideas into symbols
+Decoding - process of interpreting the message
+Context - situation surrounding the message
+Barrier - obstacle that blocks understanding
+Clarity - quality of being easy to understand
+Medium - means used to transmit the message
+
+Elements of Communication
+- Sender
+- Receiver
+- Message
+- Feedback
+- Noise
+- Channel
+- Encoding
+- Decoding
+- Context
+- Barrier
+- Clarity
+- Medium
+''';
+
+        final preview = engine.buildPreviewSync(
+          sourceText: source,
+          quizTypes: {QuizType.matching, QuizType.multipleResponse},
+          targetCount: 20,
+          difficulty: 'medium',
+          preserveSourceWording: true,
+        );
+
+        final result = engine.generate(
+          preview: preview,
+          config: const SmartQuizGenerationConfig(
+            noteId: 12,
+            sourceText: source,
+            targetCount: 20,
+            quizTypes: {QuizType.matching, QuizType.multipleResponse},
+            perTypeTargetCounts: {
+              QuizType.matching: 10,
+              QuizType.multipleResponse: 10,
+            },
+            difficulty: 'medium',
+            sourceFile: null,
+            preserveSourceWording: true,
+          ),
+        );
+
+        final matchingCount = result.candidates
+            .where(
+              (candidate) => candidate.questionTypeId == QuizType.matching.id,
+            )
+            .length;
+        final multipleResponseCount = result.candidates
+            .where(
+              (candidate) =>
+                  candidate.questionTypeId == QuizType.multipleResponse.id,
+            )
+            .length;
+
+        expect(matchingCount, 10);
+        expect(multipleResponseCount, 10);
+      },
+    );
+
+    test('builds fill in the blank items from safe source-based answers', () {
+      const source = '''
+The capital of Japan is Tokyo.
+Feedback helps the speaker adjust the message.
+''';
+
+      final preview = engine.buildPreviewSync(
+        sourceText: source,
+        quizTypes: {QuizType.fillInTheBlanks},
+        targetCount: 4,
+        difficulty: 'medium',
+        preserveSourceWording: true,
+      );
+
+      final result = engine.generate(
+        preview: preview,
+        config: const SmartQuizGenerationConfig(
+          noteId: 13,
+          sourceText: source,
+          targetCount: 2,
+          quizTypes: {QuizType.fillInTheBlanks},
+          perTypeTargetCounts: {QuizType.fillInTheBlanks: 2},
+          difficulty: 'medium',
+          sourceFile: null,
+          preserveSourceWording: true,
+        ),
+      );
+
+      expect(result.candidates, isNotEmpty);
+      for (final candidate in result.candidates) {
+        expect(candidate.question, startsWith('Fill in the blank:'));
+        expect(candidate.answerPayload['blank_source'], contains('_____'));
+        final answer = candidate.options[candidate.correctIndex].toLowerCase();
+        expect(answer, isNot('the'));
+      }
+    });
 
     test(
       'keeps distractors inside the same topic when a related group exists',

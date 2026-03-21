@@ -373,6 +373,49 @@ class SmartQuizCandidate {
       metadata: metadata ?? this.metadata,
     );
   }
+
+  Map<String, Object?> toMap() {
+    return {
+      'id': id,
+      'question': question,
+      'options': options,
+      'correct_index': correctIndex,
+      'difficulty': difficulty,
+      'question_type_id': questionTypeId,
+      'confidence': confidence,
+      'traceability': traceability.toMap(),
+      'answer_payload': answerPayload,
+      'metadata': metadata,
+    };
+  }
+
+  factory SmartQuizCandidate.fromMap(Map<String, Object?> map) {
+    return SmartQuizCandidate(
+      id: (map['id'] as String?) ?? '',
+      question: (map['question'] as String?) ?? '',
+      options: ((map['options'] as List?) ?? const <Object?>[])
+          .map((value) => '$value'.trim())
+          .toList(growable: false),
+      correctIndex: (map['correct_index'] as num?)?.toInt() ?? 0,
+      difficulty: (map['difficulty'] as String?) ?? 'medium',
+      questionTypeId: (map['question_type_id'] as String?) ?? '',
+      confidence: ((map['confidence'] as num?)?.toDouble() ?? 0.0).clamp(
+        0.0,
+        1.0,
+      ),
+      traceability: QuizSourceTraceModel.fromMap(
+        Map<String, Object?>.from(
+          (map['traceability'] as Map?) ?? const <String, Object?>{},
+        ),
+      ),
+      answerPayload: Map<String, Object?>.from(
+        (map['answer_payload'] as Map?) ?? const <String, Object?>{},
+      ),
+      metadata: Map<String, Object?>.from(
+        (map['metadata'] as Map?) ?? const <String, Object?>{},
+      ),
+    );
+  }
 }
 
 class SmartQuizValidationResult {

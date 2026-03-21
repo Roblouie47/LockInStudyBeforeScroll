@@ -110,6 +110,12 @@ class DatabaseHelper {
     return raw == true;
   }
 
+  Future<void> deleteQuestionsBySourceFile(String sourceFile) async {
+    await _channel.invokeMethod<void>('deleteQuestionsBySourceFile', {
+      'sourceFile': sourceFile,
+    });
+  }
+
   Future<int> insertStudyFile(StudyFileModel file) async {
     final id = await _channel.invokeMethod<int>('insertStudyFile', {
       'studyFile': file.toMap(),

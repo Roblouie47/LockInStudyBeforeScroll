@@ -987,7 +987,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'Quick setup (${_onboardingProgress.completedSteps}/3): Upload file -> Generate quiz -> Unlock app',
+                    'Quick setup (${_onboardingProgress.completedSteps}/3): Add study material -> Create quiz set -> Ready',
                   ),
                   const SizedBox(height: 6),
                   Wrap(
@@ -1003,8 +1003,8 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                         done: _onboardingProgress.generated,
                       ),
                       _OnboardingStepChip(
-                        label: 'Unlock',
-                        done: _onboardingProgress.unlocked,
+                        label: 'Ready',
+                        done: _onboardingProgress.ready,
                       ),
                     ],
                   ),

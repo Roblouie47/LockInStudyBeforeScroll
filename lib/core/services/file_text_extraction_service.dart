@@ -37,7 +37,7 @@ class FileTextExtractionService {
   ];
 
   static final RegExp _readableCharPattern = RegExp(
-    "[A-Za-z0-9\\s\\.,;:!\\?\\-\\(\\)/\\[\\]\"']",
+    "[A-Za-z0-9\\s\\.,;:!\\?\\-\\(\\)/\\[\\]\"'\\u2022\\u25E6\\u25AA\\u25B8\\u25BA\\u2013\\u2014=|~>]",
   );
 
   static const Map<String, String> _artifactReplacements = {
@@ -488,7 +488,7 @@ class FileTextExtractionService {
     }
     var normalized = line.replaceAll(RegExp(r'[ \t]+'), ' ').trimRight();
     normalized = normalized.replaceAllMapped(
-      RegExp(r'^\s*[\u2022\u25E6\u25AA\u25CF]\s*'),
+      RegExp(r'^\s*[\u2022\u25CB\u25E6\u25AA\u25CF\u25B8\u25BA]\s*'),
       (_) => '\u2022 ',
     );
     normalized = normalized.replaceAllMapped(
@@ -496,7 +496,23 @@ class FileTextExtractionService {
       (_) => '- ',
     );
     normalized = normalized.replaceAllMapped(
+      RegExp(r'^\s*\((\d+)\)\s+'),
+      (match) => '${match.group(1)}. ',
+    );
+    normalized = normalized.replaceAllMapped(
+      RegExp(r'^\s*(\d+)\)\s+'),
+      (match) => '${match.group(1)}. ',
+    );
+    normalized = normalized.replaceAllMapped(
       RegExp(r'^\s*(\d+)[\)\.]?\s+'),
+      (match) => '${match.group(1)}. ',
+    );
+    normalized = normalized.replaceAllMapped(
+      RegExp(r'^\s*([IVXLCDM]+)\.\s+', caseSensitive: false),
+      (match) => '${match.group(1)}. ',
+    );
+    normalized = normalized.replaceAllMapped(
+      RegExp(r'^\s*([A-Za-z])[\.\)]\s+'),
       (match) => '${match.group(1)}. ',
     );
     return normalized;

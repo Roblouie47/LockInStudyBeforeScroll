@@ -55,6 +55,35 @@ void main() {
     expect(text, startsWith('- Photosynthesis - converts light into energy'));
   });
 
+  test(
+    'normalizes more bullet and numbering styles for structured parsing',
+    () async {
+      final tempDir = await Directory.systemTemp.createTemp(
+        'lockin_extract_list_styles',
+      );
+      final file = File('${tempDir.path}/sample.txt');
+      await file.writeAsString('''
+○ Sender
+▪ Receiver
+► Message
+(1) Feedback
+II. Noise
+A. Context
+''');
+
+      final text = await FileTextExtractionService.extractTextFromFile(
+        file.path,
+      );
+
+      expect(text, contains('\u2022 Sender'));
+      expect(text, contains('\u2022 Receiver'));
+      expect(text, contains('\u2022 Message'));
+      expect(text, contains('1. Feedback'));
+      expect(text, contains('II. Noise'));
+      expect(text, contains('A. Context'));
+    },
+  );
+
   test('extracts text from docx via zipped XML fallback', () async {
     final tempDir = await Directory.systemTemp.createTemp(
       'lockin_extract_docx',

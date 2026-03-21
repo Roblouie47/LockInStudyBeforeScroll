@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:lockin_study_before_scroll/core/models/quiz_type.dart';
 import 'package:lockin_study_before_scroll/core/services/quiz_generator_service.dart';
+import 'package:lockin_study_before_scroll/core/smart_quiz/smart_quiz_models.dart';
 
 void main() {
   group('QuizGeneratorService', () {
@@ -332,5 +333,66 @@ Feedback - response sent back to the speaker
         expect(corpus, isNot(contains('xqz')));
       },
     );
+
+    test('uses edited preview candidates when preview overrides exist', () {
+      final service = QuizGeneratorService();
+      final editedCandidate = SmartQuizCandidate(
+        id: 'edited-1',
+        question: 'Which city serves as the capital of Japan?',
+        options: ['Seoul', 'Tokyo', 'Bangkok', 'Beijing'],
+        correctIndex: 1,
+        difficulty: 'medium',
+        questionTypeId: 'multiple_choice',
+        confidence: 0.93,
+        traceability: QuizSourceTraceModel(
+          sourceRaw: 'Tokyo is the capital of Japan.',
+          parsedItemId: 'item-1',
+          sourceIndex: 0,
+          parserType: 'factual_statement',
+          confidenceScore: 0.93,
+        ),
+      );
+
+      final preview = SmartQuizPreview(
+        fingerprint: 'preview-edited',
+        rawText: 'Tokyo is the capital of Japan.',
+        normalizedText: 'Tokyo is the capital of Japan.',
+        items: [
+          ParsedContentItem(
+            id: 'item-1',
+            type: ParsedContentType.factualStatement,
+            title: 'Tokyo',
+            content: 'Tokyo is the capital of Japan.',
+            raw: 'Tokyo is the capital of Japan.',
+            sourceIndex: 0,
+            confidence: 0.93,
+          ),
+        ],
+        groups: [],
+        estimatedQuestionCount: 1,
+        averageConfidence: 0.93,
+        metadata: {
+          QuizGeneratorService.previewCandidateOverrideKey: [
+            editedCandidate
+                .copyWith(metadata: const {'preview_edited': true})
+                .toMap(),
+          ],
+        },
+      );
+
+      final result = service.generateFromPreview(
+        noteId: 88,
+        noteText: preview.rawText,
+        preview: preview,
+        targetCount: 1,
+        quizTypes: const {QuizType.multipleChoice},
+        perTypeTargetCounts: const {QuizType.multipleChoice: 1},
+        difficulty: 'medium',
+      );
+
+      expect(result.candidates, hasLength(1));
+      expect(result.candidates.single.question, editedCandidate.question);
+      expect(result.candidates.single.metadata['preview_edited'], equals(true));
+    });
   });
 }
