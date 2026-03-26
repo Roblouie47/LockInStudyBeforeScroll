@@ -1,6 +1,9 @@
 package com.lockin.app.service
 
 import java.time.Instant
+import java.time.LocalDateTime
+import java.time.OffsetDateTime
+import java.time.ZoneId
 
 object LockedAppsStore {
     data class LockRule(
@@ -98,7 +101,7 @@ object LockedAppsStore {
         }
         val untilIso = temporaryUnlockUntilIso[packageName] ?: return true
         return try {
-            val until = Instant.parse(untilIso)
+            val until = parseUnlockInstant(untilIso)
             val now = Instant.now()
             val stillUnlocked = now.isBefore(until)
             if (!stillUnlocked) {
@@ -108,5 +111,16 @@ object LockedAppsStore {
         } catch (_: Exception) {
             true
         }
+    }
+
+    private fun parseUnlockInstant(untilIso: String): Instant {
+        return runCatching { Instant.parse(untilIso) }
+            .recoverCatching { OffsetDateTime.parse(untilIso).toInstant() }
+            .recoverCatching {
+                LocalDateTime.parse(untilIso)
+                    .atZone(ZoneId.systemDefault())
+                    .toInstant()
+            }
+            .getOrThrow()
     }
 }

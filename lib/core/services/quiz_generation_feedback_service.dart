@@ -26,21 +26,24 @@ class QuizGenerationFeedbackService {
       return false;
     }
 
-    final enabledItems = preview.enabledItems;
-    if (enabledItems.isEmpty) {
+    final enabledRecords = preview.enabledRecords;
+    if (enabledRecords.isEmpty) {
       return false;
     }
 
-    final signalCount = _signalItemCount(enabledItems, minConfidence: 0.36);
-    final fallbackReadyCount = _exactFallbackReadyItemCount(
-      enabledItems,
+    final signalCount = _signalRecordCount(enabledRecords, minConfidence: 0.36);
+    final fallbackReadyCount = _fallbackReadyRecordCount(
+      enabledRecords,
       minConfidence: 0.36,
     );
-    final groupedSignalCount = _groupedSignalCount(
-      preview,
+    final groupedSignalCount = _groupedRecordCount(
+      enabledRecords,
       minConfidence: 0.36,
     );
-    final confirmedGroups = _confirmedGroupCount(preview, minConfidence: 0.36);
+    final confirmedGroups = _groupedRecordCount(
+      enabledRecords,
+      minConfidence: 0.36,
+    );
 
     if (preview.estimatedQuestionCount > 0) {
       return signalCount > 0 ||
@@ -60,29 +63,32 @@ class QuizGenerationFeedbackService {
       return false;
     }
 
-    final enabledItems = preview!.enabledItems;
-    final averageConfidence = _averageConfidence(enabledItems);
-    final strongSignalCount = _signalItemCount(
-      enabledItems,
+    final enabledRecords = preview!.enabledRecords;
+    final averageConfidence = _averageRecordConfidence(enabledRecords);
+    final strongSignalCount = _signalRecordCount(
+      enabledRecords,
       minConfidence: 0.62,
     );
-    final moderateSignalCount = _signalItemCount(
-      enabledItems,
+    final moderateSignalCount = _signalRecordCount(
+      enabledRecords,
       minConfidence: 0.46,
     );
-    final strongFallbackCount = _exactFallbackReadyItemCount(
-      enabledItems,
+    final strongFallbackCount = _fallbackReadyRecordCount(
+      enabledRecords,
       minConfidence: 0.6,
     );
-    final moderateFallbackCount = _exactFallbackReadyItemCount(
-      enabledItems,
+    final moderateFallbackCount = _fallbackReadyRecordCount(
+      enabledRecords,
       minConfidence: 0.44,
     );
-    final groupedSignalCount = _groupedSignalCount(
-      preview,
+    final groupedSignalCount = _groupedRecordCount(
+      enabledRecords,
       minConfidence: 0.44,
     );
-    final confirmedGroups = _confirmedGroupCount(preview, minConfidence: 0.44);
+    final confirmedGroups = _groupedRecordCount(
+      enabledRecords,
+      minConfidence: 0.44,
+    );
 
     if (strongSignalCount >= 2 || strongFallbackCount >= 2) {
       return true;
@@ -135,18 +141,21 @@ class QuizGenerationFeedbackService {
       return 0;
     }
 
-    final enabledItems = preview!.enabledItems;
-    final reliableSignalCount = _signalItemCount(
-      enabledItems,
+    final enabledRecords = preview!.enabledRecords;
+    final reliableSignalCount = _signalRecordCount(
+      enabledRecords,
       minConfidence: 0.48,
     );
-    final fallbackReadyCount = _exactFallbackReadyItemCount(
-      enabledItems,
+    final fallbackReadyCount = _fallbackReadyRecordCount(
+      enabledRecords,
       minConfidence: 0.46,
     );
-    final confirmedGroups = _confirmedGroupCount(preview, minConfidence: 0.48);
-    final groupedSignalCount = _groupedSignalCount(
-      preview,
+    final confirmedGroups = _groupedRecordCount(
+      enabledRecords,
+      minConfidence: 0.48,
+    );
+    final groupedSignalCount = _groupedRecordCount(
+      enabledRecords,
       minConfidence: 0.48,
     );
     final signalBackedFloor =
@@ -285,93 +294,69 @@ class QuizGenerationFeedbackService {
     return '$error'.trim().toLowerCase();
   }
 
-  static int _signalItemCount(
-    List<ParsedContentItem> items, {
+  static int _signalRecordCount(
+    List<StructuredQuizRecord> records, {
     required double minConfidence,
   }) {
-    return items
-        .where((item) => item.confidence >= minConfidence)
+    return records
+        .where((record) => record.confidence >= minConfidence)
         .where(
-          (item) =>
-              item.type == ParsedContentType.termDefinition ||
-              item.type == ParsedContentType.bulletTermDefinition ||
-              item.type == ParsedContentType.factualStatement ||
-              item.type == ParsedContentType.questionAnswer ||
-              item.type == ParsedContentType.compareContrast ||
-              item.type == ParsedContentType.exampleBased,
+          (record) =>
+              record.type == StructuredRecordType.termDefinition ||
+              record.type == StructuredRecordType.statementTruth ||
+              record.type == StructuredRecordType.questionAnswer ||
+              record.type == StructuredRecordType.conceptExample ||
+              record.type == StructuredRecordType.promptKeyPoints,
         )
         .length;
   }
 
-  static int _exactFallbackReadyItemCount(
-    List<ParsedContentItem> items, {
+  static int _fallbackReadyRecordCount(
+    List<StructuredQuizRecord> records, {
     required double minConfidence,
   }) {
-    return items
-        .where((item) => item.confidence >= minConfidence)
+    return records
+        .where((record) => record.confidence >= minConfidence)
         .where(
-          (item) =>
-              item.isStructuredDefinition ||
-              item.type == ParsedContentType.factualStatement ||
-              item.type == ParsedContentType.questionAnswer ||
-              item.type == ParsedContentType.compareContrast ||
-              item.type == ParsedContentType.exampleBased ||
-              item.type == ParsedContentType.groupedItem ||
-              item.type == ParsedContentType.enumerationItem,
+          (record) =>
+              record.type == StructuredRecordType.termDefinition ||
+              record.type == StructuredRecordType.statementTruth ||
+              record.type == StructuredRecordType.questionAnswer ||
+              record.type == StructuredRecordType.conceptExample ||
+              record.type == StructuredRecordType.categoryItems ||
+              record.type == StructuredRecordType.matchingPairs ||
+              record.type == StructuredRecordType.promptKeyPoints,
         )
         .where(
-          (item) =>
-              item.displayContent.trim().length >= 6 ||
-              item.raw.trim().length >= 10,
+          (record) =>
+              record.content.trim().length >= 6 ||
+              record.sourceRaw.trim().length >= 10,
         )
         .length;
   }
 
-  static int _groupedSignalCount(
-    SmartQuizPreview preview, {
+  static int _groupedRecordCount(
+    List<StructuredQuizRecord> records, {
     required double minConfidence,
   }) {
-    final confirmedGroupIds = preview.groups
+    return records
+        .where((record) => record.confidence >= minConfidence)
         .where(
-          (group) =>
-              group.isConfirmed &&
-              group.itemIds.length >= 2 &&
-              group.confidence >= minConfidence,
-        )
-        .map((group) => group.id)
-        .toSet();
-
-    return preview.enabledItems
-        .where((item) => item.confidence >= minConfidence)
-        .where(
-          (item) =>
-              (item.type == ParsedContentType.groupedItem ||
-                  item.type == ParsedContentType.enumerationItem) &&
-              item.groupId != null &&
-              confirmedGroupIds.contains(item.groupId),
+          (record) =>
+              record.type == StructuredRecordType.categoryItems ||
+              record.type == StructuredRecordType.matchingPairs,
         )
         .length;
   }
 
-  static int _confirmedGroupCount(
-    SmartQuizPreview preview, {
-    required double minConfidence,
-  }) {
-    return preview.groups
-        .where(
-          (group) =>
-              group.isConfirmed &&
-              group.itemIds.length >= 2 &&
-              group.confidence >= minConfidence,
-        )
-        .length;
-  }
-
-  static double _averageConfidence(List<ParsedContentItem> items) {
-    if (items.isEmpty) {
+  static double _averageRecordConfidence(List<StructuredQuizRecord> records) {
+    if (records.isEmpty) {
       return 0.0;
     }
-    final total = items.fold<double>(0, (sum, item) => sum + item.confidence);
-    return total / items.length;
+    final total = records.fold<double>(
+      0,
+      (sum, record) => sum + record.confidence,
+    );
+    return total / records.length;
   }
 }

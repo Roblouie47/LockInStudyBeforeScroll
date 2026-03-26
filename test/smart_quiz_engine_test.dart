@@ -49,7 +49,72 @@ Example of nonverbal communication: hand gestures
         greaterThanOrEqualTo(1),
       );
       expect(preview.groups, isNotEmpty);
+      expect(preview.records, isNotEmpty);
+      expect(
+        preview.records.any(
+          (record) => record.type == StructuredRecordType.termDefinition,
+        ),
+        isTrue,
+      );
       expect(preview.estimatedQuestionCount, greaterThan(0));
+    });
+
+    test('deduplicates structured records before generation', () {
+      final preview = engine.buildPreviewSync(
+        sourceText: '''
+Sender - source of the message
+Sender - source of the message
+Receiver - gets the message
+''',
+        quizTypes: {QuizType.identification, QuizType.flashcard},
+        targetCount: 6,
+        difficulty: 'medium',
+        preserveSourceWording: true,
+      );
+
+      final definitionRecords = preview.records
+          .where((record) => record.type == StructuredRecordType.termDefinition)
+          .toList(growable: false);
+
+      expect(definitionRecords.length, 2);
+      expect(
+        definitionRecords.map((record) => record.title).toSet(),
+        {'Sender', 'Receiver'},
+      );
+    });
+
+    test('generates from structured records even when parsed items are absent', () {
+      final preview = engine.buildPreviewSync(
+        sourceText: 'Communication - process of sharing information',
+        quizTypes: {QuizType.identification},
+        targetCount: 2,
+        difficulty: 'medium',
+        preserveSourceWording: true,
+      ).copyWith(items: const [], groups: const []);
+
+      final result = engine.generate(
+        preview: preview,
+        config: const SmartQuizGenerationConfig(
+          noteId: 99,
+          sourceText: 'Communication - process of sharing information',
+          targetCount: 2,
+          quizTypes: {QuizType.identification},
+          perTypeTargetCounts: {QuizType.identification: 2},
+          difficulty: 'medium',
+          sourceFile: null,
+          preserveSourceWording: true,
+        ),
+      );
+
+      expect(result.candidates, isNotEmpty);
+      expect(
+        result.candidates.first.traceability.metadata['record_id'],
+        isNotNull,
+      );
+      expect(
+        result.candidates.first.traceability.metadata['record_type'],
+        StructuredRecordType.termDefinition.id,
+      );
     });
 
     test(
@@ -371,23 +436,23 @@ Context - the situation around the message
         preserveSourceWording: true,
       );
 
-      final editedItem = preview.items.firstWhere(
-        (item) => item.isStructuredDefinition,
+      final editedRecord = preview.records.firstWhere(
+        (record) => record.type == StructuredRecordType.termDefinition,
       );
       final editedPreview = preview.copyWith(
-        items: preview.items
+        records: preview.records
             .map(
-              (item) => item.id == editedItem.id
-                  ? item.copyWith(
+              (record) => record.id == editedRecord.id
+                  ? record.copyWith(
                       title: 'Human communication',
-                      metadata: {
-                        ...item.metadata,
+                      fields: {
+                        ...record.fields,
                         'term': 'Human communication',
-                        'definition': item.content,
+                        'definition': record.content,
                         'primary_term': 'Human communication',
                       },
                     )
-                  : item,
+                  : record,
             )
             .toList(growable: false),
       );

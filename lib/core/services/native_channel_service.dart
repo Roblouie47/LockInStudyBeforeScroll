@@ -43,6 +43,11 @@ class NativeChannelService {
     return raw == true;
   }
 
+  static Future<bool> moveTaskToBack() async {
+    final raw = await _channel.invokeMethod<dynamic>('moveTaskToBack');
+    return raw == true;
+  }
+
   static Future<MonitoringDiagnosticsModel> getMonitoringDiagnostics() async {
     final raw =
         await _channel.invokeMethod<dynamic>('getMonitoringDiagnostics');

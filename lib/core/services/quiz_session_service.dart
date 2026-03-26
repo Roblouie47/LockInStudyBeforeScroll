@@ -3,6 +3,8 @@ import 'dart:math' as math;
 import '../models/models.dart';
 import '../models/quiz_type.dart';
 
+enum QuizRoundCompletionAction { showPracticeResults, unlock, offerRetry }
+
 class QuizSessionService {
   const QuizSessionService._();
 
@@ -46,5 +48,18 @@ class QuizSessionService {
       return false;
     }
     return quizType != QuizType.flashcard;
+  }
+
+  static QuizRoundCompletionAction completionAction({
+    required bool practiceMode,
+    required bool passed,
+  }) {
+    if (practiceMode) {
+      return QuizRoundCompletionAction.showPracticeResults;
+    }
+    if (passed) {
+      return QuizRoundCompletionAction.unlock;
+    }
+    return QuizRoundCompletionAction.offerRetry;
   }
 }

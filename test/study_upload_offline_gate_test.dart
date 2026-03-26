@@ -89,7 +89,7 @@ void main() {
   });
 
   testWidgets(
-    'quiz item count selection appears after preview review instead of step 3',
+    'preview review no longer shows the old available-item count picker',
     (tester) async {
       await tester.pumpWidget(
         MaterialApp(
@@ -158,8 +158,7 @@ Clarity - quality of being easy to understand
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Available quiz items'), findsOneWidget);
-      expect(find.textContaining('Up to '), findsWidgets);
+      expect(find.text('Available quiz items'), findsNothing);
       expect(
         find.widgetWithText(FilledButton, 'Watch ad to generate'),
         findsOneWidget,

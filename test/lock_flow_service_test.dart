@@ -56,6 +56,7 @@ void main() {
     );
     final args = Map<String, dynamic>.from(tempUnlockCall.arguments as Map);
     expect(args['packageName'], 'com.example.app');
+    expect((args['until'] as String).endsWith('Z'), isTrue);
 
     final until = DateTime.parse(args['until'] as String);
     final unlockWindow = until.difference(before).inMinutes;

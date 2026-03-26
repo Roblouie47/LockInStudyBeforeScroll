@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../../core/db/database_helper.dart';
 import '../../../core/models/models.dart';
 import '../../../core/models/quiz_type.dart';
+import '../../../core/services/locked_app_quiz_service.dart';
 import '../../../core/services/note_to_quiz_service.dart';
 import '../../../core/services/operational_event_service.dart';
 import '../../../core/services/quiz_action_ad_service.dart';
@@ -43,6 +44,7 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
 
   late StudyFileModel _currentFile;
   List<QuestionModel> _questions = const [];
+  LockedAppQuizScoreSummary _scoreSummary = LockedAppQuizScoreSummary.empty;
   QuizType? _selectedType;
   _QuestionSortMode _sortMode = _QuestionSortMode.quizType;
   String _difficulty = 'medium';
@@ -73,6 +75,9 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
   Future<void> _loadQuestions() async {
     setState(() => _loading = true);
     final rows = await _db.getQuestionsBySourceFile(_currentFile.fileName);
+    final scoreSummary = await LockedAppQuizService.loadSourceFileScoreSummary(
+      _currentFile.fileName,
+    );
     SourceFileQuizSetConfig? storedConfig;
     if (!_configLoaded) {
       storedConfig = await _configService.loadForFile(_currentFile);
@@ -89,6 +94,7 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
         : null;
     setState(() {
       _questions = rows;
+      _scoreSummary = scoreSummary;
       if (resolvedConfig != null) {
         _applyStoredConfig(resolvedConfig);
         _configLoaded = true;
@@ -598,6 +604,88 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
             icon: const Icon(Icons.add_circle_outline_rounded),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildScoreSummaryCard(BuildContext context) {
+    final theme = Theme.of(context);
+    final scoredTypes = studyQuizTypes()
+        .where((type) => _scoreSummary.scoreForType(type).attempted > 0)
+        .toList(growable: false);
+    final accuracyPercent = _scoreSummary.attempted <= 0
+        ? 0
+        : _scoreSummary.accuracyPercent.round();
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Score summary', style: theme.textTheme.titleMedium),
+            const SizedBox(height: 8),
+            Text(
+              'Review the total score and the per-type breakdown for this source file.',
+              style: theme.textTheme.bodySmall,
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                Chip(label: Text('Total score: $accuracyPercent%')),
+                Chip(label: Text('Correct: ${_scoreSummary.correct}')),
+                Chip(label: Text('Wrong: ${_scoreSummary.wrong}')),
+                Chip(label: Text('Attempts: ${_scoreSummary.attempted}')),
+              ],
+            ),
+            const SizedBox(height: 12),
+            if (scoredTypes.isEmpty)
+              Text(
+                'No locked-app quiz answers have been recorded for this source file yet.',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              )
+            else
+              ...scoredTypes.map((type) {
+                final summary = _scoreSummary.scoreForType(type);
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          type.label,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        '${summary.correct}/${summary.attempted}',
+                        style: theme.textTheme.labelLarge?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      SizedBox(
+                        width: 64,
+                        child: Text(
+                          '${summary.accuracyPercent.round()}%',
+                          textAlign: TextAlign.right,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              }),
+          ],
+        ),
       ),
     );
   }
@@ -1271,6 +1359,8 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
                             ),
                           ),
                         ),
+                        const SizedBox(height: 14),
+                        _buildScoreSummaryCard(context),
                         const SizedBox(height: 14),
                         Card(
                           child: Padding(

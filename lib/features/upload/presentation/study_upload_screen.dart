@@ -442,7 +442,7 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
         return 0;
       }
       if (stored == null) {
-        return available < 10 ? available : 10;
+        return available;
       }
       return stored.clamp(0, available);
     }
@@ -452,23 +452,8 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
     return stored.clamp(1, 100);
   }
 
-  void _setCountForQuizType(QuizType type, int value) {
-    final available = _availableQuizTypeCounts[type];
-    final clamped = available == null
-        ? value.clamp(1, 100)
-        : value.clamp(0, available);
-    setState(() {
-      _quizTypeQuestionCounts[type] = clamped;
-    });
-  }
-
   bool get _hasSelectedQuizItemCount =>
       _selectedQuizTypes.any((type) => _countForQuizType(type) > 0);
-
-  int get _selectedQuizItemTotal => _selectedQuizTypes.fold<int>(
-    0,
-    (sum, type) => sum + _countForQuizType(type),
-  );
 
   Future<Map<QuizType, int>> _buildAvailableQuizTypeCounts(
     SmartQuizPreview preview,
@@ -497,12 +482,7 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
       _availableQuizTypeCounts = normalized;
       for (final type in _selectedQuizTypes) {
         final available = normalized[type] ?? 0;
-        final stored = _quizTypeQuestionCounts[type];
-        _quizTypeQuestionCounts[type] = available <= 0
-            ? 0
-            : stored == null || stored <= 0
-            ? (available < 10 ? available : 10)
-            : stored.clamp(1, available);
+        _quizTypeQuestionCounts[type] = available <= 0 ? 0 : available;
       }
       return;
     }
@@ -510,12 +490,7 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
       _availableQuizTypeCounts = normalized;
       for (final type in _selectedQuizTypes) {
         final available = normalized[type] ?? 0;
-        final stored = _quizTypeQuestionCounts[type];
-        _quizTypeQuestionCounts[type] = available <= 0
-            ? 0
-            : stored == null || stored <= 0
-            ? (available < 10 ? available : 10)
-            : stored.clamp(1, available);
+        _quizTypeQuestionCounts[type] = available <= 0 ? 0 : available;
       }
     });
   }
@@ -1000,6 +975,49 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
     });
   }
 
+  Future<void> _saveGeneratedSourceFileQuizSetConfig({
+    required String sourceFileName,
+    required String difficulty,
+    required Set<QuizType> requestedQuizTypes,
+    required Map<QuizType, int> requestedTypeCounts,
+  }) async {
+    final files = await _db.getStudyFiles();
+    final file = files.firstWhere(
+      (entry) =>
+          entry.fileName.trim().toLowerCase() ==
+          sourceFileName.trim().toLowerCase(),
+      orElse: () => StudyFileModel(
+        fileName: '',
+        fileType: '',
+        extractedText: '',
+        createdAt: DateTime.now(),
+      ),
+    );
+    if ((file.id == null) || file.fileName.trim().isEmpty) {
+      return;
+    }
+
+    final questions = await _db.getQuestionsBySourceFile(file.fileName);
+    final normalizedTypes = requestedQuizTypes.isEmpty
+        ? questions.map(inferQuizType).toSet()
+        : requestedQuizTypes;
+    final normalizedCounts = _sourceFileQuizSetConfigService
+        .normalizeQuestionCountByType(
+          quizTypes: normalizedTypes,
+          rawCounts: requestedTypeCounts,
+          questions: questions,
+        );
+
+    await _sourceFileQuizSetConfigService.saveForFile(
+      file,
+      SourceFileQuizSetConfig(
+        difficulty: difficulty,
+        quizTypes: normalizedTypes,
+        questionCountByType: normalizedCounts,
+      ),
+    );
+  }
+
   SourceFileQuizSetConfig? _configForFile(StudyFileModel file) {
     final fileId = file.id;
     if (fileId == null) {
@@ -1435,7 +1453,7 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
         _preparedPreview = reviewed;
         _previewReviewed = true;
         _setupStatus =
-            'Preview confirmed. Choose how many items to include per quiz type.';
+            'Preview confirmed. Generate now, then fine-tune locked app quiz counts in Locked Apps.';
       });
       _applyAvailableQuizTypeCounts(availableCounts);
       return true;
@@ -1724,7 +1742,7 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
                       const SizedBox(height: 2),
                       Text(
                         _previewReviewed
-                            ? 'Your preview is ready. Reopen it anytime to fix terms or groups, then choose how many items to include.'
+                            ? 'Your preview is ready. Reopen it anytime to fix terms or generated quiz items before saving.'
                             : 'Review terms, facts, and groups before final generation.',
                         style: theme.textTheme.bodySmall,
                       ),
@@ -1746,8 +1764,6 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
                   _ModeHintChip(
                     label: 'Estimate: ${preview.estimatedQuestionCount}',
                   ),
-                  if (_availableQuizTypeCounts.isNotEmpty)
-                    _ModeHintChip(label: 'Selected: $_selectedQuizItemTotal'),
                 ],
               ),
             ],
@@ -1770,151 +1786,6 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
                   minimumSize: const Size(0, _buttonHeight),
                 ),
               ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildAvailableQuizTypeCountsCard(
-    ThemeData theme, {
-    VoidCallback? onUiChanged,
-  }) {
-    if (!_previewReviewed || _selectedQuizTypes.isEmpty) {
-      return const SizedBox.shrink();
-    }
-
-    return Card(
-      margin: EdgeInsets.zero,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(_cardRadius),
-        side: BorderSide(color: theme.colorScheme.outlineVariant),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.secondaryContainer,
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Icon(
-                    Icons.tune_rounded,
-                    color: theme.colorScheme.onSecondaryContainer,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Available quiz items',
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        'The preview found the safe maximum for each selected quiz type. Choose how many items to include.',
-                        style: theme.textTheme.bodySmall,
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Column(
-              children: _selectedQuizTypes.toList(growable: false).map((type) {
-                final available = _availableQuizTypeCounts[type] ?? 0;
-                final current = _countForQuizType(type);
-                final availabilityLabel = available > 0
-                    ? 'Up to $available'
-                    : 'No safe items found yet';
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Card(
-                    margin: EdgeInsets.zero,
-                    elevation: 0,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(_cardRadius),
-                      side: BorderSide(color: theme.colorScheme.outlineVariant),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 8,
-                      ),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  type.label,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  availabilityLabel,
-                                  style: theme.textTheme.bodySmall,
-                                ),
-                              ],
-                            ),
-                          ),
-                          IconButton(
-                            tooltip: 'Decrease',
-                            onPressed: current > 0
-                                ? () {
-                                    _setCountForQuizType(type, current - 1);
-                                    onUiChanged?.call();
-                                  }
-                                : null,
-                            icon: const Icon(
-                              Icons.remove_circle_outline_rounded,
-                            ),
-                          ),
-                          SizedBox(
-                            width: 46,
-                            child: Text(
-                              '$current',
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                          IconButton(
-                            tooltip: 'Increase',
-                            onPressed: current < available
-                                ? () {
-                                    _setCountForQuizType(type, current + 1);
-                                    onUiChanged?.call();
-                                  }
-                                : null,
-                            icon: const Icon(Icons.add_circle_outline_rounded),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                );
-              }).toList(),
-            ),
-            Text(
-              _hasSelectedQuizItemCount
-                  ? 'Selected total: $_selectedQuizItemTotal items'
-                  : 'Choose at least one available item before generating.',
-              style: theme.textTheme.bodySmall,
             ),
           ],
         ),
@@ -2106,12 +1977,12 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
       if (mounted) {
         setState(() {
           _setupStatus =
-              'Preview confirmed. Choose how many items to include per quiz type.';
+              'Preview confirmed. Generate now, then customize locked app quiz counts later in Locked Apps.';
         });
         ModernToast.show(
           context,
           message:
-              'Preview ready. Choose your item counts, then generate the quiz.',
+              'Preview ready. Generate now, then fine-tune locked app quiz counts in Locked Apps.',
           type: ToastType.info,
         );
       }
@@ -2171,7 +2042,8 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
       if (mounted) {
         ModernToast.show(
           context,
-          message: 'Choose at least one available item before generating.',
+          message:
+              'No reliable quiz items are ready for the selected quiz types yet. Review the content or choose different quiz types.',
           type: ToastType.warning,
         );
       }
@@ -2344,6 +2216,14 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
 
     final steps = <String, Future<void> Function()>{
       'mark_generated': OnboardingService.markGenerated,
+      if (sourceFileName != null && sourceFileName.trim().isNotEmpty)
+        'save_source_file_quiz_set_config': () =>
+            _saveGeneratedSourceFileQuizSetConfig(
+              sourceFileName: sourceFileName,
+              difficulty: _difficulty,
+              requestedQuizTypes: requestedQuizTypes,
+              requestedTypeCounts: requestedTypeCounts,
+            ),
       'sync_queue': () => _sync.enqueueChange(
         entityType: 'quiz_generation',
         action: 'create',
@@ -2705,7 +2585,7 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
       case _createStepContent:
         return _titleInputReady &&
             _sourceInputReady &&
-            (!_previewReviewed || _hasSelectedQuizItemCount);
+            (!_previewReviewed || _selectedQuizTypes.isNotEmpty);
       default:
         return false;
     }
@@ -2725,8 +2605,8 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
           _setupStatus = 'Step 3: Select one or more quiz types.';
         } else if (_createQuizStep == _createStepContent) {
           _setupStatus = _usesOfflineExtraction
-              ? 'Step 4: Extract content, review exact lines, choose counts, then generate the offline quiz.'
-              : 'Step 4: Upload, review, choose counts, and generate.';
+              ? 'Step 4: Extract content, review exact lines, then generate the offline quiz.'
+              : 'Step 4: Upload, review, and generate.';
         }
       });
       return false;
@@ -2737,10 +2617,11 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
       return false;
     }
 
-    if (!_hasSelectedQuizItemCount) {
+    if (!_selectedQuizTypes.any((type) => _countForQuizType(type) > 0)) {
       ModernToast.show(
         context,
-        message: 'Choose at least one available item before generating.',
+        message:
+            'No reliable quiz items are ready for the selected quiz types yet. Review the content or choose different quiz types.',
         type: ToastType.warning,
       );
       return false;
@@ -3199,15 +3080,11 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
         _buildGenerationModeCard(theme),
         const SizedBox(height: 10),
         _buildPreviewCard(theme),
-        if (_previewReviewed) ...[
-          const SizedBox(height: 10),
-          _buildAvailableQuizTypeCountsCard(theme, onUiChanged: onUiChanged),
-        ],
         const SizedBox(height: 10),
         Text(
           _usesOfflineExtraction
-              ? 'Upload a file or type notes. Offline mode reads exact lines, bullets, and definition patterns, then shows the safe item limits per quiz type.'
-              : 'Upload a file or type notes, then review the safe item limits for each quiz type.',
+              ? 'Upload a file or type notes. Offline mode reads exact lines, bullets, and definition patterns, then prepares the cleanest reliable quiz set it can from the reviewed content.'
+              : 'Upload a file or type notes, then review the generated quiz content before saving.',
           style: theme.textTheme.bodySmall,
         ),
         const SizedBox(height: 8),

@@ -1,3 +1,5 @@
+import '../models/quiz_type.dart';
+
 enum ParsedContentType {
   termDefinition,
   bulletTermDefinition,
@@ -430,6 +432,231 @@ class SmartQuizValidationResult {
   final SmartQuizCandidate? correctedCandidate;
 }
 
+enum StructuredRecordType {
+  termDefinition,
+  questionAnswer,
+  conceptExample,
+  categoryItems,
+  statementTruth,
+  promptKeyPoints,
+  matchingPairs,
+}
+
+extension StructuredRecordTypeX on StructuredRecordType {
+  String get id {
+    switch (this) {
+      case StructuredRecordType.termDefinition:
+        return 'term_definition';
+      case StructuredRecordType.questionAnswer:
+        return 'question_answer';
+      case StructuredRecordType.conceptExample:
+        return 'concept_example';
+      case StructuredRecordType.categoryItems:
+        return 'category_items';
+      case StructuredRecordType.statementTruth:
+        return 'statement_truth';
+      case StructuredRecordType.promptKeyPoints:
+        return 'prompt_key_points';
+      case StructuredRecordType.matchingPairs:
+        return 'matching_pairs';
+    }
+  }
+
+  String get label {
+    switch (this) {
+      case StructuredRecordType.termDefinition:
+        return 'Term / Definition';
+      case StructuredRecordType.questionAnswer:
+        return 'Question / Answer';
+      case StructuredRecordType.conceptExample:
+        return 'Concept / Example';
+      case StructuredRecordType.categoryItems:
+        return 'Category / Items';
+      case StructuredRecordType.statementTruth:
+        return 'Statement / Truth';
+      case StructuredRecordType.promptKeyPoints:
+        return 'Prompt / Key Points';
+      case StructuredRecordType.matchingPairs:
+        return 'Pair A / Pair B';
+    }
+  }
+
+  List<QuizType> get supportedQuizTypes {
+    switch (this) {
+      case StructuredRecordType.termDefinition:
+        return const <QuizType>[
+          QuizType.identification,
+          QuizType.flashcard,
+          QuizType.fillInTheBlanks,
+          QuizType.multipleChoice,
+          QuizType.evaluation,
+          QuizType.trueFalse,
+        ];
+      case StructuredRecordType.questionAnswer:
+        return const <QuizType>[
+          QuizType.flashcard,
+          QuizType.identification,
+          QuizType.evaluation,
+          QuizType.multipleChoice,
+          QuizType.fillInTheBlanks,
+          QuizType.trueFalse,
+        ];
+      case StructuredRecordType.conceptExample:
+        return const <QuizType>[
+          QuizType.matching,
+          QuizType.multipleChoice,
+          QuizType.flashcard,
+          QuizType.identification,
+          QuizType.fillInTheBlanks,
+          QuizType.trueFalse,
+        ];
+      case StructuredRecordType.categoryItems:
+        return const <QuizType>[
+          QuizType.multipleResponse,
+          QuizType.matching,
+          QuizType.fillInTheBlanks,
+          QuizType.identification,
+          QuizType.flashcard,
+        ];
+      case StructuredRecordType.statementTruth:
+        return const <QuizType>[
+          QuizType.trueFalse,
+          QuizType.fillInTheBlanks,
+          QuizType.identification,
+          QuizType.multipleChoice,
+          QuizType.flashcard,
+          QuizType.evaluation,
+        ];
+      case StructuredRecordType.promptKeyPoints:
+        return const <QuizType>[
+          QuizType.evaluation,
+          QuizType.flashcard,
+        ];
+      case StructuredRecordType.matchingPairs:
+        return const <QuizType>[
+          QuizType.matching,
+          QuizType.multipleChoice,
+        ];
+    }
+  }
+
+  static StructuredRecordType fromId(String value) {
+    final normalized = value.trim().toLowerCase();
+    for (final type in StructuredRecordType.values) {
+      if (type.id == normalized) {
+        return type;
+      }
+    }
+    return StructuredRecordType.statementTruth;
+  }
+}
+
+class StructuredQuizRecord {
+  const StructuredQuizRecord({
+    required this.id,
+    required this.sourceRaw,
+    required this.sourceIndex,
+    required this.type,
+    required this.title,
+    required this.content,
+    required this.confidence,
+    this.groupId,
+    this.sourceItemIds = const <String>[],
+    this.fields = const <String, Object?>{},
+    this.metadata = const <String, Object?>{},
+    this.isEnabled = true,
+  });
+
+  final String id;
+  final String sourceRaw;
+  final int sourceIndex;
+  final StructuredRecordType type;
+  final String title;
+  final String content;
+  final double confidence;
+  final String? groupId;
+  final List<String> sourceItemIds;
+  final Map<String, Object?> fields;
+  final Map<String, Object?> metadata;
+  final bool isEnabled;
+
+  List<QuizType> get supportedQuizTypes => type.supportedQuizTypes;
+
+  StructuredQuizRecord copyWith({
+    String? id,
+    String? sourceRaw,
+    int? sourceIndex,
+    StructuredRecordType? type,
+    String? title,
+    String? content,
+    double? confidence,
+    String? groupId,
+    List<String>? sourceItemIds,
+    Map<String, Object?>? fields,
+    Map<String, Object?>? metadata,
+    bool? isEnabled,
+    bool clearGroupId = false,
+  }) {
+    return StructuredQuizRecord(
+      id: id ?? this.id,
+      sourceRaw: sourceRaw ?? this.sourceRaw,
+      sourceIndex: sourceIndex ?? this.sourceIndex,
+      type: type ?? this.type,
+      title: title ?? this.title,
+      content: content ?? this.content,
+      confidence: confidence ?? this.confidence,
+      groupId: clearGroupId ? null : (groupId ?? this.groupId),
+      sourceItemIds: sourceItemIds ?? this.sourceItemIds,
+      fields: fields ?? this.fields,
+      metadata: metadata ?? this.metadata,
+      isEnabled: isEnabled ?? this.isEnabled,
+    );
+  }
+
+  Map<String, Object?> toMap() {
+    return {
+      'id': id,
+      'source_raw': sourceRaw,
+      'source_index': sourceIndex,
+      'type': type.id,
+      'title': title,
+      'content': content,
+      'confidence': confidence,
+      'group_id': groupId,
+      'source_item_ids': sourceItemIds,
+      'fields': fields,
+      'metadata': metadata,
+      'is_enabled': isEnabled,
+    };
+  }
+
+  factory StructuredQuizRecord.fromMap(Map<String, Object?> map) {
+    return StructuredQuizRecord(
+      id: (map['id'] as String?) ?? '',
+      sourceRaw: (map['source_raw'] as String?) ?? '',
+      sourceIndex: (map['source_index'] as num?)?.toInt() ?? 0,
+      type: StructuredRecordTypeX.fromId((map['type'] as String?) ?? ''),
+      title: (map['title'] as String?) ?? '',
+      content: (map['content'] as String?) ?? '',
+      confidence: ((map['confidence'] as num?)?.toDouble() ?? 0.0).clamp(
+        0.0,
+        1.0,
+      ),
+      groupId: map['group_id'] as String?,
+      sourceItemIds: ((map['source_item_ids'] as List?) ?? const <Object?>[])
+          .whereType<String>()
+          .toList(growable: false),
+      fields: Map<String, Object?>.from(
+        (map['fields'] as Map?) ?? const <String, Object?>{},
+      ),
+      metadata: Map<String, Object?>.from(
+        (map['metadata'] as Map?) ?? const <String, Object?>{},
+      ),
+      isEnabled: map['is_enabled'] as bool? ?? true,
+    );
+  }
+}
+
 class SmartQuizPreview {
   const SmartQuizPreview({
     required this.fingerprint,
@@ -437,6 +664,7 @@ class SmartQuizPreview {
     required this.normalizedText,
     required this.items,
     required this.groups,
+    this.records = const <StructuredQuizRecord>[],
     required this.estimatedQuestionCount,
     required this.averageConfidence,
     this.metadata = const <String, Object?>{},
@@ -447,6 +675,7 @@ class SmartQuizPreview {
   final String normalizedText;
   final List<ParsedContentItem> items;
   final List<TopicGroup> groups;
+  final List<StructuredQuizRecord> records;
   final int estimatedQuestionCount;
   final double averageConfidence;
   final Map<String, Object?> metadata;
@@ -462,12 +691,16 @@ class SmartQuizPreview {
   List<ParsedContentItem> get enabledItems =>
       items.where((item) => item.isEnabled).toList(growable: false);
 
+  List<StructuredQuizRecord> get enabledRecords =>
+      records.where((record) => record.isEnabled).toList(growable: false);
+
   SmartQuizPreview copyWith({
     String? fingerprint,
     String? rawText,
     String? normalizedText,
     List<ParsedContentItem>? items,
     List<TopicGroup>? groups,
+    List<StructuredQuizRecord>? records,
     int? estimatedQuestionCount,
     double? averageConfidence,
     Map<String, Object?>? metadata,
@@ -478,6 +711,7 @@ class SmartQuizPreview {
       normalizedText: normalizedText ?? this.normalizedText,
       items: items ?? this.items,
       groups: groups ?? this.groups,
+      records: records ?? this.records,
       estimatedQuestionCount: estimatedQuestionCount ?? this.estimatedQuestionCount,
       averageConfidence: averageConfidence ?? this.averageConfidence,
       metadata: metadata ?? this.metadata,
@@ -491,6 +725,9 @@ class SmartQuizPreview {
       'normalized_text': normalizedText,
       'items': items.map((item) => item.toMap()).toList(growable: false),
       'groups': groups.map((group) => group.toMap()).toList(growable: false),
+      'records': records
+          .map((record) => record.toMap())
+          .toList(growable: false),
       'estimated_question_count': estimatedQuestionCount,
       'average_confidence': averageConfidence,
       'metadata': metadata,
@@ -509,6 +746,13 @@ class SmartQuizPreview {
       groups: ((map['groups'] as List?) ?? const <Object?>[])
           .whereType<Map>()
           .map((group) => TopicGroup.fromMap(Map<String, Object?>.from(group)))
+          .toList(growable: false),
+      records: ((map['records'] as List?) ?? const <Object?>[])
+          .whereType<Map>()
+          .map(
+            (record) =>
+                StructuredQuizRecord.fromMap(Map<String, Object?>.from(record)),
+          )
           .toList(growable: false),
       estimatedQuestionCount:
           (map['estimated_question_count'] as num?)?.toInt() ?? 0,

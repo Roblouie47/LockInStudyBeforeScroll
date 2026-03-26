@@ -176,6 +176,9 @@ class MainActivity : FlutterActivity() {
                         }
                         result.success(AppLaunchHelper.launchPackage(this, packageName))
                     }
+                    "moveTaskToBack" -> {
+                        result.success(moveTaskToBack(true))
+                    }
                     "getMonitoringDiagnostics" -> {
                         result.success(MonitoringDiagnostics.snapshot(this))
                     }

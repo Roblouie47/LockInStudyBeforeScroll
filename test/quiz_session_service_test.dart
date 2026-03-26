@@ -91,4 +91,36 @@ void main() {
       );
     });
   });
+
+  group('QuizSessionService.completionAction', () {
+    test('unlocks immediately after a passing locked-app round', () {
+      expect(
+        QuizSessionService.completionAction(
+          practiceMode: false,
+          passed: true,
+        ),
+        QuizRoundCompletionAction.unlock,
+      );
+    });
+
+    test('offers retry only after a failed locked-app round', () {
+      expect(
+        QuizSessionService.completionAction(
+          practiceMode: false,
+          passed: false,
+        ),
+        QuizRoundCompletionAction.offerRetry,
+      );
+    });
+
+    test('keeps practice sessions on the practice-results path', () {
+      expect(
+        QuizSessionService.completionAction(
+          practiceMode: true,
+          passed: true,
+        ),
+        QuizRoundCompletionAction.showPracticeResults,
+      );
+    });
+  });
 }

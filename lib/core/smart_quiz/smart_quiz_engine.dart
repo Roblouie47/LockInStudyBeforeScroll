@@ -34,12 +34,14 @@ class SmartQuizEngine {
     : _normalizer = const _TextNormalizer(),
       _parser = const _ContentParser(),
       _grouper = const _ContextGrouper(),
+      _recordBuilder = const _StructuredRecordBuilder(),
       _phraseVariation = const _PhraseVariationLayer(),
       _validator = const _QuizValidator();
 
   final _TextNormalizer _normalizer;
   final _ContentParser _parser;
   final _ContextGrouper _grouper;
+  final _StructuredRecordBuilder _recordBuilder;
   final _PhraseVariationLayer _phraseVariation;
   final _QuizValidator _validator;
 
@@ -54,16 +56,15 @@ class SmartQuizEngine {
     final fingerprint = _fingerprint(sourceText);
     if (!forceRefresh) {
       final cached = await SmartQuizPreviewCacheService.read(fingerprint);
-      if (cached != null) {
+      if (cached != null && cached.records.isNotEmpty) {
         return cached.copyWith(
-          estimatedQuestionCount: _estimateQuestionCount(
-            items: cached.items,
-            groups: cached.groups,
+          estimatedQuestionCount: _estimateQuestionCountFromRecords(
+            records: cached.records,
             quizTypes: quizTypes,
             targetCount: targetCount,
             difficulty: difficulty,
           ),
-          averageConfidence: _averageConfidence(cached.items),
+          averageConfidence: _averageRecordConfidence(cached.records),
           metadata: {
             ...cached.metadata,
             'difficulty': difficulty,
@@ -99,25 +100,27 @@ class SmartQuizEngine {
     );
     final parsed = _parser.parse(normalized.lines);
     final grouped = _grouper.group(items: parsed, lines: normalized.lines);
+    final records = _recordBuilder.build(items: grouped.items, groups: grouped.groups);
     final preview = SmartQuizPreview(
       fingerprint: fingerprint,
       rawText: sourceText,
       normalizedText: normalized.normalizedText,
       items: grouped.items,
       groups: grouped.groups,
-      estimatedQuestionCount: _estimateQuestionCount(
-        items: grouped.items,
-        groups: grouped.groups,
+      records: records,
+      estimatedQuestionCount: _estimateQuestionCountFromRecords(
+        records: records,
         quizTypes: quizTypes,
         targetCount: targetCount,
         difficulty: difficulty,
       ),
-      averageConfidence: _averageConfidence(grouped.items),
+      averageConfidence: _averageRecordConfidence(records),
       metadata: {
         'difficulty': difficulty,
         'quiz_type_ids': quizTypes.map((type) => type.id).toList(),
         'preserve_source_wording': preserveSourceWording,
         'line_count': normalized.lines.length,
+        'record_count': records.length,
       },
     );
     return preview;
@@ -127,17 +130,22 @@ class SmartQuizEngine {
     required SmartQuizPreview preview,
     required SmartQuizGenerationConfig config,
   }) {
-    final activeGroups = preview.groups
-        .where((group) => group.isConfirmed)
-        .toList(growable: false);
-    final activeItems = preview.items
-        .where((item) => item.isEnabled)
-        .map(
-          (item) => activeGroups.any((group) => group.id == item.groupId)
-              ? item
-              : item.copyWith(clearGroupId: true),
-        )
-        .toList(growable: false);
+    final records = preview.records.isNotEmpty
+        ? preview.records
+        : _recordBuilder.build(items: preview.items, groups: preview.groups);
+    final activeRecords = records
+        .where((record) => record.isEnabled)
+        .toList(growable: false)
+      ..sort((left, right) {
+        final confidence = right.confidence.compareTo(left.confidence);
+        if (confidence != 0) {
+          return confidence;
+        }
+        return left.sourceIndex.compareTo(right.sourceIndex);
+      });
+    final structured = _recordBuilder.materialize(activeRecords);
+    final activeGroups = structured.groups;
+    final activeItems = structured.items;
 
     final profile = _buildProfile(
       items: activeItems,
@@ -296,6 +304,13 @@ class SmartQuizEngine {
             : activeGroups.firstWhereOrNull(
                 (candidate) => candidate.id == item.groupId,
               );
+        if (!_supportsQuizTypeForSource(
+          item: item,
+          group: group,
+          requestedType: type,
+        )) {
+          continue;
+        }
         final candidate = _buildCandidateForItem(
           item: item,
           group: group,
@@ -329,14 +344,14 @@ class SmartQuizEngine {
 
     return SmartQuizGenerationResult(
       preview: preview.copyWith(
-        estimatedQuestionCount: _estimateQuestionCount(
-          items: activeItems,
-          groups: activeGroups,
+        records: records,
+        estimatedQuestionCount: _estimateQuestionCountFromRecords(
+          records: activeRecords,
           quizTypes: config.quizTypes,
           targetCount: config.targetCount,
           difficulty: config.difficulty,
         ),
-        averageConfidence: _averageConfidence(activeItems),
+        averageConfidence: _averageRecordConfidence(activeRecords),
       ),
       candidates: finalCandidates,
       discardedCount: discardedCount,
@@ -1170,6 +1185,13 @@ class SmartQuizEngine {
     final candidates = <SmartQuizCandidate>[];
     for (final item in items) {
       final group = item.groupId == null ? null : groupMap[item.groupId];
+      if (!_supportsQuizTypeForSource(
+        item: item,
+        group: group,
+        requestedType: QuizType.trueFalse,
+      )) {
+        continue;
+      }
       candidates.addAll(
         _buildTrueFalseVariantsForItem(
           item: item,
@@ -1241,6 +1263,7 @@ class SmartQuizEngine {
       case ParsedContentType.factualStatement:
       case ParsedContentType.questionAnswer:
         final statement = item.displayContent.trim();
+        final truthValue = item.metadata['truth_value'] as bool? ?? true;
         if (statement.length < 10) {
           return const <SmartQuizCandidate>[];
         }
@@ -1253,7 +1276,7 @@ class SmartQuizEngine {
           item: item,
           question: 'True or False: $statement',
           options: const ['True', 'False'],
-          answer: 'True',
+          answer: truthValue ? 'True' : 'False',
           difficulty: config.difficulty,
           questionTypeId: QuizType.trueFalse.id,
           confidence: item.confidence.clamp(0.0, 1.0),
@@ -1263,7 +1286,7 @@ class SmartQuizEngine {
         if (trueCandidate != null) {
           candidates.add(trueCandidate);
         }
-        if (falseVariant != null && falseVariant.trim().isNotEmpty) {
+        if (truthValue && falseVariant != null && falseVariant.trim().isNotEmpty) {
           final falseCandidate = _candidate(
             item: item,
             question: 'True or False: $falseVariant',
@@ -1538,6 +1561,9 @@ class SmartQuizEngine {
     for (final group in groups.where(
       (group) => group.itemIds.length >= 3 && group.confidence >= 0.64,
     )) {
+      if (!_groupSupportsQuizType(group, QuizType.matching)) {
+        continue;
+      }
       final groupItems = group.itemIds
           .map((id) => itemMap[id])
           .whereType<ParsedContentItem>()
@@ -1595,6 +1621,13 @@ class SmartQuizEngine {
 
     final globalDefinitionPairs = items
         .where((item) => item.isStructuredDefinition && item.confidence >= 0.58)
+        .where(
+          (item) => _supportsQuizTypeForSource(
+            item: item,
+            group: item.groupId == null ? null : groups.firstWhereOrNull((group) => group.id == item.groupId),
+            requestedType: QuizType.matching,
+          ),
+        )
         .map((item) {
           final term = ((item.metadata['term'] as String?) ?? item.title)
               .trim();
@@ -1629,6 +1662,9 @@ class SmartQuizEngine {
     for (final group in groups.where(
       (group) => group.itemIds.length >= 3 && group.confidence >= 0.6,
     )) {
+      if (!_groupSupportsQuizType(group, QuizType.multipleResponse)) {
+        continue;
+      }
       final members = group.itemIds
           .map((id) => itemMap[id])
           .whereType<ParsedContentItem>()
@@ -1949,6 +1985,17 @@ class SmartQuizEngine {
     required Map<String, Object?> metadata,
   }) {
     final quizType = QuizTypeX.fromId(questionTypeId);
+    final recordTraceMetadata = <String, Object?>{
+      if (item.metadata['record_id'] != null) 'record_id': item.metadata['record_id'],
+      if (item.metadata['record_type'] != null)
+        'record_type': item.metadata['record_type'],
+      if (item.metadata['record_group_id'] != null)
+        'record_group_id': item.metadata['record_group_id'],
+    };
+    final mergedMetadata = <String, Object?>{
+      ...recordTraceMetadata,
+      ...metadata,
+    };
     final finalOptions = options
         .map((option) => option.trim())
         .where((option) => option.isNotEmpty)
@@ -1987,9 +2034,9 @@ class SmartQuizEngine {
         parserType: item.type.id,
         confidenceScore: item.confidence,
         groupId: item.groupId,
-        metadata: metadata,
+        metadata: mergedMetadata,
       ),
-      metadata: metadata,
+      metadata: mergedMetadata,
     );
   }
 
@@ -2476,46 +2523,76 @@ class SmartQuizEngine {
         .length;
   }
 
-  int _estimateQuestionCount({
-    required List<ParsedContentItem> items,
-    required List<TopicGroup> groups,
+  bool _supportsQuizTypeForSource({
+    required ParsedContentItem item,
+    required TopicGroup? group,
+    required QuizType requestedType,
+  }) {
+    final itemSupported = _supportedQuizTypeIds(item.metadata);
+    if (itemSupported != null && !itemSupported.contains(requestedType.id)) {
+      return false;
+    }
+    if (group != null) {
+      final groupSupported = _supportedQuizTypeIds(group.metadata);
+      if (groupSupported != null && !groupSupported.contains(requestedType.id)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool _groupSupportsQuizType(TopicGroup group, QuizType requestedType) {
+    final supported = _supportedQuizTypeIds(group.metadata);
+    return supported == null || supported.contains(requestedType.id);
+  }
+
+  Set<String>? _supportedQuizTypeIds(Map<String, Object?> metadata) {
+    final raw = metadata['record_supported_quiz_type_ids'];
+    if (raw is! List) {
+      return null;
+    }
+    final values = raw
+        .map((value) => '$value'.trim())
+        .where((value) => value.isNotEmpty)
+        .toSet();
+    return values.isEmpty ? null : values;
+  }
+
+  int _estimateQuestionCountFromRecords({
+    required List<StructuredQuizRecord> records,
     required Set<QuizType> quizTypes,
     required int targetCount,
     required String difficulty,
   }) {
     final selected = quizTypes.isEmpty ? allQuizTypes() : quizTypes;
-    final definitionItems = items
-        .where((item) => item.isStructuredDefinition)
+    final enabledRecords = records.where((record) => record.isEnabled).toList(
+      growable: false,
+    );
+    final definitionItems = enabledRecords
+        .where((record) => record.type == StructuredRecordType.termDefinition)
         .length;
-    final factualItems = items
-        .where((item) => item.type == ParsedContentType.factualStatement)
+    final factualItems = enabledRecords
+        .where((record) => record.type == StructuredRecordType.statementTruth)
         .length;
-    final questionAnswerItems = items
-        .where((item) => item.type == ParsedContentType.questionAnswer)
+    final questionAnswerItems = enabledRecords
+        .where((record) => record.type == StructuredRecordType.questionAnswer)
         .length;
-    final exampleItems = items
-        .where((item) => item.type == ParsedContentType.exampleBased)
+    final exampleItems = enabledRecords
+        .where((record) => record.type == StructuredRecordType.conceptExample)
         .length;
-    final compareItems = items
-        .where((item) => item.type == ParsedContentType.compareContrast)
+    final promptItems = enabledRecords
+        .where((record) => record.type == StructuredRecordType.promptKeyPoints)
         .length;
-    final groupedItems = items
-        .where(
-          (item) =>
-              item.type == ParsedContentType.groupedItem ||
-              item.type == ParsedContentType.enumerationItem,
-        )
+    final groupedItems = enabledRecords
+        .where((record) => record.type == StructuredRecordType.categoryItems)
         .length;
-    final confirmedGroups = groups
-        .where((group) => group.isConfirmed && group.itemIds.length >= 2)
-        .length;
-    final multiResponseGroups = groups
-        .where((group) => group.isConfirmed && group.itemIds.length >= 3)
+    final matchingPairs = enabledRecords
+        .where((record) => record.type == StructuredRecordType.matchingPairs)
         .length;
     final recognitionPool =
         definitionItems + factualItems + questionAnswerItems + exampleItems;
     final analysisPool =
-        factualItems + questionAnswerItems + exampleItems + compareItems;
+        factualItems + questionAnswerItems + exampleItems + promptItems;
     var estimate = 0;
     for (final type in selected) {
       switch (type) {
@@ -2529,32 +2606,31 @@ class SmartQuizEngine {
               factualItems +
               questionAnswerItems +
               exampleItems +
-              compareItems +
+              promptItems +
               groupedItems;
           break;
         case QuizType.evaluation:
-          estimate += analysisPool + confirmedGroups;
+          estimate += analysisPool + groupedItems;
           break;
         case QuizType.flashcard:
           estimate += recognitionPool + groupedItems;
           break;
         case QuizType.matching:
-          final pairPool = definitionItems + questionAnswerItems + exampleItems;
-          estimate += pairPool >= 3
-              ? math.max(1, pairPool)
-              : confirmedGroups > 0
-              ? 1
+          estimate += matchingPairs > 0
+              ? math.max(1, matchingPairs * 2)
+              : groupedItems > 0
+              ? groupedItems
               : 0;
           break;
         case QuizType.trueFalse:
           estimate += difficulty == 'exact'
               ? recognitionPool * 2
-              : math.min((recognitionPool * 2) + compareItems, targetCount * 2);
+              : math.min((recognitionPool * 2) + promptItems, targetCount * 2);
           break;
         case QuizType.multipleResponse:
-          estimate += multiResponseGroups > 0
-              ? multiResponseGroups * 3
-              : groupedItems >= 3
+          estimate += groupedItems > 0
+              ? groupedItems * 3
+              : matchingPairs >= 1
               ? 1
               : 0;
           break;
@@ -2564,6 +2640,17 @@ class SmartQuizEngine {
       estimate = math.min(recognitionPool, math.max(1, targetCount));
     }
     return estimate.clamp(0, targetCount * 2);
+  }
+
+  double _averageRecordConfidence(List<StructuredQuizRecord> records) {
+    if (records.isEmpty) {
+      return 0.0;
+    }
+    final total = records.fold<double>(
+      0,
+      (sum, record) => sum + record.confidence,
+    );
+    return total / records.length;
   }
 
   double _averageConfidence(List<ParsedContentItem> items) {
@@ -2614,6 +2701,814 @@ class _GroupingResult {
 
   final List<ParsedContentItem> items;
   final List<TopicGroup> groups;
+}
+
+class _StructuredMaterialization {
+  const _StructuredMaterialization({
+    required this.items,
+    required this.groups,
+  });
+
+  final List<ParsedContentItem> items;
+  final List<TopicGroup> groups;
+}
+
+class _StructuredRecordBuilder {
+  const _StructuredRecordBuilder();
+
+  List<StructuredQuizRecord> build({
+    required List<ParsedContentItem> items,
+    required List<TopicGroup> groups,
+  }) {
+    final itemMap = {for (final item in items) item.id: item};
+    final records = <StructuredQuizRecord>[];
+
+    for (final item in items.where((candidate) => candidate.isEnabled)) {
+      final baseRecord = _recordFromItem(item);
+      if (baseRecord != null) {
+        records.add(baseRecord);
+      }
+      final promptRecord = _promptRecordFromItem(item);
+      if (promptRecord != null) {
+        records.add(promptRecord);
+      }
+    }
+
+    for (final group in groups.where((candidate) => candidate.isConfirmed)) {
+      final categoryRecord = _recordFromGroup(group, itemMap);
+      if (categoryRecord != null) {
+        records.add(categoryRecord);
+      }
+      final matchingRecord = _matchingRecordFromGroup(group, itemMap);
+      if (matchingRecord != null) {
+        records.add(matchingRecord);
+      }
+    }
+
+    return _dedupeAndValidate(records);
+  }
+
+  _StructuredMaterialization materialize(List<StructuredQuizRecord> records) {
+    final items = <ParsedContentItem>[];
+    final groups = <TopicGroup>[];
+
+    for (final record in records.where((candidate) => candidate.isEnabled)) {
+      switch (record.type) {
+        case StructuredRecordType.termDefinition:
+          items.add(_materializeDefinitionRecord(record));
+          break;
+        case StructuredRecordType.questionAnswer:
+          items.add(_materializeQuestionAnswerRecord(record));
+          break;
+        case StructuredRecordType.conceptExample:
+          items.add(_materializeConceptExampleRecord(record));
+          break;
+        case StructuredRecordType.statementTruth:
+          items.add(_materializeStatementRecord(record));
+          break;
+        case StructuredRecordType.promptKeyPoints:
+          items.add(_materializePromptRecord(record));
+          break;
+        case StructuredRecordType.categoryItems:
+          final group = _materializeCategoryGroup(record);
+          groups.add(group);
+          items.addAll(_materializeCategoryItems(record, group.id));
+          break;
+        case StructuredRecordType.matchingPairs:
+          final group = _materializeMatchingGroup(record);
+          groups.add(group);
+          items.addAll(_materializeMatchingItems(record, group.id));
+          break;
+      }
+    }
+
+    return _StructuredMaterialization(
+      items: items..sort((left, right) => left.sourceIndex.compareTo(right.sourceIndex)),
+      groups: groups,
+    );
+  }
+
+  StructuredQuizRecord? _recordFromItem(ParsedContentItem item) {
+    final commonMetadata = <String, Object?>{
+      'source_parser_type': item.type.id,
+      'heading': item.metadata['heading'],
+      'relationship_kind': item.metadata['relationship_kind'],
+    };
+
+    switch (item.type) {
+      case ParsedContentType.termDefinition:
+      case ParsedContentType.bulletTermDefinition:
+        final term = ((item.metadata['term'] as String?) ?? item.title).trim();
+        final definition =
+            ((item.metadata['definition'] as String?) ?? item.content).trim();
+        if (term.isEmpty || definition.isEmpty) {
+          return null;
+        }
+        return StructuredQuizRecord(
+          id: 'record-${item.id}',
+          sourceRaw: item.raw,
+          sourceIndex: item.sourceIndex,
+          type: StructuredRecordType.termDefinition,
+          title: term,
+          content: definition,
+          confidence: item.confidence,
+          groupId: item.groupId,
+          sourceItemIds: <String>[item.id],
+          fields: <String, Object?>{
+            'term': term,
+            'definition': definition,
+            if (item.metadata['relationship_kind'] != null)
+              'relationship_kind': item.metadata['relationship_kind'],
+          },
+          metadata: commonMetadata,
+        );
+      case ParsedContentType.questionAnswer:
+        final question =
+            ((item.metadata['question'] as String?) ?? item.title).trim();
+        final answer =
+            ((item.metadata['answer'] as String?) ?? item.content).trim();
+        if (question.isEmpty || answer.isEmpty) {
+          return null;
+        }
+        return StructuredQuizRecord(
+          id: 'record-${item.id}',
+          sourceRaw: item.raw,
+          sourceIndex: item.sourceIndex,
+          type: StructuredRecordType.questionAnswer,
+          title: question,
+          content: answer,
+          confidence: item.confidence,
+          groupId: item.groupId,
+          sourceItemIds: <String>[item.id],
+          fields: <String, Object?>{
+            'question': question,
+            'answer': answer,
+          },
+          metadata: commonMetadata,
+        );
+      case ParsedContentType.exampleBased:
+        final concept =
+            ((item.metadata['concept'] as String?) ?? item.title).trim();
+        final example =
+            ((item.metadata['example'] as String?) ?? item.content).trim();
+        if (concept.isEmpty || example.isEmpty) {
+          return null;
+        }
+        return StructuredQuizRecord(
+          id: 'record-${item.id}',
+          sourceRaw: item.raw,
+          sourceIndex: item.sourceIndex,
+          type: StructuredRecordType.conceptExample,
+          title: concept,
+          content: example,
+          confidence: item.confidence,
+          groupId: item.groupId,
+          sourceItemIds: <String>[item.id],
+          fields: <String, Object?>{
+            'concept': concept,
+            'example': example,
+          },
+          metadata: commonMetadata,
+        );
+      case ParsedContentType.factualStatement:
+      case ParsedContentType.compareContrast:
+        final statement = item.displayContent.trim();
+        if (statement.isEmpty) {
+          return null;
+        }
+        return StructuredQuizRecord(
+          id: 'record-${item.id}',
+          sourceRaw: item.raw,
+          sourceIndex: item.sourceIndex,
+          type: StructuredRecordType.statementTruth,
+          title: ((item.metadata['primary_term'] as String?) ?? item.title).trim(),
+          content: statement,
+          confidence: item.confidence,
+          groupId: item.groupId,
+          sourceItemIds: <String>[item.id],
+          fields: <String, Object?>{
+            'statement': statement,
+            'truth_value': true,
+            'primary_term': ((item.metadata['primary_term'] as String?) ?? item.title)
+                .trim(),
+            'relationship_kind':
+                ((item.metadata['relationship_kind'] as String?) ?? 'general_fact')
+                    .trim(),
+          },
+          metadata: commonMetadata,
+        );
+      case ParsedContentType.groupedHeading:
+      case ParsedContentType.groupedItem:
+      case ParsedContentType.enumerationItem:
+      case ParsedContentType.unknown:
+        return null;
+    }
+  }
+
+  StructuredQuizRecord? _promptRecordFromItem(ParsedContentItem item) {
+    final relationshipKind =
+        ((item.metadata['relationship_kind'] as String?) ?? 'general_fact').trim();
+    switch (item.type) {
+      case ParsedContentType.questionAnswer:
+        final question =
+            ((item.metadata['question'] as String?) ?? item.title).trim();
+        final answer =
+            ((item.metadata['answer'] as String?) ?? item.content).trim();
+        if (question.isEmpty || answer.split(RegExp(r'\s+')).length < 4) {
+          return null;
+        }
+        return StructuredQuizRecord(
+          id: 'record-${item.id}-prompt',
+          sourceRaw: item.raw,
+          sourceIndex: item.sourceIndex,
+          type: StructuredRecordType.promptKeyPoints,
+          title: question,
+          content: answer,
+          confidence: (item.confidence - 0.02).clamp(0.0, 1.0),
+          groupId: item.groupId,
+          sourceItemIds: <String>[item.id],
+          fields: <String, Object?>{
+            'prompt': question,
+            'reference_answer': answer,
+            'key_points': _keywordListFromText(answer, limit: 6),
+          },
+          metadata: <String, Object?>{
+            'source_parser_type': item.type.id,
+            'relationship_kind': relationshipKind,
+          },
+        );
+      case ParsedContentType.termDefinition:
+      case ParsedContentType.bulletTermDefinition:
+        final term = ((item.metadata['term'] as String?) ?? item.title).trim();
+        final definition =
+            ((item.metadata['definition'] as String?) ?? item.content).trim();
+        if (term.isEmpty || definition.split(RegExp(r'\s+')).length < 4) {
+          return null;
+        }
+        return StructuredQuizRecord(
+          id: 'record-${item.id}-prompt',
+          sourceRaw: item.raw,
+          sourceIndex: item.sourceIndex,
+          type: StructuredRecordType.promptKeyPoints,
+          title: 'Explain "$term"',
+          content: definition,
+          confidence: (item.confidence - 0.04).clamp(0.0, 1.0),
+          groupId: item.groupId,
+          sourceItemIds: <String>[item.id],
+          fields: <String, Object?>{
+            'prompt': 'Explain the meaning of "$term".',
+            'reference_answer': definition,
+            'key_points': _keywordListFromText('$term $definition', limit: 6),
+          },
+          metadata: <String, Object?>{
+            'source_parser_type': item.type.id,
+            'relationship_kind': relationshipKind,
+          },
+        );
+      case ParsedContentType.factualStatement:
+      case ParsedContentType.compareContrast:
+        final statement = item.displayContent.trim();
+        final primaryTerm =
+            ((item.metadata['primary_term'] as String?) ?? item.title).trim();
+        if (statement.split(RegExp(r'\s+')).length < 5) {
+          return null;
+        }
+        return StructuredQuizRecord(
+          id: 'record-${item.id}-prompt',
+          sourceRaw: item.raw,
+          sourceIndex: item.sourceIndex,
+          type: StructuredRecordType.promptKeyPoints,
+          title: primaryTerm.isEmpty ? 'Explain this idea' : 'Explain $primaryTerm',
+          content: statement,
+          confidence: (item.confidence - 0.03).clamp(0.0, 1.0),
+          groupId: item.groupId,
+          sourceItemIds: <String>[item.id],
+          fields: <String, Object?>{
+            'prompt': primaryTerm.isEmpty
+                ? 'Explain this part of the lesson in your own words.'
+                : 'Explain what the lesson says about $primaryTerm.',
+            'reference_answer': statement,
+            'key_points': _keywordListFromText(
+              '$primaryTerm $statement',
+              limit: 6,
+            ),
+          },
+          metadata: <String, Object?>{
+            'source_parser_type': item.type.id,
+            'relationship_kind': relationshipKind,
+          },
+        );
+      case ParsedContentType.exampleBased:
+        final concept =
+            ((item.metadata['concept'] as String?) ?? item.title).trim();
+        final example =
+            ((item.metadata['example'] as String?) ?? item.content).trim();
+        if (concept.isEmpty || example.isEmpty) {
+          return null;
+        }
+        return StructuredQuizRecord(
+          id: 'record-${item.id}-prompt',
+          sourceRaw: item.raw,
+          sourceIndex: item.sourceIndex,
+          type: StructuredRecordType.promptKeyPoints,
+          title: 'Explain why "$example" fits "$concept"',
+          content: '$example is an example of $concept.',
+          confidence: (item.confidence - 0.05).clamp(0.0, 1.0),
+          groupId: item.groupId,
+          sourceItemIds: <String>[item.id],
+          fields: <String, Object?>{
+            'prompt': 'Explain why "$example" is an example of "$concept".',
+            'reference_answer': '$example is an example of $concept.',
+            'key_points': _keywordListFromText('$concept $example', limit: 6),
+          },
+          metadata: <String, Object?>{
+            'source_parser_type': item.type.id,
+            'relationship_kind': 'example',
+          },
+        );
+      case ParsedContentType.groupedHeading:
+      case ParsedContentType.groupedItem:
+      case ParsedContentType.enumerationItem:
+      case ParsedContentType.unknown:
+        return null;
+    }
+  }
+
+  StructuredQuizRecord? _recordFromGroup(
+    TopicGroup group,
+    Map<String, ParsedContentItem> itemMap,
+  ) {
+    final members = group.itemIds
+        .map((id) => itemMap[id])
+        .whereType<ParsedContentItem>()
+        .where((item) => item.isEnabled)
+        .map(_groupMemberLabel)
+        .where((value) => value.isNotEmpty)
+        .toSet()
+        .toList(growable: false);
+    if (members.length < 2) {
+      return null;
+    }
+    return StructuredQuizRecord(
+      id: 'record-group-${group.id}',
+      sourceRaw: group.title,
+      sourceIndex: itemMap[group.itemIds.first]?.sourceIndex ?? 0,
+      type: StructuredRecordType.categoryItems,
+      title: group.title,
+      content: members.join('\n'),
+      confidence: group.confidence,
+      groupId: group.id,
+      sourceItemIds: group.itemIds,
+      fields: <String, Object?>{
+        'category': group.title,
+        'items': members,
+        'group_kind': group.metadata['group_kind'],
+      },
+      metadata: <String, Object?>{
+        'source_group_id': group.id,
+        'source_parser_type': 'group',
+      },
+    );
+  }
+
+  StructuredQuizRecord? _matchingRecordFromGroup(
+    TopicGroup group,
+    Map<String, ParsedContentItem> itemMap,
+  ) {
+    final pairs = <Map<String, String>>[];
+    for (final itemId in group.itemIds) {
+      final item = itemMap[itemId];
+      if (item == null || !item.isEnabled) {
+        continue;
+      }
+      if (item.isStructuredDefinition || item.type == ParsedContentType.questionAnswer) {
+        final left = ((item.metadata['term'] as String?) ?? item.title).trim();
+        final right =
+            ((item.metadata['definition'] as String?) ?? item.content).trim();
+        if (left.isNotEmpty && right.isNotEmpty) {
+          pairs.add(<String, String>{'left': left, 'right': right});
+        }
+      } else if (item.type == ParsedContentType.exampleBased) {
+        final left = ((item.metadata['concept'] as String?) ?? item.title).trim();
+        final right =
+            ((item.metadata['example'] as String?) ?? item.content).trim();
+        if (left.isNotEmpty && right.isNotEmpty) {
+          pairs.add(<String, String>{'left': left, 'right': right});
+        }
+      }
+    }
+    final uniquePairs = <String, Map<String, String>>{
+      for (final pair in pairs)
+        '${pair['left']!.toLowerCase()}=>${pair['right']!.toLowerCase()}': pair,
+    }.values.toList(growable: false);
+    if (uniquePairs.length < 2) {
+      return null;
+    }
+    return StructuredQuizRecord(
+      id: 'record-match-${group.id}',
+      sourceRaw: group.title,
+      sourceIndex: itemMap[group.itemIds.first]?.sourceIndex ?? 0,
+      type: StructuredRecordType.matchingPairs,
+      title: group.title,
+      content: uniquePairs
+          .map((pair) => '${pair['left']} | ${pair['right']}')
+          .join('\n'),
+      confidence: group.confidence,
+      groupId: group.id,
+      sourceItemIds: group.itemIds,
+      fields: <String, Object?>{
+        'pairs': uniquePairs,
+        'pair_count': uniquePairs.length,
+      },
+      metadata: const <String, Object?>{
+        'source_parser_type': 'group_matching',
+      },
+    );
+  }
+
+  List<StructuredQuizRecord> _dedupeAndValidate(
+    List<StructuredQuizRecord> records,
+  ) {
+    final byKey = <String, StructuredQuizRecord>{};
+    for (final record in records) {
+      if (!_isValidRecord(record)) {
+        continue;
+      }
+      final key = _recordUniquenessKey(record);
+      final existing = byKey[key];
+      if (existing == null || record.confidence > existing.confidence) {
+        byKey[key] = record;
+      }
+    }
+    return byKey.values.toList(growable: false)
+      ..sort((left, right) {
+        final confidence = right.confidence.compareTo(left.confidence);
+        if (confidence != 0) {
+          return confidence;
+        }
+        return left.sourceIndex.compareTo(right.sourceIndex);
+      });
+  }
+
+  bool _isValidRecord(StructuredQuizRecord record) {
+    if (record.title.trim().isEmpty && record.content.trim().isEmpty) {
+      return false;
+    }
+    if (record.confidence < 0.34) {
+      return false;
+    }
+    switch (record.type) {
+      case StructuredRecordType.termDefinition:
+        final term = '${record.fields['term'] ?? record.title}'.trim();
+        final definition = '${record.fields['definition'] ?? record.content}'.trim();
+        return term.isNotEmpty &&
+            definition.isNotEmpty &&
+            term.toLowerCase() != definition.toLowerCase();
+      case StructuredRecordType.questionAnswer:
+        return '${record.fields['question'] ?? record.title}'.trim().isNotEmpty &&
+            '${record.fields['answer'] ?? record.content}'.trim().isNotEmpty;
+      case StructuredRecordType.conceptExample:
+        return '${record.fields['concept'] ?? record.title}'.trim().isNotEmpty &&
+            '${record.fields['example'] ?? record.content}'.trim().isNotEmpty;
+      case StructuredRecordType.categoryItems:
+        return _stringListField(record.fields['items']).toSet().length >= 2;
+      case StructuredRecordType.statementTruth:
+        return '${record.fields['statement'] ?? record.content}'.trim().isNotEmpty &&
+            record.fields['truth_value'] is bool;
+      case StructuredRecordType.promptKeyPoints:
+        final prompt = '${record.fields['prompt'] ?? record.title}'.trim();
+        final keyPoints = _stringListField(record.fields['key_points']);
+        final reference =
+            '${record.fields['reference_answer'] ?? record.content}'.trim();
+        return prompt.isNotEmpty &&
+            (keyPoints.isNotEmpty || reference.split(RegExp(r'\s+')).length >= 4);
+      case StructuredRecordType.matchingPairs:
+        return _pairListField(record.fields['pairs']).length >= 2;
+    }
+  }
+
+  String _recordUniquenessKey(StructuredQuizRecord record) {
+    final normalizedTitle = _normalizeKey(record.title);
+    final normalizedContent = _normalizeKey(record.content);
+    switch (record.type) {
+      case StructuredRecordType.categoryItems:
+        final members = _stringListField(record.fields['items'])
+            .map(_normalizeKey)
+            .toList(growable: false)
+          ..sort();
+        return '${record.type.id}|$normalizedTitle|${members.join('|')}';
+      case StructuredRecordType.matchingPairs:
+        final pairs = _pairListField(record.fields['pairs'])
+            .map(
+              (pair) =>
+                  '${_normalizeKey(pair['left'] ?? '')}=>${_normalizeKey(pair['right'] ?? '')}',
+            )
+            .toList(growable: false)
+          ..sort();
+        return '${record.type.id}|$normalizedTitle|${pairs.join('|')}';
+      default:
+        return '${record.type.id}|$normalizedTitle|$normalizedContent';
+    }
+  }
+
+  ParsedContentItem _materializeDefinitionRecord(StructuredQuizRecord record) {
+    final term = '${record.fields['term'] ?? record.title}'.trim();
+    final definition = '${record.fields['definition'] ?? record.content}'.trim();
+    return ParsedContentItem(
+      id: 'record-item-${record.id}',
+      type: ParsedContentType.termDefinition,
+      title: term,
+      content: definition,
+      raw: record.sourceRaw,
+      groupId: record.groupId,
+      sourceIndex: record.sourceIndex,
+      confidence: record.confidence,
+      metadata: _recordItemMetadata(record, extra: <String, Object?>{
+        'term': term,
+        'definition': definition,
+        'relationship_kind':
+            record.fields['relationship_kind'] ?? record.metadata['relationship_kind'],
+      }),
+    );
+  }
+
+  ParsedContentItem _materializeQuestionAnswerRecord(StructuredQuizRecord record) {
+    final question = '${record.fields['question'] ?? record.title}'.trim();
+    final answer = '${record.fields['answer'] ?? record.content}'.trim();
+    return ParsedContentItem(
+      id: 'record-item-${record.id}',
+      type: ParsedContentType.questionAnswer,
+      title: question.replaceAll('?', '').trim(),
+      content: answer,
+      raw: record.sourceRaw,
+      groupId: record.groupId,
+      sourceIndex: record.sourceIndex,
+      confidence: record.confidence,
+      metadata: _recordItemMetadata(record, extra: <String, Object?>{
+        'question': question,
+        'answer': answer,
+        'term': question.replaceAll('?', '').trim(),
+        'definition': answer,
+      }),
+    );
+  }
+
+  ParsedContentItem _materializeConceptExampleRecord(StructuredQuizRecord record) {
+    final concept = '${record.fields['concept'] ?? record.title}'.trim();
+    final example = '${record.fields['example'] ?? record.content}'.trim();
+    return ParsedContentItem(
+      id: 'record-item-${record.id}',
+      type: ParsedContentType.exampleBased,
+      title: concept,
+      content: example,
+      raw: record.sourceRaw,
+      groupId: record.groupId,
+      sourceIndex: record.sourceIndex,
+      confidence: record.confidence,
+      metadata: _recordItemMetadata(record, extra: <String, Object?>{
+        'concept': concept,
+        'example': example,
+      }),
+    );
+  }
+
+  ParsedContentItem _materializeStatementRecord(StructuredQuizRecord record) {
+    final statement = '${record.fields['statement'] ?? record.content}'.trim();
+    final relationshipKind =
+        '${record.fields['relationship_kind'] ?? 'general_fact'}'.trim();
+    return ParsedContentItem(
+      id: 'record-item-${record.id}',
+      type: relationshipKind == 'compare_contrast'
+          ? ParsedContentType.compareContrast
+          : ParsedContentType.factualStatement,
+      title: '${record.fields['primary_term'] ?? record.title}'.trim(),
+      content: statement,
+      raw: record.sourceRaw,
+      groupId: record.groupId,
+      sourceIndex: record.sourceIndex,
+      confidence: record.confidence,
+      metadata: _recordItemMetadata(record, extra: <String, Object?>{
+        'primary_term': '${record.fields['primary_term'] ?? record.title}'.trim(),
+        'relationship_kind': relationshipKind,
+      }),
+    );
+  }
+
+  ParsedContentItem _materializePromptRecord(StructuredQuizRecord record) {
+    final reference =
+        '${record.fields['reference_answer'] ?? record.content}'.trim();
+    final prompt = '${record.fields['prompt'] ?? record.title}'.trim();
+    return ParsedContentItem(
+      id: 'record-item-${record.id}',
+      type: ParsedContentType.factualStatement,
+      title: prompt,
+      content: reference,
+      raw: record.sourceRaw,
+      groupId: record.groupId,
+      sourceIndex: record.sourceIndex,
+      confidence: record.confidence,
+      metadata: _recordItemMetadata(record, extra: <String, Object?>{
+        'primary_term': record.title,
+        'relationship_kind': 'prompt_key_points',
+      }),
+    );
+  }
+
+  TopicGroup _materializeCategoryGroup(StructuredQuizRecord record) {
+    final groupId = 'record-group-${record.id}';
+    final items = _stringListField(record.fields['items']);
+    final itemIds = <String>[
+      for (var index = 0; index < items.length; index++) '$groupId::item::$index',
+    ];
+    return TopicGroup(
+      id: groupId,
+      title: record.title,
+      itemIds: itemIds,
+      keywords: _keywordListFromText('${record.title} ${record.content}', limit: 8),
+      confidence: record.confidence,
+      metadata: <String, Object?>{
+        'record_id': record.id,
+        'record_type': record.type.id,
+        'group_kind': record.fields['group_kind'],
+        'record_supported_quiz_type_ids': record.supportedQuizTypes
+            .map((type) => type.id)
+            .toList(growable: false),
+      },
+      isConfirmed: true,
+    );
+  }
+
+  List<ParsedContentItem> _materializeCategoryItems(
+    StructuredQuizRecord record,
+    String groupId,
+  ) {
+    final values = _stringListField(record.fields['items']);
+    return [
+      for (var index = 0; index < values.length; index++)
+        ParsedContentItem(
+          id: '$groupId::item::$index',
+          type: ParsedContentType.groupedItem,
+          title: values[index],
+          content: values[index],
+          raw: record.sourceRaw,
+          groupId: groupId,
+          sourceIndex: record.sourceIndex + index,
+          confidence: record.confidence,
+          metadata: _recordItemMetadata(record, extra: <String, Object?>{
+            'heading': record.title,
+            'group_kind': record.fields['group_kind'],
+          }),
+        ),
+    ];
+  }
+
+  TopicGroup _materializeMatchingGroup(StructuredQuizRecord record) {
+    final groupId = 'record-group-${record.id}';
+    final pairs = _pairListField(record.fields['pairs']);
+    final itemIds = <String>[
+      for (var index = 0; index < pairs.length; index++) '$groupId::pair::$index',
+    ];
+    return TopicGroup(
+      id: groupId,
+      title: record.title,
+      itemIds: itemIds,
+      keywords: _keywordListFromText(record.content, limit: 8),
+      confidence: record.confidence,
+      metadata: <String, Object?>{
+        'record_id': record.id,
+        'record_type': record.type.id,
+        'record_supported_quiz_type_ids': record.supportedQuizTypes
+            .map((type) => type.id)
+            .toList(growable: false),
+      },
+      isConfirmed: true,
+    );
+  }
+
+  List<ParsedContentItem> _materializeMatchingItems(
+    StructuredQuizRecord record,
+    String groupId,
+  ) {
+    final pairs = _pairListField(record.fields['pairs']);
+    return [
+      for (var index = 0; index < pairs.length; index++)
+        ParsedContentItem(
+          id: '$groupId::pair::$index',
+          type: ParsedContentType.termDefinition,
+          title: pairs[index]['left'] ?? '',
+          content: pairs[index]['right'] ?? '',
+          raw: record.sourceRaw,
+          groupId: groupId,
+          sourceIndex: record.sourceIndex + index,
+          confidence: record.confidence,
+          metadata: _recordItemMetadata(record, extra: <String, Object?>{
+            'term': pairs[index]['left'] ?? '',
+            'definition': pairs[index]['right'] ?? '',
+          }),
+        ),
+    ];
+  }
+
+  Map<String, Object?> _recordItemMetadata(
+    StructuredQuizRecord record, {
+    Map<String, Object?> extra = const <String, Object?>{},
+  }) {
+    return <String, Object?>{
+      'record_id': record.id,
+      'record_type': record.type.id,
+      'record_group_id': record.groupId,
+      'record_supported_quiz_type_ids': record.supportedQuizTypes
+          .map((type) => type.id)
+          .toList(growable: false),
+      ...record.fields,
+      ...record.metadata,
+      ...extra,
+    };
+  }
+
+  List<String> _stringListField(Object? raw) {
+    if (raw is! List) {
+      return const <String>[];
+    }
+    return raw
+        .map((value) => '$value'.trim())
+        .where((value) => value.isNotEmpty)
+        .toList(growable: false);
+  }
+
+  List<Map<String, String>> _pairListField(Object? raw) {
+    if (raw is! List) {
+      return const <Map<String, String>>[];
+    }
+    return raw
+        .whereType<Map>()
+        .map(
+          (entry) => <String, String>{
+            'left': '${entry['left'] ?? ''}'.trim(),
+            'right': '${entry['right'] ?? ''}'.trim(),
+          },
+        )
+        .where(
+          (entry) => entry['left']!.isNotEmpty && entry['right']!.isNotEmpty,
+        )
+        .toList(growable: false);
+  }
+
+  List<String> _keywordListFromText(String text, {int limit = 6}) {
+    final tokens = text
+        .toLowerCase()
+        .split(RegExp(r'[^a-z0-9]+'))
+        .map((token) => token.trim())
+        .where((token) => token.length >= 4)
+        .where(
+          (token) => !const <String>{
+            'that',
+            'this',
+            'with',
+            'from',
+            'into',
+            'your',
+            'their',
+            'what',
+            'when',
+            'where',
+            'which',
+            'while',
+            'because',
+            'there',
+            'about',
+            'does',
+            'used',
+            'helps',
+            'allows',
+          }.contains(token),
+        )
+        .toList(growable: false);
+    return tokens.toSet().take(limit).toList(growable: false);
+  }
+
+  String _normalizeKey(String value) =>
+      value.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').trim();
+
+  String _groupMemberLabel(ParsedContentItem item) {
+    if (item.isStructuredDefinition) {
+      final term = ((item.metadata['term'] as String?) ?? item.title).trim();
+      if (term.isNotEmpty) {
+        return term;
+      }
+    }
+    if (item.type == ParsedContentType.exampleBased) {
+      final example = ((item.metadata['example'] as String?) ?? item.content).trim();
+      if (example.isNotEmpty) {
+        return example;
+      }
+    }
+    final content = item.displayContent.trim();
+    if (content.isNotEmpty) {
+      return content;
+    }
+    return item.displayTitle.trim();
+  }
 }
 
 class _ParseOutcome {

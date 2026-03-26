@@ -12,6 +12,7 @@ import 'core/services/native_channel_service.dart';
 import 'core/services/operational_event_service.dart';
 import 'core/services/sync_queue_service.dart';
 import 'core/theme/app_theme.dart';
+import 'core/theme/layout_tokens.dart';
 import 'core/widgets/modern_toast.dart';
 import 'features/home/presentation/home_modern_dashboard.dart';
 import 'features/locked_apps/presentation/locked_apps_screen.dart';
@@ -518,37 +519,65 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     final screenWidth = MediaQuery.sizeOf(context).width;
     final keyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
     final compactNav = screenWidth < 380;
-    final navHeight = compactNav ? 88.0 : 96.0;
+    final navHeight = compactNav
+        ? AppLayoutTokens.compactNavHeight
+        : AppLayoutTokens.regularNavHeight;
     return Scaffold(
       body: IndexedStack(index: _index, children: _buildIndexedScreens()),
       bottomNavigationBar: keyboardVisible
           ? null
-          : SafeArea(
-              top: false,
-              child: Container(
-                height: navHeight,
-                color: const Color(0xFFF1EEF7),
-                padding: EdgeInsets.fromLTRB(
-                  compactNav ? 8 : 10,
-                  compactNav ? 4 : 6,
-                  compactNav ? 8 : 10,
-                  compactNav ? 6 : 8,
-                ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    for (var i = 0; i < _navItems.length; i++)
-                      Expanded(
-                        child: _BottomNavItem(
-                          item: _navItems[i],
-                          selected: _index == i,
-                          onTap: () => _onDestinationSelected(i),
-                        ),
-                      ),
+          : DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  colors: [
+                    theme.colorScheme.surface,
+                    theme.colorScheme.surfaceContainerLow,
                   ],
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                ),
+                border: Border(
+                  top: BorderSide(
+                    color: theme.colorScheme.outlineVariant.withValues(
+                      alpha: 0.9,
+                    ),
+                  ),
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: theme.colorScheme.shadow.withValues(alpha: 0.08),
+                    blurRadius: 20,
+                    offset: const Offset(0, -6),
+                  ),
+                ],
+              ),
+              child: SafeArea(
+                top: false,
+                child: Container(
+                  height: navHeight,
+                  padding: EdgeInsets.fromLTRB(
+                    compactNav ? 8 : 10,
+                    compactNav ? 8 : 10,
+                    compactNav ? 8 : 10,
+                    compactNav ? 8 : 10,
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      for (var i = 0; i < _navItems.length; i++)
+                        Expanded(
+                          child: _BottomNavItem(
+                            item: _navItems[i],
+                            selected: _index == i,
+                            onTap: () => _onDestinationSelected(i),
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -569,30 +598,31 @@ class _BottomNavItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const selectedColor = Color(0xFF2C2A3A);
-    const unselectedColor = Color(0xFF4A4957);
+    final theme = Theme.of(context);
+    final selectedColor = theme.colorScheme.primary;
+    final unselectedColor = theme.colorScheme.onSurfaceVariant;
 
     return LayoutBuilder(
       builder: (context, constraints) {
         final availableWidth = constraints.maxWidth;
         final compact = availableWidth < 82;
         final iconPillWidth =
-            (selected ? availableWidth * 0.86 : availableWidth * 0.8)
-                .clamp(52.0, 74.0)
+            (selected ? availableWidth * 0.84 : availableWidth * 0.78)
+                .clamp(52.0, 72.0)
                 .toDouble();
-        final iconPillHeight = compact ? 38.0 : 42.0;
-        final iconSize = compact ? 22.0 : 26.0;
-        final labelSize = compact ? 11.0 : 12.5;
-        final horizontalPadding = compact ? 1.0 : 3.0;
-        final verticalGap = compact ? 4.0 : 5.0;
+        final iconPillHeight = compact ? 38.0 : 44.0;
+        final iconSize = compact ? 20.0 : 23.0;
+        final labelSize = compact ? 11.0 : 12.0;
+        final horizontalPadding = compact ? 1.0 : 4.0;
+        final verticalGap = compact ? 5.0 : 6.0;
 
         return InkWell(
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: BorderRadius.circular(22),
           onTap: onTap,
           child: Padding(
             padding: EdgeInsets.symmetric(
               horizontal: horizontalPadding,
-              vertical: 2,
+              vertical: 1,
             ),
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
@@ -603,18 +633,33 @@ class _BottomNavItem extends StatelessWidget {
                   width: iconPillWidth,
                   height: iconPillHeight,
                   decoration: BoxDecoration(
+                    gradient: selected
+                        ? LinearGradient(
+                            colors: [
+                              selectedColor,
+                              theme.colorScheme.secondary,
+                            ],
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                          )
+                        : null,
                     color: selected
-                        ? const Color(0xFFE5E1F4)
-                        : Colors.transparent,
+                        ? null
+                        : theme.colorScheme.surface.withValues(alpha: 0.72),
                     borderRadius: BorderRadius.circular(18),
+                    border: Border.all(
+                      color: selected
+                          ? Colors.transparent
+                          : theme.colorScheme.outlineVariant.withValues(
+                              alpha: 0.75,
+                            ),
+                    ),
                     boxShadow: selected
                         ? [
                             BoxShadow(
-                              color: const Color(
-                                0xFF2C2A3A,
-                              ).withValues(alpha: 0.08),
-                              blurRadius: 12,
-                              offset: const Offset(0, 4),
+                              color: selectedColor.withValues(alpha: 0.22),
+                              blurRadius: 16,
+                              offset: const Offset(0, 6),
                             ),
                           ]
                         : null,
@@ -623,7 +668,7 @@ class _BottomNavItem extends StatelessWidget {
                   child: Icon(
                     selected ? item.selectedIcon : item.icon,
                     size: iconSize,
-                    color: selected ? selectedColor : unselectedColor,
+                    color: selected ? Colors.white : unselectedColor,
                   ),
                 ),
                 SizedBox(height: verticalGap),

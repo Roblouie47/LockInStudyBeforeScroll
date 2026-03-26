@@ -108,10 +108,18 @@ class QuizGeneratorService {
     String? sourceFile,
     bool preserveSourceWording = false,
   }) {
-    final selectedTypes = (quizTypes == null || quizTypes.isEmpty)
+    final requestedTypes = (quizTypes == null || quizTypes.isEmpty)
         ? allQuizTypes()
         : quizTypes;
     final overrideCandidates = _previewCandidateOverride(preview);
+    final selectedTypes = overrideCandidates.isEmpty
+        ? requestedTypes
+        : {
+            ...requestedTypes,
+            ...overrideCandidates
+                .map((candidate) => QuizTypeX.fromId(candidate.questionTypeId))
+                .whereType<QuizType>(),
+          };
     if (overrideCandidates.isNotEmpty) {
       return _overrideResultFromPreviewCandidates(
         preview: preview,
@@ -145,11 +153,19 @@ class QuizGeneratorService {
     bool preserveSourceWording = false,
     int perTypeCap = 100,
   }) {
-    final selectedTypes = (quizTypes == null || quizTypes.isEmpty)
+    final requestedTypes = (quizTypes == null || quizTypes.isEmpty)
         ? allQuizTypes()
         : quizTypes;
     final safePerTypeCap = perTypeCap.clamp(1, 100);
     final overrideCandidates = _previewCandidateOverride(preview);
+    final selectedTypes = overrideCandidates.isEmpty
+        ? requestedTypes
+        : {
+            ...requestedTypes,
+            ...overrideCandidates
+                .map((candidate) => QuizTypeX.fromId(candidate.questionTypeId))
+                .whereType<QuizType>(),
+          };
     if (overrideCandidates.isNotEmpty) {
       return _overrideResultFromPreviewCandidates(
         preview: preview,

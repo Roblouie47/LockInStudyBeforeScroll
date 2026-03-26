@@ -1,128 +1,14 @@
 import 'package:device_apps/device_apps.dart';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-import 'dart:convert';
 
 import '../../../../core/db/database_helper.dart';
 import '../../../../core/models/models.dart';
 import '../../../../core/models/quiz_type.dart';
+import '../../../../core/services/locked_app_quiz_service.dart';
 import '../../../../core/services/native_channel_service.dart';
 import '../../../../core/services/sync_queue_service.dart';
-
-class _LockRuleConfig {
-  const _LockRuleConfig({
-    required this.requiredCorrectAnswers,
-    required this.relockIntervalMinutes,
-    required this.quizTypeIds,
-    required this.sourceFileNames,
-  });
-
-  static const _defaultRequiredCorrectAnswers = 1;
-  static const _defaultRelockIntervalMinutes = 2;
-  static const _defaultQuizTypeId = 'true_false';
-
-  final int requiredCorrectAnswers;
-  final int relockIntervalMinutes;
-  final List<String> quizTypeIds;
-  final List<String> sourceFileNames;
-
-  static const defaultValue = _LockRuleConfig(
-    requiredCorrectAnswers: _defaultRequiredCorrectAnswers,
-    relockIntervalMinutes: _defaultRelockIntervalMinutes,
-    quizTypeIds: [_defaultQuizTypeId],
-    sourceFileNames: <String>[],
-  );
-
-  String get primaryQuizTypeId =>
-      quizTypeIds.isEmpty ? _defaultQuizTypeId : quizTypeIds.first;
-
-  String get quizTypeLabel {
-    if (quizTypeIds.isEmpty) {
-      return QuizTypeX.fromId(_defaultQuizTypeId)?.label ?? 'True/False';
-    }
-    if (quizTypeIds.length == 1) {
-      return QuizTypeX.fromId(quizTypeIds.first)?.label ?? 'True/False';
-    }
-    return '${quizTypeIds.length} quiz types';
-  }
-
-  String get sourceFilesLabel {
-    if (sourceFileNames.isEmpty) {
-      return 'All source sets';
-    }
-    if (sourceFileNames.length == 1) {
-      return sourceFileNames.first;
-    }
-    return '${sourceFileNames.length} source sets';
-  }
-
-  Map<String, dynamic> toMap() {
-    return {
-      'requiredCorrectAnswers': requiredCorrectAnswers,
-      'relockIntervalMinutes': relockIntervalMinutes,
-      // Keep legacy single-key compatibility for native fallback readers.
-      'quizType': primaryQuizTypeId,
-      'quizTypes': quizTypeIds,
-      'sourceFiles': sourceFileNames,
-    };
-  }
-
-  factory _LockRuleConfig.fromMap(Map<String, dynamic> map) {
-    final required =
-        (map['requiredCorrectAnswers'] as num?)?.toInt() ??
-        _defaultRequiredCorrectAnswers;
-    final relock =
-        (map['relockIntervalMinutes'] as num?)?.toInt() ??
-        _defaultRelockIntervalMinutes;
-    final allowedTypeIds = studyQuizTypes().map((e) => e.id).toSet();
-    final multiQuizTypes =
-        (map['quizTypes'] as List<dynamic>?)
-            ?.whereType<String>()
-            .map((e) => e.trim().toLowerCase())
-            .where((id) => id.isNotEmpty && allowedTypeIds.contains(id))
-            .toList() ??
-        const <String>[];
-    final singleQuizType =
-        (map['quizType'] as String?)?.trim().toLowerCase() ?? '';
-    final normalizedQuizTypeIds = multiQuizTypes.isNotEmpty
-        ? multiQuizTypes
-        : (allowedTypeIds.contains(singleQuizType)
-              ? <String>[singleQuizType]
-              : <String>[_defaultQuizTypeId]);
-
-    final normalizedSourceFiles =
-        (map['sourceFiles'] as List<dynamic>?)
-            ?.whereType<String>()
-            .map((e) => e.trim())
-            .where((name) => name.isNotEmpty)
-            .toList() ??
-        const <String>[];
-
-    return _LockRuleConfig(
-      requiredCorrectAnswers: required.clamp(1, 10),
-      relockIntervalMinutes: relock.clamp(1, 60),
-      quizTypeIds: normalizedQuizTypeIds.toSet().toList(),
-      sourceFileNames: normalizedSourceFiles.toSet().toList(),
-    );
-  }
-
-  _LockRuleConfig copyWith({
-    int? requiredCorrectAnswers,
-    int? relockIntervalMinutes,
-    List<String>? quizTypeIds,
-    List<String>? sourceFileNames,
-  }) {
-    return _LockRuleConfig(
-      requiredCorrectAnswers:
-          requiredCorrectAnswers ?? this.requiredCorrectAnswers,
-      relockIntervalMinutes:
-          relockIntervalMinutes ?? this.relockIntervalMinutes,
-      quizTypeIds: quizTypeIds ?? this.quizTypeIds,
-      sourceFileNames: sourceFileNames ?? this.sourceFileNames,
-    );
-  }
-}
 
 class LockedAppsScreen extends StatefulWidget {
   const LockedAppsScreen({super.key});
@@ -132,15 +18,14 @@ class LockedAppsScreen extends StatefulWidget {
 }
 
 class _LockedAppsScreenState extends State<LockedAppsScreen> {
-  static const _lockRulesPrefsKey = 'locked_app_quiz_rules_v1';
-
   final _db = DatabaseHelper.instance;
   final _sync = SyncQueueService.instance;
   final _searchController = TextEditingController();
 
   final List<LockedAppModel> _apps = [];
   final List<StudyFileModel> _studyFiles = [];
-  final Map<String, _LockRuleConfig> _ruleConfigs = <String, _LockRuleConfig>{};
+  final Map<String, LockedAppQuizConfig> _ruleConfigs =
+      <String, LockedAppQuizConfig>{};
   final Map<String, Uint8List?> _iconCache = <String, Uint8List?>{};
   final Set<String> _iconLoading = <String>{};
   bool _isLoading = true;
@@ -219,44 +104,18 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
   }
 
   Future<void> _loadRuleConfigs() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_lockRulesPrefsKey);
-    if (raw == null || raw.isEmpty) {
-      _ruleConfigs.clear();
-      return;
-    }
-
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map<String, dynamic>) {
-        _ruleConfigs.clear();
-        return;
-      }
-      _ruleConfigs
-        ..clear()
-        ..addAll(
-          decoded.map((key, value) {
-            final map = value is Map<String, dynamic>
-                ? value
-                : Map<String, dynamic>.from(value as Map);
-            return MapEntry(key, _LockRuleConfig.fromMap(map));
-          }),
-        );
-    } catch (_) {
-      _ruleConfigs.clear();
-    }
+    final configs = await LockedAppQuizService.loadConfigs();
+    _ruleConfigs
+      ..clear()
+      ..addAll(configs);
   }
 
   Future<void> _persistRuleConfigs() async {
-    final prefs = await SharedPreferences.getInstance();
-    final payload = _ruleConfigs.map(
-      (key, value) => MapEntry(key, value.toMap()),
-    );
-    await prefs.setString(_lockRulesPrefsKey, jsonEncode(payload));
+    await LockedAppQuizService.saveConfigs(_ruleConfigs);
   }
 
-  _LockRuleConfig _ruleFor(String packageName) {
-    return _ruleConfigs[packageName] ?? _LockRuleConfig.defaultValue;
+  LockedAppQuizConfig _ruleFor(String packageName) {
+    return _ruleConfigs[packageName] ?? LockedAppQuizConfig.defaultValue;
   }
 
   Future<void> _toggleLock(LockedAppModel app, bool shouldLock) async {
@@ -304,81 +163,108 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
     );
   }
 
-  Future<Map<String, Set<String>>> _loadQuizTypeIdsBySourceFile(
+  Future<List<QuestionModel>> _loadQuestionsForSources(
     List<String> sourceFileNames,
   ) async {
-    final knownTypeIds = studyQuizTypes().map((e) => e.id).toSet();
-    final entries = await Future.wait(
-      sourceFileNames.map((fileName) async {
-        final questions = await _db.getQuestionsBySourceFile(fileName);
-        final typeIds = questions
-            .map(inferQuizType)
-            .map((type) => type.id)
-            .where(knownTypeIds.contains)
-            .toSet();
-        return MapEntry(fileName, typeIds);
-      }),
-    );
-    return Map<String, Set<String>>.fromEntries(entries);
+    final normalized = sourceFileNames
+        .map((value) => value.trim())
+        .where((value) => value.isNotEmpty)
+        .toSet()
+        .toList(growable: false);
+    if (normalized.isEmpty) {
+      return const <QuestionModel>[];
+    }
+    return _db.getQuestionsBySourceFiles(normalized);
   }
 
-  Set<String> _allowedQuizTypeIdsForSources({
+  Map<QuizType, int> _availableCountsForSources({
+    required List<QuestionModel> allSourceQuestions,
     required List<String> selectedSourceFiles,
-    required List<QuizType> availableTypes,
-    required Map<String, Set<String>> quizTypeIdsBySourceFile,
   }) {
-    final allTypeIds = availableTypes.map((type) => type.id).toSet();
-    if (selectedSourceFiles.isEmpty) {
-      return allTypeIds;
-    }
+    final normalizedSources = selectedSourceFiles
+        .map((value) => value.trim())
+        .where((value) => value.isNotEmpty)
+        .toSet();
+    final effectiveQuestions = normalizedSources.isEmpty
+        ? allSourceQuestions
+        : allSourceQuestions
+              .where(
+                (question) => normalizedSources.contains(
+                  (question.sourceFile ?? '').trim(),
+                ),
+              )
+              .toList(growable: false);
+    return LockedAppQuizService.availableCountsByType(
+      effectiveQuestions,
+      quizTypes: studyQuizTypes(),
+    );
+  }
 
-    Set<String>? allowed;
-    for (final sourceFile in selectedSourceFiles) {
-      final current = quizTypeIdsBySourceFile[sourceFile] ?? <String>{};
-      if (allowed == null) {
-        allowed = Set<String>.from(current);
-      } else {
-        allowed = allowed.intersection(current);
-      }
-    }
+  LockedAppQuizConfig _sanitizeDraftConfig({
+    required LockedAppQuizConfig config,
+    required Map<QuizType, int> availableCounts,
+  }) {
+    return LockedAppQuizService.clampConfigToAvailability(
+      config: config,
+      availableCounts: availableCounts,
+    );
+  }
 
-    return (allowed ?? <String>{}).intersection(allTypeIds);
+  String _subtitleForRule(LockedAppQuizConfig rule) {
+    final totalItems = rule.totalItemCount;
+    final typeCount = rule.quizTypes.length;
+    return '${totalItems == 1 ? '1 item' : '$totalItems items'} | ${typeCount == 1 ? '1 quiz type' : '$typeCount quiz types'} | ${rule.sourceFilesLabel} | Unlock: ${rule.requiredCorrectAnswers} | ${rule.relockIntervalMinutes}m';
   }
 
   Future<void> _openRuleEditor(LockedAppModel app) async {
     final current = _ruleFor(app.packageName);
-    var draft = current;
     final availableTypes = studyQuizTypes().toList(growable: false);
     final availableSourceFiles =
         _studyFiles
-            .map((e) => e.fileName.trim())
+            .map((file) => file.fileName.trim())
             .where((name) => name.isNotEmpty)
             .toSet()
             .toList()
-          ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
-    final quizTypeIdsBySourceFile = await _loadQuizTypeIdsBySourceFile(
+          ..sort(
+            (left, right) => left.toLowerCase().compareTo(right.toLowerCase()),
+          );
+    final allSourceQuestions = await _loadQuestionsForSources(
       availableSourceFiles,
     );
-    final initialAllowedTypeIds = _allowedQuizTypeIdsForSources(
-      selectedSourceFiles: draft.sourceFileNames,
-      availableTypes: availableTypes,
-      quizTypeIdsBySourceFile: quizTypeIdsBySourceFile,
+    var availableCounts = _availableCountsForSources(
+      allSourceQuestions: allSourceQuestions,
+      selectedSourceFiles: current.sourceFileNames,
     );
-    draft = draft.copyWith(
-      quizTypeIds: draft.quizTypeIds
-          .where(initialAllowedTypeIds.contains)
-          .toSet()
-          .toList(growable: false),
+    var draft = _sanitizeDraftConfig(
+      config: current,
+      availableCounts: availableCounts,
     );
 
-    final saved = await showModalBottomSheet<_LockRuleConfig>(
+    final saved = await showModalBottomSheet<LockedAppQuizConfig>(
       context: context,
       isScrollControlled: true,
       builder: (context) {
         return StatefulBuilder(
           builder: (context, setModalState) {
+            final theme = Theme.of(context);
+            final totalSelectedItems = draft.totalItemCount;
+            final maxRequiredCorrectAnswers = totalSelectedItems <= 0
+                ? 1
+                : totalSelectedItems.clamp(1, 100);
+
+            void updateDraft(LockedAppQuizConfig nextDraft) {
+              availableCounts = _availableCountsForSources(
+                allSourceQuestions: allSourceQuestions,
+                selectedSourceFiles: nextDraft.sourceFileNames,
+              );
+              draft = _sanitizeDraftConfig(
+                config: nextDraft,
+                availableCounts: availableCounts,
+              );
+            }
+
             return SafeArea(
-              child: Padding(
+              child: SingleChildScrollView(
                 padding: EdgeInsets.fromLTRB(
                   16,
                   16,
@@ -386,86 +272,34 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
                   16 + MediaQuery.of(context).viewInsets.bottom,
                 ),
                 child: Column(
-                  mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
                       'Lock Quiz Settings',
-                      style: Theme.of(context).textTheme.titleLarge,
+                      style: theme.textTheme.titleLarge,
                     ),
                     const SizedBox(height: 4),
                     Text(
                       app.appName,
-                      style: Theme.of(context).textTheme.bodySmall,
+                      style: theme.textTheme.bodySmall,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
                     const SizedBox(height: 14),
                     Text(
-                      'Quiz types (choose one or more)',
-                      style: Theme.of(context).textTheme.labelLarge,
+                      'Source file quiz sets',
+                      style: theme.textTheme.labelLarge,
                     ),
                     const SizedBox(height: 6),
-                    Builder(
-                      builder: (context) {
-                        final allowedTypeIds = _allowedQuizTypeIdsForSources(
-                          selectedSourceFiles: draft.sourceFileNames,
-                          availableTypes: availableTypes,
-                          quizTypeIdsBySourceFile: quizTypeIdsBySourceFile,
-                        );
-                        return Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: availableTypes.map((type) {
-                            final enabled = allowedTypeIds.contains(type.id);
-                            final selected =
-                                enabled && draft.quizTypeIds.contains(type.id);
-                            return FilterChip(
-                              label: Text(
-                                type.label,
-                                style: TextStyle(
-                                  color: enabled
-                                      ? null
-                                      : Theme.of(context).colorScheme.onSurface
-                                            .withValues(alpha: 0.55),
-                                ),
-                              ),
-                              selected: selected,
-                              onSelected: enabled
-                                  ? (value) {
-                                      setModalState(() {
-                                        final next = draft.quizTypeIds.toSet();
-                                        if (value) {
-                                          next.add(type.id);
-                                        } else {
-                                          next.remove(type.id);
-                                        }
-                                        draft = draft.copyWith(
-                                          quizTypeIds: next.isEmpty
-                                              ? <String>[]
-                                              : next.toList(growable: false),
-                                        );
-                                      });
-                                    }
-                                  : null,
-                              disabledColor: Theme.of(
-                                context,
-                              ).colorScheme.surfaceContainerHighest,
-                            );
-                          }).toList(),
-                        );
-                      },
+                    Text(
+                      'Choose which generated quiz sets this locked app can use. Leave everything unselected to use all source quiz sets.',
+                      style: theme.textTheme.bodySmall,
                     ),
                     const SizedBox(height: 12),
-                    Text(
-                      'Source file quiz sets (optional, multi-select)',
-                      style: Theme.of(context).textTheme.labelLarge,
-                    ),
-                    const SizedBox(height: 6),
                     if (availableSourceFiles.isEmpty)
                       Text(
-                        'No source file sets yet. Generate quizzes from Upload first.',
-                        style: Theme.of(context).textTheme.bodySmall,
+                        'No source file quiz sets are available yet. Create a quiz set in Upload first.',
+                        style: theme.textTheme.bodySmall,
                       )
                     else
                       Wrap(
@@ -489,22 +323,12 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
                                 } else {
                                   next.remove(fileName);
                                 }
-                                final nextSources = next.toList(
-                                  growable: false,
-                                );
-                                final allowedTypeIds =
-                                    _allowedQuizTypeIdsForSources(
-                                      selectedSourceFiles: nextSources,
-                                      availableTypes: availableTypes,
-                                      quizTypeIdsBySourceFile:
-                                          quizTypeIdsBySourceFile,
-                                    );
-                                draft = draft.copyWith(
-                                  sourceFileNames: nextSources,
-                                  quizTypeIds: draft.quizTypeIds
-                                      .where(allowedTypeIds.contains)
-                                      .toSet()
-                                      .toList(growable: false),
+                                updateDraft(
+                                  draft.copyWith(
+                                    sourceFileNames: next.toList(
+                                      growable: false,
+                                    ),
+                                  ),
                                 );
                               });
                             },
@@ -518,7 +342,11 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
                         child: TextButton.icon(
                           onPressed: () {
                             setModalState(() {
-                              draft = draft.copyWith(sourceFileNames: const []);
+                              updateDraft(
+                                draft.copyWith(
+                                  sourceFileNames: const <String>[],
+                                ),
+                              );
                             });
                           },
                           icon: const Icon(Icons.clear_all_rounded),
@@ -527,55 +355,222 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
                       ),
                     ],
                     const SizedBox(height: 4),
-                    Builder(
-                      builder: (context) {
-                        final allowedTypeIds = _allowedQuizTypeIdsForSources(
-                          selectedSourceFiles: draft.sourceFileNames,
-                          availableTypes: availableTypes,
-                          quizTypeIdsBySourceFile: quizTypeIdsBySourceFile,
-                        );
-                        if (draft.sourceFileNames.isEmpty) {
-                          return Text(
-                            'All quiz types are available when no source set is selected.',
-                            style: Theme.of(context).textTheme.bodySmall,
-                          );
-                        }
-                        if (allowedTypeIds.isEmpty) {
-                          return Text(
-                            'No shared quiz types in these sets. Choose different sets.',
-                            style: Theme.of(context).textTheme.bodySmall
-                                ?.copyWith(
-                                  color: Theme.of(context).colorScheme.error,
-                                ),
-                          );
-                        }
-                        return Text(
-                          '${allowedTypeIds.length} quiz type(s) available from selected set(s).',
-                          style: Theme.of(context).textTheme.bodySmall,
-                        );
-                      },
+                    Text(
+                      draft.sourceFileNames.isEmpty
+                          ? 'All quiz types with generated questions are available when no source set is selected.'
+                          : '${draft.sourceFileNames.length} source set(s) selected for this locked app.',
+                      style: theme.textTheme.bodySmall,
                     ),
                     const SizedBox(height: 12),
                     Text(
-                      'Required correct answers: ${draft.requiredCorrectAnswers}',
+                      'Quiz types and items per unlock round',
+                      style: theme.textTheme.labelLarge,
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Enable the quiz types you want and set how many items each type should show. The count cannot go above the reliable items already generated for the selected source quiz sets.',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: 10),
+                    ...availableTypes.map((type) {
+                      final available = availableCounts[type] ?? 0;
+                      final enabled = draft.itemCountFor(type) > 0;
+                      final selectedCount = draft.itemCountFor(type);
+                      return Container(
+                        margin: const EdgeInsets.only(bottom: 10),
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.surfaceContainerLowest,
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(
+                            color: theme.colorScheme.outlineVariant,
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        type.label,
+                                        style: theme.textTheme.titleSmall
+                                            ?.copyWith(
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        available > 0
+                                            ? 'Up to $available available'
+                                            : 'No reliable items available yet',
+                                        style: theme.textTheme.bodySmall,
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                Switch(
+                                  value: enabled,
+                                  onChanged: available <= 0
+                                      ? null
+                                      : (value) {
+                                          setModalState(() {
+                                            final nextCounts =
+                                                Map<QuizType, int>.from(
+                                                  draft.questionCountByType,
+                                                );
+                                            if (value) {
+                                              nextCounts[type] = math.min(
+                                                math.max(1, selectedCount),
+                                                available,
+                                              );
+                                            } else {
+                                              nextCounts.remove(type);
+                                            }
+                                            updateDraft(
+                                              draft.copyWith(
+                                                questionCountByType: nextCounts,
+                                                quizTypeIds: nextCounts.keys
+                                                    .map((entry) => entry.id)
+                                                    .toList(growable: false),
+                                              ),
+                                            );
+                                          });
+                                        },
+                                ),
+                              ],
+                            ),
+                            if (enabled && available > 0) ...[
+                              const SizedBox(height: 10),
+                              Row(
+                                children: [
+                                  IconButton(
+                                    onPressed: selectedCount > 1
+                                        ? () {
+                                            setModalState(() {
+                                              final nextCounts =
+                                                  Map<QuizType, int>.from(
+                                                    draft.questionCountByType,
+                                                  );
+                                              nextCounts[type] =
+                                                  selectedCount - 1;
+                                              updateDraft(
+                                                draft.copyWith(
+                                                  questionCountByType:
+                                                      nextCounts,
+                                                  quizTypeIds: nextCounts.keys
+                                                      .map((entry) => entry.id)
+                                                      .toList(growable: false),
+                                                ),
+                                              );
+                                            });
+                                          }
+                                        : null,
+                                    icon: const Icon(Icons.remove_rounded),
+                                    tooltip: 'Decrease item count',
+                                  ),
+                                  Expanded(
+                                    child: Center(
+                                      child: Text(
+                                        '$selectedCount of $available item${available == 1 ? '' : 's'}',
+                                        style: theme.textTheme.titleSmall
+                                            ?.copyWith(
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                      ),
+                                    ),
+                                  ),
+                                  IconButton(
+                                    onPressed: selectedCount < available
+                                        ? () {
+                                            setModalState(() {
+                                              final nextCounts =
+                                                  Map<QuizType, int>.from(
+                                                    draft.questionCountByType,
+                                                  );
+                                              nextCounts[type] =
+                                                  selectedCount + 1;
+                                              updateDraft(
+                                                draft.copyWith(
+                                                  questionCountByType:
+                                                      nextCounts,
+                                                  quizTypeIds: nextCounts.keys
+                                                      .map((entry) => entry.id)
+                                                      .toList(growable: false),
+                                                ),
+                                              );
+                                            });
+                                          }
+                                        : null,
+                                    icon: const Icon(Icons.add_rounded),
+                                    tooltip: 'Increase item count',
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ],
+                        ),
+                      );
+                    }),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: theme.colorScheme.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Unlock round summary',
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            totalSelectedItems > 0
+                                ? '$totalSelectedItems item${totalSelectedItems == 1 ? '' : 's'} will appear each unlock round across ${draft.quizTypes.length} quiz type${draft.quizTypes.length == 1 ? '' : 's'}.'
+                                : 'Enable at least one quiz type with available items to save this lock quiz setup.',
+                            style: theme.textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      'Correct answers needed to unlock: ${draft.requiredCorrectAnswers}',
+                      style: theme.textTheme.labelLarge,
                     ),
                     Slider(
                       value: draft.requiredCorrectAnswers.toDouble(),
                       min: 1,
-                      max: 10,
-                      divisions: 9,
+                      max: maxRequiredCorrectAnswers.toDouble(),
+                      divisions: maxRequiredCorrectAnswers > 1
+                          ? maxRequiredCorrectAnswers - 1
+                          : null,
                       label: '${draft.requiredCorrectAnswers}',
-                      onChanged: (value) {
-                        setModalState(() {
-                          draft = draft.copyWith(
-                            requiredCorrectAnswers: value.round(),
-                          );
-                        });
-                      },
+                      onChanged: totalSelectedItems <= 0
+                          ? null
+                          : (value) {
+                              setModalState(() {
+                                updateDraft(
+                                  draft.copyWith(
+                                    requiredCorrectAnswers: value.round(),
+                                  ),
+                                );
+                              });
+                            },
                     ),
                     const SizedBox(height: 6),
                     Text(
                       'Quiz reappears every ${draft.relockIntervalMinutes} minute(s)',
+                      style: theme.textTheme.labelLarge,
                     ),
                     Slider(
                       value: draft.relockIntervalMinutes.toDouble(),
@@ -585,13 +580,14 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
                       label: '${draft.relockIntervalMinutes}m',
                       onChanged: (value) {
                         setModalState(() {
-                          draft = draft.copyWith(
-                            relockIntervalMinutes: value.round(),
+                          updateDraft(
+                            draft.copyWith(
+                              relockIntervalMinutes: value.round(),
+                            ),
                           );
                         });
                       },
                     ),
-                    const SizedBox(height: 10),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.end,
                       children: [
@@ -601,19 +597,9 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
                         ),
                         const SizedBox(width: 8),
                         FilledButton(
-                          onPressed: () {
-                            if (draft.quizTypeIds.isEmpty) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text(
-                                    'Select at least one quiz type.',
-                                  ),
-                                ),
-                              );
-                              return;
-                            }
-                            Navigator.of(context).pop(draft);
-                          },
+                          onPressed: totalSelectedItems <= 0
+                              ? null
+                              : () => Navigator.of(context).pop(draft),
                           child: const Text('Save'),
                         ),
                       ],
@@ -733,7 +719,7 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
                               overflow: TextOverflow.ellipsis,
                             ),
                             subtitle: Text(
-                              '${rule.quizTypeLabel} • ${rule.sourceFilesLabel} • ${rule.requiredCorrectAnswers} questions • ${rule.relockIntervalMinutes}m',
+                              _subtitleForRule(rule),
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                             ),

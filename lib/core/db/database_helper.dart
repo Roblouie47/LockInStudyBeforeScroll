@@ -175,7 +175,7 @@ class DatabaseHelper {
   Future<void> setTemporaryUnlock(String packageName, DateTime until) async {
     await _channel.invokeMethod<void>('setTemporaryUnlock', {
       'packageName': packageName,
-      'until': until.toIso8601String(),
+      'until': until.toUtc().toIso8601String(),
     });
   }
 
