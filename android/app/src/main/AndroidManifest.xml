@@ -20,8 +20,8 @@
 
     <application
         android:label="LockIn"
-        android:icon="@drawable/ic_lockin_launcher"
-        android:roundIcon="@drawable/ic_lockin_launcher"
+        android:icon="@mipmap/ic_lockin_launcher"
+        android:roundIcon="@mipmap/ic_lockin_launcher"
         android:usesCleartextTraffic="false">
 
         <meta-data

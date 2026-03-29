@@ -5,11 +5,7 @@ allprojects {
     }
 }
 
-def localAppData = System.getenv("LOCALAPPDATA")
-rootProject.buildDir =
-    (localAppData != null && localAppData.trim())
-        ? "${localAppData}/LockInBuild"
-        : "../build"
+rootProject.buildDir = "../build"
 subprojects {
     project.buildDir = "${rootProject.buildDir}/${project.name}"
 }
