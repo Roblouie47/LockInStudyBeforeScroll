@@ -118,18 +118,6 @@ class QuizGenerationExecution {
       mode == QuizGenerationMode.offlineExtraction;
 }
 
-class _SafeTopUpBlank {
-  const _SafeTopUpBlank({
-    required this.answer,
-    required this.maskedLine,
-    required this.confidence,
-  });
-
-  final String answer;
-  final String maskedLine;
-  final double confidence;
-}
-
 class _StructuredDefinitionParts {
   const _StructuredDefinitionParts({
     required this.term,
@@ -448,13 +436,15 @@ class NoteToQuizService {
     if (!aiOnlyMode &&
         normalizedQuestionCountByType.isEmpty &&
         questions.length < targetQuestionCount) {
-      final topup = _buildTopUpQuestions(
+      final topup = _expandStructuredQuestionPool(
         noteId: noteId,
         noteText: content,
+        preview: smartPreview,
         existing: questions,
         targetCount: targetQuestionCount,
         difficulty: normalizedDifficulty,
         sourceFile: sourceFileName,
+        quizTypes: normalizedQuizTypes,
       );
       questions = _sortQuestionsByQuality(
         _filterDuplicateQuestions([...questions, ...topup]),
@@ -520,8 +510,14 @@ class NoteToQuizService {
     }
 
     final relevanceScore = _averageTopicRelevance(questions, topicKeywords);
+    final structuredCoverageStrong =
+        previewLooksReady ||
+        (smartPreview.records.length >= 4 &&
+            smartPreview.coverage.coverageRatio >= 0.5 &&
+            smartPreview.averageConfidence >= 0.55);
     if (normalizedQuestionCountByType.isEmpty &&
-        relevanceScore < _relevanceHardFailThreshold) {
+        relevanceScore < _relevanceHardFailThreshold &&
+        !structuredCoverageStrong) {
       await OperationalEventService.logEvent(
         'quiz_generation_failed',
         fields: {
@@ -778,7 +774,7 @@ class NoteToQuizService {
 
   bool _looksLikeFactPattern(String line) {
     return RegExp(
-      r'^[A-Za-z][^?]{4,}\b(?:is|are|has|have|includes|contains|consists of|causes|affects|results in|leads to|improves|prevents|means|refers to|is defined as|can be defined as|can be described as|is known as|is called|stands for|is the process of|is the act of|is a type of|is a kind of|is an example of|the function of|the purpose of|the role of)\b.{4,}$',
+      r'^[A-Za-z][^?]{4,}\b(?:is|are|has|have|includes|contains|consists of|causes|affects|results in|leads to|improves|prevents|connects|stores|carries|transmits|supports|organizes|represents|describes|explains|means|refers to|is defined as|can be defined as|can be described as|is known as|is called|stands for|is the process of|is the act of|is a type of|is a kind of|is an example of|the function of|the purpose of|the role of)\b.{4,}$',
       caseSensitive: false,
     ).hasMatch(line);
   }
@@ -793,7 +789,7 @@ class NoteToQuizService {
 
   bool _looksLikeFunctionPattern(String line) {
     return RegExp(
-      r'^[A-Za-z][^?]{4,}\b(?:is used for|used for|responsible for|is responsible for|functions as|serves as|helps|allows|enables|the function of|the purpose of|the role of)\b.{4,}$',
+      r'^[A-Za-z][^?]{4,}\b(?:is used for|used for|responsible for|is responsible for|functions as|serves as|helps|allows|enables|connects|stores|carries|transmits|supports|organizes|the function of|the purpose of|the role of)\b.{4,}$',
       caseSensitive: false,
     ).hasMatch(line);
   }
@@ -1308,89 +1304,41 @@ class NoteToQuizService {
     return evidence;
   }
 
-  List<QuestionModel> _buildTopUpQuestions({
+  List<QuestionModel> _expandStructuredQuestionPool({
     required int noteId,
     required String noteText,
+    required SmartQuizPreview preview,
     required List<QuestionModel> existing,
     required int targetCount,
     required String difficulty,
     required String? sourceFile,
+    required Set<QuizType> quizTypes,
   }) {
+    final result = _generator.generateAvailabilityFromPreview(
+      noteText: noteText,
+      preview: preview,
+      quizTypes: quizTypes,
+      difficulty: difficulty,
+      sourceFile: sourceFile,
+      preserveSourceWording: true,
+      perTypeCap: targetCount < 12 ? 12 : targetCount,
+    );
+    final expanded = _generator.toQuestionModels(
+      result: result,
+      noteId: noteId,
+      difficulty: difficulty,
+      sourceFile: sourceFile,
+    );
     final existingKeys = existing
-        .map((q) => _normalizeQuestion(q.question))
+        .map(_questionIdentityKey)
+        .where((key) => key.trim().isNotEmpty)
         .toSet();
-    final out = <QuestionModel>[];
-    final lines = noteText
-        .split(RegExp(r'\r?\n+'))
-        .map((line) => line.trim())
-        .where((line) => line.length >= 10)
-        .take(260)
+    return expanded
+        .where((question) {
+          final key = _questionIdentityKey(question);
+          return key.trim().isNotEmpty && !existingKeys.contains(key);
+        })
         .toList(growable: false);
-
-    for (
-      var index = 0;
-      index < lines.length && existing.length + out.length < targetCount;
-      index++
-    ) {
-      final line = lines[index];
-      final exactBlank = _safeTopUpBlankForLine(line);
-      if (exactBlank == null) {
-        continue;
-      }
-      final questionText = 'Fill in the blank: ${exactBlank.maskedLine}';
-      final key = _normalizeQuestion(questionText);
-      if (existingKeys.contains(key) ||
-          out.any((q) => _normalizeQuestion(q.question) == key)) {
-        continue;
-      }
-
-      out.add(
-        QuestionModel(
-          noteId: noteId,
-          question: questionText,
-          options: [exactBlank.answer],
-          correctIndex: 0,
-          difficulty: difficulty,
-          sourceFile: sourceFile,
-          questionTypeId: QuizType.fillInTheBlanks.id,
-          answerPayload: {
-            'response_mode': 'typed_blank',
-            'acceptable_answers': [exactBlank.answer],
-            'blank_source': exactBlank.maskedLine,
-          },
-          traceability: QuizSourceTraceModel(
-            sourceRaw: line,
-            parsedItemId: 'topup-$index',
-            sourceIndex: index,
-            parserType: 'topup_exact_fill',
-            confidenceScore: exactBlank.confidence,
-            metadata: const {'strategy': 'topup_exact_fill'},
-          ),
-        ),
-      );
-    }
-
-    return out;
-  }
-
-  _SafeTopUpBlank? _safeTopUpBlankForLine(String line) {
-    final structured = _extractStructuredDefinitionParts(line);
-    if (structured == null) {
-      return null;
-    }
-    final answer = structured.term;
-    final masked = line.replaceFirst(
-      RegExp('\\b${RegExp.escape(answer)}\\b', caseSensitive: false),
-      '_____',
-    );
-    if (masked == line) {
-      return null;
-    }
-    return _SafeTopUpBlank(
-      answer: answer,
-      maskedLine: masked,
-      confidence: structured.confidence,
-    );
   }
 
   String _resolveSourceType({
@@ -1570,6 +1518,22 @@ class NoteToQuizService {
         ),
         confidence: 0.7,
         kind: 'is_phrase',
+      ),
+      (
+        regex: RegExp(
+          r'^(.{2,80}?)\s+(?:is|are)\s+(.+)$',
+          caseSensitive: false,
+        ),
+        confidence: 0.68,
+        kind: 'generic_is',
+      ),
+      (
+        regex: RegExp(
+          r'^(.{2,80}?)\s+(?:has|have|includes|contains|consists of|features|uses|functions as|serves as|is used for|used for|is responsible for|responsible for|helps|allows|enables)\s+(.+)$',
+          caseSensitive: false,
+        ),
+        confidence: 0.67,
+        kind: 'generic_phrase',
       ),
       (
         regex: RegExp(

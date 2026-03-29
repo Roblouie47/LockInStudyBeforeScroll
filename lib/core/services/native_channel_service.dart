@@ -36,6 +36,30 @@ class NativeChannelService {
     await _channel.invokeMethod<void>('stopMonitoring');
   }
 
+  static Future<List<Map<String, dynamic>>> getLaunchableApps() async {
+    final raw = await _channel.invokeMethod<dynamic>('getLaunchableApps');
+    return (raw as List<dynamic>? ?? <dynamic>[])
+        .map((entry) => Map<String, dynamic>.from(entry as Map))
+        .toList(growable: false);
+  }
+
+  static Future<Uint8List?> getAppIcon(String packageName) async {
+    final normalized = packageName.trim();
+    if (normalized.isEmpty) {
+      return null;
+    }
+    final raw = await _channel.invokeMethod<dynamic>('getAppIcon', {
+      'packageName': normalized,
+    });
+    if (raw is Uint8List) {
+      return raw;
+    }
+    if (raw is List<int>) {
+      return Uint8List.fromList(raw);
+    }
+    return null;
+  }
+
   static Future<bool> launchAppByPackage(String packageName) async {
     final raw = await _channel.invokeMethod<dynamic>('launchAppByPackage', {
       'packageName': packageName,
@@ -49,8 +73,9 @@ class NativeChannelService {
   }
 
   static Future<MonitoringDiagnosticsModel> getMonitoringDiagnostics() async {
-    final raw =
-        await _channel.invokeMethod<dynamic>('getMonitoringDiagnostics');
+    final raw = await _channel.invokeMethod<dynamic>(
+      'getMonitoringDiagnostics',
+    );
     final map = Map<String, Object?>.from((raw as Map?) ?? <String, Object?>{});
     return MonitoringDiagnosticsModel.fromMap(map);
   }
@@ -77,8 +102,9 @@ class NativeChannelService {
   }
 
   static Future<Map<String, dynamic>?> consumePendingLockRequest() async {
-    final raw =
-        await _channel.invokeMethod<dynamic>('consumePendingLockRequest');
+    final raw = await _channel.invokeMethod<dynamic>(
+      'consumePendingLockRequest',
+    );
     if (raw == null) {
       return null;
     }
@@ -105,15 +131,15 @@ class NativeChannelService {
     String? sourceFile,
     bool exactMode = false,
   }) async {
-    final raw =
-        await _channel.invokeMethod<dynamic>('generateQuestionsFromText', {
-      'noteId': noteId,
-      'noteText': noteText,
-      'targetCount': targetCount,
-      'difficulty': difficulty,
-      'sourceFile': sourceFile,
-      'exactMode': exactMode,
-    });
+    final raw = await _channel
+        .invokeMethod<dynamic>('generateQuestionsFromText', {
+          'noteId': noteId,
+          'noteText': noteText,
+          'targetCount': targetCount,
+          'difficulty': difficulty,
+          'sourceFile': sourceFile,
+          'exactMode': exactMode,
+        });
 
     final rows = (raw as List<dynamic>? ?? <dynamic>[])
         .map((e) => Map<String, dynamic>.from(e as Map))

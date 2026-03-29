@@ -23,6 +23,27 @@ void main() {
       expect(score.matchedKeywords, isNotEmpty);
     });
 
+    test(
+      'accepts concise evaluation answers when they include the important key points',
+      () {
+        final score = EvaluationAnswerService.scoreEvaluationAnswer(
+          response: 'Feedback helps the speaker adjust the message clearly.',
+          referenceAnswer:
+              'Feedback helps the speaker adjust the message for better understanding.',
+          expectedKeywords: const [
+            'feedback',
+            'speaker',
+            'adjust',
+            'message',
+            'understanding',
+          ],
+        );
+
+        expect(score.isCorrect, isTrue);
+        expect(score.matchedKeywords, containsAll(['feedback', 'speaker']));
+      },
+    );
+
     test('rejects vague evaluation answers that miss the lesson details', () {
       final score = EvaluationAnswerService.scoreEvaluationAnswer(
         response: 'It is important.',

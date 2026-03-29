@@ -167,6 +167,18 @@ class MainActivity : FlutterActivity() {
                         stopService(Intent(this, ForegroundAppMonitorService::class.java))
                         result.success(true)
                     }
+                    "getLaunchableApps" -> {
+                        result.success(AppLaunchHelper.getLaunchableApps(this))
+                    }
+                    "getAppIcon" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val packageName = (args?.get("packageName") as? String)?.trim().orEmpty()
+                        if (packageName.isBlank()) {
+                            result.success(null)
+                            return@setMethodCallHandler
+                        }
+                        result.success(AppLaunchHelper.getAppIconBytes(this, packageName))
+                    }
                     "launchAppByPackage" -> {
                         val args = call.arguments as? Map<*, *>
                         val packageName = (args?.get("packageName") as? String)?.trim().orEmpty()

@@ -9,6 +9,7 @@ import '../../../../core/i18n/app_strings.dart';
 import '../../../../core/models/models.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/theme/layout_tokens.dart';
+import '../../../../core/widgets/app_surfaces.dart';
 import '../../../../core/services/issue_report_service.dart';
 import '../../../../core/services/launch_metrics_service.dart';
 import '../../../../core/services/native_channel_service.dart';
@@ -47,7 +48,6 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     generated: false,
     unlocked: false,
   );
-  QuizAdGateStatus? _adStatus;
   Timer? _vitalsSampler;
   Timer? _monitoringHealthSampler;
   bool _samplingVitals = false;
@@ -66,7 +66,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     'overlay':
         'Needed to show the lock quiz immediately over distracting apps.',
     'accessibility':
-        'Optional fallback for device brands where usage events can be delayed.',
+        'Optional fallback for device brands where usage events can be delayed. LockIn uses it only to detect the active app window for lock protection and does not read typed text.',
   };
 
   static const Map<String, String> _permissionIfDenied = {
@@ -136,7 +136,6 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   void _refreshDashboard({required bool refreshDiagnostics}) {
     unawaited(_loadPermissions());
     unawaited(_loadOnboarding());
-    unawaited(_loadAdStatus());
     if (!_isActiveTab || !_isAppResumed) {
       return;
     }
@@ -230,24 +229,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     );
   }
 
-  Future<void> _loadAdStatus() async {
-    final snapshot = await QuizActionAdService.getStatus();
-    if (!mounted) {
-      return;
-    }
-    final previous = _adStatus;
-    if (previous?.isOnline == snapshot.isOnline &&
-        previous?.adReady == snapshot.adReady &&
-        previous?.statusLabel == snapshot.statusLabel &&
-        previous?.statusMessage == snapshot.statusMessage) {
-      return;
-    }
-    setState(() => _adStatus = snapshot);
-  }
-
   Future<void> _openSupportCenter() async {
-    final snapshot = _adStatus;
-
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -260,57 +242,17 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Support & Ad Access',
+                    'Support',
                     style: Theme.of(context).textTheme.titleLarge,
                   ),
                   const SizedBox(height: 8),
                   Text('Email: ${QuizActionAdService.supportEmail}'),
                   Text(QuizActionAdService.supportResponseSla),
                   const SizedBox(height: 12),
-                  Text(
-                    'Create Quiz and Generate Quiz use rewarded ads when available. If an ad fails, LockIn shows a fallback.',
-                    style: Theme.of(context).textTheme.bodyMedium,
-                  ),
-                  const SizedBox(height: 12),
-                  if (snapshot != null)
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: Theme.of(
-                          context,
-                        ).colorScheme.surfaceContainerHighest,
-                        borderRadius: BorderRadius.circular(18),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            snapshot.statusLabel,
-                            style: Theme.of(context).textTheme.titleSmall
-                                ?.copyWith(fontWeight: FontWeight.w700),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(snapshot.statusMessage),
-                        ],
-                      ),
-                    ),
-                  const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      FilledButton.icon(
-                        onPressed: _openIssueReportForm,
-                        icon: const Icon(Icons.bug_report_rounded),
-                        label: const Text('Report issue'),
-                      ),
-                      FilledButton.icon(
-                        onPressed: _loadAdStatus,
-                        icon: const Icon(Icons.refresh_rounded),
-                        label: const Text('Refresh ad status'),
-                      ),
-                    ],
+                  FilledButton.icon(
+                    onPressed: _openIssueReportForm,
+                    icon: const Icon(Icons.bug_report_rounded),
+                    label: const Text('Report issue'),
                   ),
                 ],
               ),
@@ -517,15 +459,15 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
 
   String get _protectionStatusSubtitle {
     if (_isProtectionActive) {
-      return 'Distracting apps are being monitored and locked.';
+      return 'Distracting apps stay behind your quiz gate.';
     }
     if ((_monitoringHealth?.isRunning ?? false) && _hasAllRequiredPermissions) {
-      return 'Service is running and waiting for the next heartbeat.';
+      return 'Protection is starting.';
     }
     if (!_hasAllRequiredPermissions) {
-      return 'Enable Usage Access and Overlay to turn on protection.';
+      return 'Enable Usage Access and Overlay.';
     }
-    return 'Start monitoring to lock distracting apps.';
+    return 'Turn on protection when you are ready.';
   }
 
   List<String> get _missingPermissions => _permissionTitles.keys
@@ -624,15 +566,13 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
 
     return Scaffold(
-      backgroundColor: colorScheme.surface,
+      backgroundColor: theme.scaffoldBackgroundColor,
       body: SafeArea(
         child: RefreshIndicator(
           onRefresh: () async {
             await _loadPermissions();
-            await _loadAdStatus();
             await _loadMonitoringHealth();
           },
           child: CustomScrollView(
@@ -640,27 +580,38 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
               parent: AlwaysScrollableScrollPhysics(),
             ),
             slivers: [
-              SliverPadding(
-                padding: const EdgeInsets.fromLTRB(
-                  AppLayoutTokens.pageWidePadding,
-                  24,
-                  AppLayoutTokens.pageWidePadding,
-                  28,
-                ),
-                sliver: SliverList(
-                  delegate: SliverChildListDelegate.fixed([
-                    RepaintBoundary(child: _buildActionPanel(theme)),
-                    const SizedBox(height: AppLayoutTokens.sectionGap),
-                    if (!_hasAllRequiredPermissions) ...[
-                      _buildPermissionsWarning(theme),
-                      const SizedBox(height: AppLayoutTokens.compactSectionGap),
+              SliverToBoxAdapter(
+                child: AppPageFrame(
+                  padding: EdgeInsets.fromLTRB(
+                    AppLayoutTokens.pageHorizontalPaddingForWidth(
+                      MediaQuery.sizeOf(context).width,
+                    ),
+                    24,
+                    AppLayoutTokens.pageHorizontalPaddingForWidth(
+                      MediaQuery.sizeOf(context).width,
+                    ),
+                    28,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      RepaintBoundary(child: _buildActionPanel(theme)),
+                      const SizedBox(height: AppLayoutTokens.sectionGap),
+                      if (!_hasAllRequiredPermissions) ...[
+                        _buildPermissionsWarning(theme),
+                        const SizedBox(
+                          height: AppLayoutTokens.compactSectionGap,
+                        ),
+                      ],
+                      if (!_onboardingProgress.isComplete) ...[
+                        _buildOnboardingCard(theme),
+                        const SizedBox(
+                          height: AppLayoutTokens.compactSectionGap,
+                        ),
+                      ],
+                      _buildQuickActionsSection(context),
                     ],
-                    if (!_onboardingProgress.isComplete) ...[
-                      _buildOnboardingCard(theme),
-                      const SizedBox(height: AppLayoutTokens.compactSectionGap),
-                    ],
-                    _buildQuickActionsSection(context),
-                  ]),
+                  ),
                 ),
               ),
             ],
@@ -675,22 +626,9 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     final progress = (_onboardingProgress.completedSteps / 3)
         .clamp(0.0, 1.0)
         .toDouble();
-    final protectionLabel = _isProtectionActive
-        ? 'Protected'
-        : (_hasAllRequiredPermissions ? 'Ready' : 'Setup needed');
-    final statusTone = _isProtectionActive
-        ? Colors.greenAccent
-        : (_hasAllRequiredPermissions
-              ? AppTheme.highlightColor
-              : Colors.orangeAccent);
-
     return Container(
       decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          colors: [Color(0xFF4B5A8A), Color(0xFF22223B)],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
+        color: AppTheme.primaryPanelColorFor(context),
         borderRadius: BorderRadius.circular(30),
         boxShadow: [
           BoxShadow(
@@ -705,33 +643,6 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                _DashboardStatusPill(
-                  icon: _isProtectionActive
-                      ? Icons.verified_rounded
-                      : Icons.flash_on_rounded,
-                  label: protectionLabel,
-                  color: statusTone,
-                ),
-                _DashboardStatusPill(
-                  icon: Icons.checklist_rounded,
-                  label: _onboardingProgress.isComplete
-                      ? 'Setup complete'
-                      : 'Setup ${_onboardingProgress.completedSteps}/3',
-                  color: Colors.white,
-                ),
-                if ((_adStatus?.statusLabel ?? '').trim().isNotEmpty)
-                  _DashboardStatusPill(
-                    icon: Icons.rocket_launch_rounded,
-                    label: _adStatus!.statusLabel,
-                    color: Colors.white,
-                  ),
-              ],
-            ),
-            const SizedBox(height: 18),
             Text(
               'LockIn',
               style: theme.textTheme.displayMedium?.copyWith(
@@ -808,238 +719,76 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     final bool canToggle = !_startingMonitor;
     final bool isProtected = _isProtectionActive;
     final Color stateAccent = _startingMonitor
-        ? Colors.lightBlueAccent
-        : (isProtected ? Colors.greenAccent : Colors.amberAccent);
+        ? AppTheme.infoColor
+        : (isProtected ? AppTheme.successColor : AppTheme.highlightColor);
     final IconData stateIcon = _startingMonitor
         ? Icons.sync_rounded
         : (isProtected ? Icons.verified_user_rounded : Icons.gpp_bad_rounded);
-    final completionLabel = _onboardingProgress.isComplete
-        ? 'Setup complete'
-        : 'Setup ${_onboardingProgress.completedSteps}/3';
-    final permissionsLabel = _hasAllRequiredPermissions
-        ? 'Permissions ready'
-        : '${_missingPermissions.length} permissions left';
-    final adStatusLabel = (_adStatus?.statusLabel ?? '').trim();
-
-    return Container(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: [
-            theme.colorScheme.surface,
-            theme.colorScheme.surfaceContainerLow,
-          ],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
+    return AppHeroPanel(
+      title: _protectionStatusLabel,
+      subtitle: _protectionStatusSubtitle,
+      icon: stateIcon,
+      accentColor: theme.colorScheme.primary,
+      progress: _onboardingProgress.completedSteps / 3,
+      metrics: [
+        AppHeroMetric(
+          label: 'Protection',
+          value: isProtected ? 'Enabled' : 'Off',
+          icon: Icons.verified_user_rounded,
+          color: stateAccent,
         ),
-        borderRadius: BorderRadius.circular(AppLayoutTokens.sectionRadius),
-        border: Border.all(
-          color: theme.colorScheme.outlineVariant.withValues(alpha: 0.92),
+        AppHeroMetric(
+          label: 'Permissions',
+          value: _hasAllRequiredPermissions
+              ? 'Ready'
+              : '${_missingPermissions.length} left',
+          icon: Icons.tune_rounded,
         ),
-        boxShadow: [
-          BoxShadow(
-            color: theme.colorScheme.shadow.withValues(alpha: 0.1),
-            blurRadius: 22,
-            offset: const Offset(0, 12),
-          ),
-        ],
+        AppHeroMetric(
+          label: 'Setup',
+          value: _onboardingProgress.isComplete
+              ? 'Complete'
+              : '${_onboardingProgress.completedSteps}/3',
+          icon: Icons.flag_rounded,
+        ),
+      ],
+      primaryAction: FilledButton.icon(
+        onPressed: canToggle
+            ? () {
+                if (_isProtectionActive) {
+                  _stopMonitoring();
+                } else {
+                  _startMonitoring();
+                }
+              }
+            : null,
+        style: FilledButton.styleFrom(
+          minimumSize: const Size(210, _buttonHeight),
+          backgroundColor: Colors.white,
+          foregroundColor: theme.colorScheme.primary,
+        ),
+        icon: Icon(
+          _startingMonitor
+              ? Icons.sync_rounded
+              : (isProtected
+                    ? Icons.verified_user_rounded
+                    : Icons.play_circle_rounded),
+        ),
+        label: Text(
+          _startingMonitor
+              ? 'Updating...'
+              : (isProtected ? 'Protection on' : 'Start protection'),
+        ),
       ),
-      padding: const EdgeInsets.all(AppLayoutTokens.panelPadding),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              _StatusDot(
-                label: isProtected ? 'Live' : 'Standby',
-                color: isProtected ? Colors.green : Colors.orange,
-              ),
-              _ActionPill(
-                icon: Icons.flag_rounded,
-                label: completionLabel,
-                accent: theme.colorScheme.primary,
-              ),
-              _ActionPill(
-                icon: Icons.tune_rounded,
-                label: permissionsLabel,
-                accent: theme.colorScheme.secondary,
-              ),
-              if (adStatusLabel.isNotEmpty)
-                _ActionPill(
-                  icon: Icons.rocket_launch_rounded,
-                  label: adStatusLabel,
-                  accent: AppTheme.highlightColor,
-                ),
-            ],
+      secondaryAction: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 320),
+        child: Text(
+          'Stay focused with fewer taps.',
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: Colors.white.withValues(alpha: 0.8),
+            height: 1.35,
           ),
-          const SizedBox(height: 18),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                width: 58,
-                height: 58,
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: [
-                      stateAccent.withValues(alpha: 0.24),
-                      theme.colorScheme.surface.withValues(alpha: 0.9),
-                    ],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                    color: stateAccent.withValues(alpha: 0.28),
-                  ),
-                ),
-                alignment: Alignment.center,
-                child: Icon(stateIcon, size: 30, color: theme.primaryColor),
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Focus protection',
-                      style: theme.textTheme.labelLarge?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                        letterSpacing: 0.2,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      _protectionStatusLabel,
-                      style: theme.textTheme.headlineSmall?.copyWith(
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      _protectionStatusSubtitle,
-                      style: theme.textTheme.bodyMedium?.copyWith(height: 1.4),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: theme.colorScheme.surface.withValues(alpha: 0.72),
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(
-                color: theme.colorScheme.outlineVariant.withValues(alpha: 0.72),
-              ),
-            ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  width: 38,
-                  height: 38,
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.primary.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  alignment: Alignment.center,
-                  child: Icon(
-                    Icons.workspace_premium_rounded,
-                    color: theme.colorScheme.primary,
-                    size: 20,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    'Start protection when you want LockIn to guard distracting apps and route you back into study mode.',
-                    style: theme.textTheme.bodySmall?.copyWith(height: 1.45),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
-          LayoutBuilder(
-            builder: (context, constraints) {
-              const spacing = 12.0;
-              final compact = constraints.maxWidth < 360;
-              final itemWidth = compact
-                  ? constraints.maxWidth
-                  : (constraints.maxWidth - spacing) / 2;
-              return Wrap(
-                spacing: spacing,
-                runSpacing: spacing,
-                children: [
-                  SizedBox(
-                    width: itemWidth,
-                    child: _MiniSummaryTile(
-                      icon: Icons.tune_rounded,
-                      title: 'Permissions',
-                      value: _hasAllRequiredPermissions
-                          ? 'Ready'
-                          : '${_missingPermissions.length} missing',
-                    ),
-                  ),
-                  SizedBox(
-                    width: itemWidth,
-                    child: _MiniSummaryTile(
-                      icon: Icons.flag_rounded,
-                      title: 'Progress',
-                      value: completionLabel,
-                    ),
-                  ),
-                ],
-              );
-            },
-          ),
-          const SizedBox(height: 18),
-          SizedBox(
-            width: double.infinity,
-            child: FilledButton.icon(
-              onPressed: canToggle
-                  ? () {
-                      if (_isProtectionActive) {
-                        _stopMonitoring();
-                      } else {
-                        _startMonitoring();
-                      }
-                    }
-                  : null,
-              style: FilledButton.styleFrom(
-                minimumSize: const Size.fromHeight(_buttonHeight),
-                backgroundColor: _startingMonitor
-                    ? theme.colorScheme.tertiary
-                    : (isProtected
-                          ? theme.colorScheme.primary
-                          : theme.colorScheme.secondary),
-                foregroundColor: _startingMonitor
-                    ? theme.colorScheme.onTertiary
-                    : Colors.white,
-              ),
-              icon: Icon(
-                _startingMonitor
-                    ? Icons.sync_rounded
-                    : (isProtected
-                          ? Icons.verified_user_rounded
-                          : Icons.play_circle_rounded),
-              ),
-              label: Text(
-                _startingMonitor
-                    ? 'Updating...'
-                    : (isProtected
-                          ? 'Keep protection on'
-                          : 'Turn on protection'),
-              ),
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -1047,82 +796,79 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   Widget _buildQuickActionsSection(BuildContext context) {
     final theme = Theme.of(context);
     final t = AppStrings.of(context);
+    final mutedAccent = theme.brightness == Brightness.dark
+        ? AppTheme.tint(AppTheme.stoneColor, 0.22)
+        : AppTheme.shade(AppTheme.stoneColor, 0.2);
     final actions = <_QuickActionItem>[
       _QuickActionItem(
-        title: 'Upload new study material',
-        subtitle: 'Turn notes, files, or reviewers into quiz sets.',
+        title: 'Create Quiz',
+        subtitle: 'Turn notes or files into a quiz set.',
         icon: Icons.upload_file_rounded,
-        accent: const Color(0xFF4F7BFF),
+        accent: theme.colorScheme.primary,
         onTap: widget.onTapUploadCta,
       ),
       _QuickActionItem(
         title: 'Take a Quiz',
-        subtitle: 'Practice saved quiz sets in order or shuffled.',
+        subtitle: 'Start a saved quiz set.',
         icon: Icons.quiz_rounded,
-        accent: const Color(0xFF27AE60),
+        accent: theme.colorScheme.secondary,
         onTap: () => Navigator.of(
           context,
         ).push(MaterialPageRoute(builder: (_) => const TakeQuizSetupScreen())),
       ),
       _QuickActionItem(
-        title: 'Contact support',
-        subtitle: 'Check help, sync details, and ad status.',
+        title: 'Support',
+        subtitle: 'Help, sync, and ad status.',
         icon: Icons.support_agent_rounded,
-        accent: const Color(0xFFFFA94D),
+        accent: theme.colorScheme.tertiary,
         onTap: _openSupportCenter,
       ),
       _QuickActionItem(
         title: t.tr('trustAction'),
-        subtitle: 'Review permissions, privacy, and data handling.',
+        subtitle: 'Permissions and data controls.',
         icon: Icons.shield_rounded,
-        accent: const Color(0xFF8E6CFF),
+        accent: mutedAccent,
         onTap: () => Navigator.of(context).push(
           MaterialPageRoute(builder: (_) => const DataTrustCenterScreen()),
         ),
       ),
     ];
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          'Quick actions',
-          style: theme.textTheme.labelLarge?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
-            letterSpacing: 0.4,
+    return AppSectionCard(
+      accentColor: theme.colorScheme.primary,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          AppSectionHeader(
+            eyebrow: 'Quick actions',
+            title: 'Quick actions',
+            description: 'Jump straight into the next task.',
+            icon: Icons.dashboard_customize_rounded,
+            accentColor: theme.colorScheme.primary,
           ),
-        ),
-        const SizedBox(height: 6),
-        Text('Pick up your next study task', style: theme.textTheme.titleLarge),
-        const SizedBox(height: 6),
-        Text(
-          'Jump into your next study move without digging through menus.',
-          style: theme.textTheme.bodyMedium?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
+          const SizedBox(height: 18),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              const spacing = 12.0;
+              final cardWidth = constraints.maxWidth < 460
+                  ? constraints.maxWidth
+                  : (constraints.maxWidth - spacing) / 2;
+              return Wrap(
+                spacing: spacing,
+                runSpacing: spacing,
+                children: actions
+                    .map(
+                      (item) => SizedBox(
+                        width: cardWidth,
+                        child: _QuickActionCard(item: item),
+                      ),
+                    )
+                    .toList(growable: false),
+              );
+            },
           ),
-        ),
-        const SizedBox(height: 14),
-        LayoutBuilder(
-          builder: (context, constraints) {
-            const spacing = 12.0;
-            final cardWidth = constraints.maxWidth < 460
-                ? constraints.maxWidth
-                : (constraints.maxWidth - spacing) / 2;
-            return Wrap(
-              spacing: spacing,
-              runSpacing: spacing,
-              children: actions
-                  .map(
-                    (item) => SizedBox(
-                      width: cardWidth,
-                      child: _QuickActionCard(item: item),
-                    ),
-                  )
-                  .toList(growable: false),
-            );
-          },
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -1131,8 +877,8 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     final bool canToggle = !_startingMonitor;
     final bool isProtected = _isProtectionActive;
     final Color stateAccent = _startingMonitor
-        ? Colors.lightBlueAccent
-        : (isProtected ? Colors.greenAccent : Colors.amberAccent);
+        ? AppTheme.infoColor
+        : (isProtected ? AppTheme.successColor : AppTheme.highlightColor);
     final IconData stateIcon = _startingMonitor
         ? Icons.sync_rounded
         : (isProtected ? Icons.verified_user_rounded : Icons.gpp_bad_rounded);
@@ -1189,10 +935,12 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
               style: ElevatedButton.styleFrom(
                 backgroundColor: _startingMonitor
                     ? theme.colorScheme.tertiary
-                    : (isProtected ? Colors.greenAccent : Colors.amberAccent),
+                    : (isProtected
+                          ? AppTheme.successColor
+                          : AppTheme.highlightColor),
                 foregroundColor: _startingMonitor
                     ? theme.primaryColor
-                    : Colors.black87,
+                    : theme.colorScheme.onTertiary,
                 minimumSize: const Size(88, AppLayoutTokens.buttonHeight),
                 padding: const EdgeInsets.symmetric(horizontal: 20),
                 shape: RoundedRectangleBorder(
@@ -1217,8 +965,8 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                     _startingMonitor
                         ? 'Updating...'
                         : (isProtected
-                              ? 'Protected • Tap to turn off'
-                              : 'Protection off • Tap to turn on'),
+                              ? 'Protected - Tap to turn off'
+                              : 'Protection off - Tap to turn on'),
                     style: const TextStyle(fontWeight: FontWeight.bold),
                   ),
                 ],
@@ -1259,165 +1007,121 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   }
 
   Widget _buildPermissionsWarning(ThemeData theme) {
-    return Container(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: [
-            theme.colorScheme.errorContainer.withValues(alpha: 0.95),
-            theme.colorScheme.errorContainer.withValues(alpha: 0.82),
-          ],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-        borderRadius: BorderRadius.circular(AppLayoutTokens.sectionRadius),
-        border: Border.all(
-          color: theme.colorScheme.error.withValues(alpha: 0.18),
-        ),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(18),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(
-                  Icons.warning_amber_rounded,
-                  color: theme.colorScheme.onErrorContainer,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    'Permissions Missing',
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      color: theme.colorScheme.onErrorContainer,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'LockIn needs Usage Access and Overlay. Accessibility is optional.',
-              style: TextStyle(color: theme.colorScheme.onErrorContainer),
-            ),
-            const SizedBox(height: 12),
-            ..._missingPermissions.map(
+    return AppInfoBanner(
+      icon: Icons.warning_amber_rounded,
+      title: 'Permissions missing',
+      message: 'Usage Access and Overlay are required.',
+      accentColor: theme.colorScheme.error,
+      child: Column(
+        children: _missingPermissions
+            .map(
               (key) => Padding(
-                padding: const EdgeInsets.only(bottom: 8.0),
+                padding: const EdgeInsets.only(bottom: 10),
                 child: Container(
                   width: double.infinity,
                   padding: const EdgeInsets.symmetric(
                     horizontal: 12,
-                    vertical: 10,
+                    vertical: 12,
                   ),
                   decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.4),
+                    color: Colors.white.withValues(alpha: 0.74),
                     borderRadius: BorderRadius.circular(18),
+                    border: Border.all(
+                      color: theme.colorScheme.error.withValues(alpha: 0.14),
+                    ),
                   ),
-                  child: Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    crossAxisAlignment: WrapCrossAlignment.center,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Icon(
-                        Icons.cancel_rounded,
-                        size: 16,
-                        color: Colors.red,
+                      Container(
+                        width: 34,
+                        height: 34,
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.error.withValues(
+                            alpha: 0.12,
+                          ),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        alignment: Alignment.center,
+                        child: Icon(
+                          Icons.cancel_rounded,
+                          size: 18,
+                          color: theme.colorScheme.error,
+                        ),
                       ),
-                      Text(
-                        _permissionTitles[key] ?? key,
-                        overflow: TextOverflow.ellipsis,
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _permissionTitles[key] ?? key,
+                              style: theme.textTheme.titleSmall?.copyWith(
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              _permissionReasons[key] ?? '',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
+                      const SizedBox(width: 12),
                       TextButton(
                         onPressed: () =>
                             _openPermissionSettingsWithRationale(key),
                         child: const Text('Enable'),
-                        style: TextButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 12),
-                          minimumSize: const Size(
-                            72,
-                            AppLayoutTokens.compactButtonHeight,
-                          ),
-                        ),
                       ),
                     ],
                   ),
                 ),
               ),
-            ),
-          ],
-        ),
+            )
+            .toList(growable: false),
       ),
     );
   }
 
   Widget _buildOnboardingCard(ThemeData theme) {
-    return Container(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: [
-            theme.colorScheme.surface,
-            theme.colorScheme.surfaceContainerLow,
-          ],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-        borderRadius: BorderRadius.circular(AppLayoutTokens.sectionRadius),
-        border: Border.all(color: theme.colorScheme.outlineVariant),
-        boxShadow: [
-          BoxShadow(
-            color: theme.colorScheme.shadow.withValues(alpha: 0.06),
-            blurRadius: 18,
-            offset: const Offset(0, 8),
+    return AppSectionCard(
+      accentColor: theme.colorScheme.primary,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          AppSectionHeader(
+            eyebrow: 'Setup',
+            title: 'Finish setup',
+            description: 'Complete one unlock path to enable protection.',
+            icon: Icons.checklist_rounded,
+            accentColor: theme.colorScheme.primary,
+            trailing: AppMetricPill(
+              label: 'Progress',
+              value: '${_onboardingProgress.completedSteps}/3',
+              accentColor: theme.colorScheme.primary,
+            ),
+          ),
+          const SizedBox(height: 14),
+          LinearProgressIndicator(
+            value: _onboardingProgress.completedSteps / 3,
+            backgroundColor: theme.colorScheme.surfaceContainerHighest,
+            color: theme.primaryColor,
+            borderRadius: BorderRadius.circular(999),
+            minHeight: 10,
+          ),
+          const SizedBox(height: 16),
+          FilledButton.icon(
+            onPressed: widget.onTapUploadCta,
+            icon: const Icon(Icons.play_circle_fill_rounded),
+            label: const Text('Continue setup'),
+            style: FilledButton.styleFrom(
+              minimumSize: const Size.fromHeight(_buttonHeight),
+            ),
           ),
         ],
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(18),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text('Setup Progress', style: theme.textTheme.titleMedium),
-                Text(
-                  '${_onboardingProgress.completedSteps}/3',
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    color: theme.primaryColor,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Text(
-              'Finish your first quiz path so the app is ready for real unlock sessions.',
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
-            const SizedBox(height: 12),
-            LinearProgressIndicator(
-              value: _onboardingProgress.completedSteps / 3,
-              backgroundColor: theme.colorScheme.surfaceContainerHighest,
-              color: theme.primaryColor,
-              borderRadius: BorderRadius.circular(999),
-              minHeight: 9,
-            ),
-            const SizedBox(height: 16),
-            FilledButton.icon(
-              onPressed: widget.onTapUploadCta,
-              icon: const Icon(Icons.play_circle_fill_rounded),
-              label: const Text('Continue setup'),
-              style: FilledButton.styleFrom(
-                backgroundColor: theme.primaryColor,
-                minimumSize: const Size.fromHeight(_buttonHeight),
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }
@@ -1500,45 +1204,6 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
 }
 
 // ignore: unused_element
-class _DashboardStatusPill extends StatelessWidget {
-  const _DashboardStatusPill({
-    required this.icon,
-    required this.label,
-    required this.color,
-  });
-
-  final IconData icon;
-  final String label;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 16, color: color),
-          const SizedBox(width: 8),
-          Text(
-            label,
-            style: Theme.of(context).textTheme.labelMedium?.copyWith(
-              color: Colors.white,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-// ignore: unused_element
 class _HeroMetric extends StatelessWidget {
   const _HeroMetric({required this.label, required this.value});
 
@@ -1577,100 +1242,6 @@ class _HeroMetric extends StatelessWidget {
   }
 }
 
-class _StatusDot extends StatelessWidget {
-  const _StatusDot({required this.label, required this.color});
-
-  final String label;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.14),
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 8,
-            height: 8,
-            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-          ),
-          const SizedBox(width: 8),
-          Text(
-            label,
-            style: Theme.of(context).textTheme.labelMedium?.copyWith(
-              color: color,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _MiniSummaryTile extends StatelessWidget {
-  const _MiniSummaryTile({
-    required this.icon,
-    required this.title,
-    required this.value,
-  });
-
-  final IconData icon;
-  final String title;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          colors: [
-            theme.colorScheme.surface,
-            theme.colorScheme.surfaceContainerLow,
-          ],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(
-          color: theme.colorScheme.outlineVariant.withValues(alpha: 0.72),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            width: 36,
-            height: 36,
-            decoration: BoxDecoration(
-              color: theme.colorScheme.primary.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            alignment: Alignment.center,
-            child: Icon(icon, size: 19, color: theme.colorScheme.primary),
-          ),
-          const SizedBox(height: 10),
-          Text(
-            value,
-            style: theme.textTheme.titleSmall?.copyWith(
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-          const SizedBox(height: 2),
-          Text(title, style: theme.textTheme.bodySmall),
-        ],
-      ),
-    );
-  }
-}
-
 class _QuickActionItem {
   const _QuickActionItem({
     required this.title,
@@ -1695,29 +1266,28 @@ class _QuickActionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final surface = Color.alphaBlend(
+      item.accent.withValues(alpha: 0.05),
+      theme.colorScheme.surface,
+    );
     return Material(
       color: Colors.transparent,
       child: InkWell(
         borderRadius: BorderRadius.circular(24),
         onTap: item.onTap,
         child: Ink(
-          padding: const EdgeInsets.all(18),
+          padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
-            gradient: LinearGradient(
-              colors: [
-                item.accent.withValues(alpha: 0.12),
-                theme.colorScheme.surface,
-              ],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ),
+            color: surface,
             borderRadius: BorderRadius.circular(24),
-            border: Border.all(color: theme.colorScheme.outlineVariant),
+            border: Border.all(
+              color: theme.colorScheme.outlineVariant.withValues(alpha: 0.72),
+            ),
             boxShadow: [
               BoxShadow(
-                color: item.accent.withValues(alpha: 0.08),
-                blurRadius: 18,
-                offset: const Offset(0, 10),
+                color: item.accent.withValues(alpha: 0.04),
+                blurRadius: 14,
+                offset: const Offset(0, 8),
               ),
             ],
           ),
@@ -1727,40 +1297,28 @@ class _QuickActionCard extends StatelessWidget {
               Row(
                 children: [
                   Container(
-                    width: 48,
-                    height: 48,
+                    width: 46,
+                    height: 46,
                     decoration: BoxDecoration(
-                      color: item.accent.withValues(alpha: 0.16),
+                      color: item.accent.withValues(alpha: 0.13),
                       borderRadius: BorderRadius.circular(16),
                     ),
                     alignment: Alignment.center,
-                    child: Icon(item.icon, color: item.accent, size: 24),
+                    child: Icon(item.icon, color: item.accent, size: 22),
                   ),
                   const Spacer(),
-                  Container(
-                    width: 34,
-                    height: 34,
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.88),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: item.accent.withValues(alpha: 0.16),
-                      ),
-                    ),
-                    alignment: Alignment.center,
-                    child: Icon(
-                      Icons.arrow_forward_rounded,
-                      size: 18,
-                      color: item.accent,
-                    ),
+                  Icon(
+                    Icons.arrow_forward_rounded,
+                    size: 18,
+                    color: item.accent,
                   ),
                 ],
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 12),
               Text(
                 item.title,
                 style: theme.textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w800,
+                  fontWeight: FontWeight.w700,
                   height: 1.2,
                 ),
               ),
@@ -1769,15 +1327,7 @@ class _QuickActionCard extends StatelessWidget {
                 item.subtitle,
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
-                  height: 1.4,
-                ),
-              ),
-              const SizedBox(height: 14),
-              Text(
-                'Open',
-                style: theme.textTheme.labelLarge?.copyWith(
-                  color: item.accent,
-                  fontWeight: FontWeight.w700,
+                  height: 1.35,
                 ),
               ),
             ],

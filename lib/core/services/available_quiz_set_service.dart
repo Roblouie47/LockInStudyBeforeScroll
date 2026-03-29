@@ -8,16 +8,20 @@ class AvailableQuizSet {
     required this.file,
     required this.questionCount,
     required this.quizTypes,
+    required this.questionCountByType,
     required this.difficulty,
   });
 
   final StudyFileModel file;
   final int questionCount;
   final Set<QuizType> quizTypes;
+  final Map<QuizType, int> questionCountByType;
   final String difficulty;
 
   List<String> get quizTypeIds =>
       quizTypes.map((type) => type.id).toList(growable: false);
+
+  int countForType(QuizType type) => questionCountByType[type] ?? 0;
 }
 
 class AvailableQuizSetService {
@@ -49,6 +53,7 @@ class AvailableQuizSetService {
           file: file,
           questionCount: questions.length,
           quizTypes: inferredConfig.quizTypes,
+          questionCountByType: inferredConfig.questionCountByType,
           difficulty: inferredConfig.difficulty,
         );
       }),

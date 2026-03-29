@@ -44,18 +44,24 @@ class QuizGenerationFeedbackService {
       enabledRecords,
       minConfidence: 0.36,
     );
+    final coverageReady =
+        preview.coverage.coveredLineCount >= 2 ||
+        (preview.coverage.coverageRatio >= 0.22 &&
+            (signalCount > 0 || groupedSignalCount > 0));
 
     if (preview.estimatedQuestionCount > 0) {
       return signalCount > 0 ||
           fallbackReadyCount > 0 ||
           groupedSignalCount >= 2 ||
-          confirmedGroups >= 1;
+          confirmedGroups >= 1 ||
+          coverageReady;
     }
 
     return signalCount >= 1 ||
         fallbackReadyCount >= 2 ||
         groupedSignalCount >= 2 ||
-        confirmedGroups >= 1;
+        confirmedGroups >= 1 ||
+        coverageReady;
   }
 
   static bool previewLooksReady(SmartQuizPreview? preview) {
@@ -303,9 +309,14 @@ class QuizGenerationFeedbackService {
         .where(
           (record) =>
               record.type == StructuredRecordType.termDefinition ||
-              record.type == StructuredRecordType.statementTruth ||
+              record.type == StructuredRecordType.acronymMeaning ||
+              record.type == StructuredRecordType.conceptExplanation ||
+              record.type == StructuredRecordType.functionPurpose ||
+              record.type == StructuredRecordType.statementFact ||
+              record.type == StructuredRecordType.truthStatement ||
               record.type == StructuredRecordType.questionAnswer ||
-              record.type == StructuredRecordType.conceptExample ||
+              record.type == StructuredRecordType.compareContrast ||
+              record.type == StructuredRecordType.causeEffect ||
               record.type == StructuredRecordType.promptKeyPoints,
         )
         .length;
@@ -320,10 +331,16 @@ class QuizGenerationFeedbackService {
         .where(
           (record) =>
               record.type == StructuredRecordType.termDefinition ||
-              record.type == StructuredRecordType.statementTruth ||
+              record.type == StructuredRecordType.acronymMeaning ||
+              record.type == StructuredRecordType.conceptExplanation ||
+              record.type == StructuredRecordType.functionPurpose ||
+              record.type == StructuredRecordType.statementFact ||
+              record.type == StructuredRecordType.truthStatement ||
               record.type == StructuredRecordType.questionAnswer ||
-              record.type == StructuredRecordType.conceptExample ||
+              record.type == StructuredRecordType.compareContrast ||
+              record.type == StructuredRecordType.causeEffect ||
               record.type == StructuredRecordType.categoryItems ||
+              record.type == StructuredRecordType.processSteps ||
               record.type == StructuredRecordType.matchingPairs ||
               record.type == StructuredRecordType.promptKeyPoints,
         )
@@ -344,6 +361,7 @@ class QuizGenerationFeedbackService {
         .where(
           (record) =>
               record.type == StructuredRecordType.categoryItems ||
+              record.type == StructuredRecordType.processSteps ||
               record.type == StructuredRecordType.matchingPairs,
         )
         .length;

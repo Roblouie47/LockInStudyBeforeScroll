@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../theme/app_theme.dart';
+
 enum ToastType { success, info, warning, error }
 
 class ModernToast {
@@ -61,34 +63,54 @@ class ModernToast {
   }
 
   static _ToastStyle _styleFor(ToastType type, ColorScheme scheme) {
+    final isDark = scheme.brightness == Brightness.dark;
+
     switch (type) {
       case ToastType.success:
         return _ToastStyle(
           icon: Icons.check_circle_rounded,
-          background: const Color(0xFFE8F5E9),
-          border: const Color(0xFF66BB6A),
-          foreground: const Color(0xFF1B5E20),
+          background: isDark
+              ? AppTheme.successColor.withValues(alpha: 0.18)
+              : AppTheme.tint(AppTheme.successColor, 0.76),
+          border: AppTheme.successColor.withValues(alpha: isDark ? 0.72 : 0.9),
+          foreground: isDark
+              ? scheme.onSurface
+              : AppTheme.shade(AppTheme.successColor, 0.42),
         );
       case ToastType.warning:
         return _ToastStyle(
           icon: Icons.warning_rounded,
-          background: const Color(0xFFFFF8E1),
-          border: const Color(0xFFFFCA28),
-          foreground: const Color(0xFF8D6E00),
+          background: isDark
+              ? AppTheme.highlightColor.withValues(alpha: 0.18)
+              : AppTheme.tint(AppTheme.highlightColor, 0.76),
+          border: AppTheme.highlightColor.withValues(
+            alpha: isDark ? 0.72 : 0.9,
+          ),
+          foreground: isDark
+              ? scheme.onSurface
+              : AppTheme.shade(AppTheme.highlightColor, 0.4),
         );
       case ToastType.error:
         return _ToastStyle(
           icon: Icons.error_rounded,
-          background: const Color(0xFFFFEBEE),
-          border: const Color(0xFFEF5350),
-          foreground: const Color(0xFFB71C1C),
+          background: isDark
+              ? AppTheme.errorColor.withValues(alpha: 0.2)
+              : AppTheme.tint(AppTheme.errorColor, 0.74),
+          border: AppTheme.errorColor.withValues(alpha: isDark ? 0.76 : 0.9),
+          foreground: isDark
+              ? scheme.onSurface
+              : AppTheme.shade(AppTheme.errorColor, 0.36),
         );
       case ToastType.info:
         return _ToastStyle(
           icon: Icons.info_rounded,
-          background: scheme.surface,
-          border: scheme.outlineVariant,
-          foreground: scheme.onSurface,
+          background: isDark
+              ? scheme.primary.withValues(alpha: 0.18)
+              : AppTheme.tint(scheme.primary, 0.82),
+          border: scheme.primary.withValues(alpha: isDark ? 0.72 : 0.86),
+          foreground: isDark
+              ? scheme.onSurface
+              : AppTheme.shade(scheme.primary, 0.34),
         );
     }
   }

@@ -37,7 +37,7 @@ void main() {
     });
 
     test(
-      'selectQuestions respects per-type counts and skips mastered items',
+      'selectQuestions respects per-type counts, skips attempted items, and reports remaining counts after selection',
       () {
         final questions = <QuestionModel>[
           buildQuestion(
@@ -82,6 +82,7 @@ void main() {
           questions: questions,
           config: config,
           shuffleQuestions: false,
+          attemptedQuestionKeys: const {'id:1'},
           masteredQuestionKeys: const {'id:1'},
         );
 
@@ -92,10 +93,117 @@ void main() {
         });
         expect(result.shortfallCounts[QuizType.trueFalse], 0);
         expect(result.shortfallCounts[QuizType.multipleChoice], 0);
+        expect(result.remainingCounts[QuizType.trueFalse], 0);
+        expect(result.remainingCounts[QuizType.multipleChoice], 1);
         expect(
           result.questions.map((question) => question.id),
           isNot(contains(1)),
         );
+        expect(
+          result.questions.map((question) => inferQuizType(question)).toSet(),
+          containsAll(<QuizType>[
+            QuizType.trueFalse,
+            QuizType.multipleChoice,
+          ]),
+        );
+      },
+    );
+
+    test(
+      'single-type item count stays independent from unlock target',
+      () {
+        final questions = <QuestionModel>[
+          buildQuestion(
+            id: 21,
+            type: QuizType.evaluation,
+            sourceFile: 'lesson-b',
+          ),
+          buildQuestion(
+            id: 22,
+            type: QuizType.evaluation,
+            sourceFile: 'lesson-b',
+          ),
+          buildQuestion(
+            id: 23,
+            type: QuizType.evaluation,
+            sourceFile: 'lesson-b',
+          ),
+          buildQuestion(
+            id: 24,
+            type: QuizType.evaluation,
+            sourceFile: 'lesson-b',
+          ),
+        ];
+
+        final config = LockedAppQuizConfig(
+          requiredCorrectAnswers: 1,
+          relockIntervalMinutes: 5,
+          quizTypeIds: const ['evaluation'],
+          sourceFileNames: const ['lesson-b'],
+          questionCountByType: const <QuizType, int>{
+            QuizType.evaluation: 3,
+          },
+        );
+
+        final result = LockedAppQuizService.selectQuestions(
+          questions: questions,
+          config: config,
+          shuffleQuestions: false,
+        );
+
+        expect(result.questions, hasLength(3));
+        expect(result.selectedCounts[QuizType.evaluation], 3);
+        expect(result.totalRequested, 3);
+      },
+    );
+
+    test(
+      'clampConfigToAvailability keeps unlock target separate from per-type counts',
+      () {
+        final config = LockedAppQuizConfig(
+          requiredCorrectAnswers: 3,
+          relockIntervalMinutes: 5,
+          quizTypeIds: const ['evaluation', 'matching'],
+          sourceFileNames: const ['lesson-c'],
+          questionCountByType: const <QuizType, int>{
+            QuizType.evaluation: 3,
+            QuizType.matching: 2,
+          },
+        );
+
+        final clamped = LockedAppQuizService.clampConfigToAvailability(
+          config: config,
+          availableCounts: const <QuizType, int>{
+            QuizType.evaluation: 6,
+            QuizType.matching: 4,
+          },
+        );
+
+        expect(clamped.requiredCorrectAnswers, 3);
+        expect(clamped.itemCountFor(QuizType.evaluation), 3);
+        expect(clamped.itemCountFor(QuizType.matching), 2);
+        expect(clamped.totalItemCount, 5);
+      },
+    );
+
+    test(
+      'sanitizeSourceFileSelection removes unavailable source sets and keeps real quiz sets selectable',
+      () {
+        final sanitized = LockedAppQuizService.sanitizeSourceFileSelection(
+          selectedSourceFiles: const <String>[
+            'Lesson B',
+            'Missing Set',
+            'Lesson A',
+            'Lesson B',
+          ],
+          availableSourceFiles: const <String>[
+            'Lesson A',
+            'Lesson B',
+            'Lesson C',
+          ],
+        );
+
+        expect(sanitized, const <String>['Lesson A', 'Lesson B']);
       },
     );
 
@@ -134,10 +242,27 @@ void main() {
           isCorrect: true,
         );
 
+        final progress = await LockedAppQuizService.loadProgress('app.one');
+
         final summary = await LockedAppQuizService.loadSourceFileScoreSummary(
           'chapter-1',
         );
 
+        expect(
+          progress.attemptedQuestionKeys,
+          containsAll(<String>[
+            LockedAppQuizService.questionKey(identification),
+            LockedAppQuizService.questionKey(trueFalse),
+          ]),
+        );
+        expect(
+          progress.masteredQuestionKeys,
+          contains(LockedAppQuizService.questionKey(identification)),
+        );
+        expect(
+          progress.masteredQuestionKeys,
+          isNot(contains(LockedAppQuizService.questionKey(trueFalse))),
+        );
         expect(summary.attempted, 3);
         expect(summary.correct, 2);
         expect(summary.scoreForType(QuizType.identification).correct, 1);

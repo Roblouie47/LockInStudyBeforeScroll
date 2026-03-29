@@ -16,9 +16,20 @@ import '../../../core/services/study_file_integrity_service.dart';
 enum _QuestionSortMode { quizType, questionAZ }
 
 class QuizSetEditorScreen extends StatefulWidget {
-  const QuizSetEditorScreen({super.key, required this.initialFile});
+  const QuizSetEditorScreen({
+    super.key,
+    required this.initialFile,
+    this.adGateOverride,
+    this.onRegenerateQuizSet,
+  });
 
   final StudyFileModel initialFile;
+  final Future<QuizAdGateResult> Function(
+    BuildContext context,
+    QuizAdAction action,
+  )?
+  adGateOverride;
+  final Future<void> Function(QuizGenerationConfig config)? onRegenerateQuizSet;
 
   @override
   State<QuizSetEditorScreen> createState() => _QuizSetEditorScreenState();
@@ -288,10 +299,12 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
       return;
     }
 
-    final gateResult = await QuizActionAdService.requireAccess(
-      context,
-      action: QuizAdAction.generateQuiz,
-    );
+    final gateResult = widget.adGateOverride != null
+        ? await widget.adGateOverride!(context, QuizAdAction.generateQuiz)
+        : await QuizActionAdService.requireAccess(
+            context,
+            action: QuizAdAction.generateQuiz,
+          );
     if (!gateResult.granted) {
       _showEditorMessage(gateResult.message, isError: !gateResult.usedFallback);
       return;
@@ -305,32 +318,28 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
       difficulty: config.difficulty,
       preserveSourceWording: true,
     );
-    if (!QuizGenerationFeedbackService.previewLooksReady(preview)) {
-      _showEditorMessage(
-        QuizGenerationFeedbackService.weakContentMessage,
-        isError: true,
-      );
-      return;
-    }
 
     setState(() => _regeneratingSet = true);
     try {
-      await _quizService.createQuestionsAndSaveWithConfig(
-        config: QuizGenerationConfig(
-          title: _currentFile.fileName,
-          rawNoteText: _currentFile.extractedText,
-          sourceFileNameOverride: _currentFile.fileName,
-          sourceFileTypeOverride: _currentFile.fileType,
-          difficulty: config.difficulty == 'exact'
-              ? 'medium'
-              : config.difficulty,
-          exactMode: config.difficulty == 'exact',
-          quizTypes: config.quizTypes,
-          questionCountByType: config.questionCountByType,
-          preparedPreview: preview,
-          replaceExistingSourceQuestions: true,
-        ),
+      final generationConfig = QuizGenerationConfig(
+        title: _currentFile.fileName,
+        rawNoteText: _currentFile.extractedText,
+        sourceFileNameOverride: _currentFile.fileName,
+        sourceFileTypeOverride: _currentFile.fileType,
+        difficulty: config.difficulty == 'exact' ? 'medium' : config.difficulty,
+        exactMode: config.difficulty == 'exact',
+        quizTypes: config.quizTypes,
+        questionCountByType: config.questionCountByType,
+        preparedPreview: preview,
+        replaceExistingSourceQuestions: true,
       );
+      if (widget.onRegenerateQuizSet != null) {
+        await widget.onRegenerateQuizSet!(generationConfig);
+      } else {
+        await _quizService.createQuestionsAndSaveWithConfig(
+          config: generationConfig,
+        );
+      }
       final refreshHadError = await _runEditorFollowUpSteps(
         stagePrefix: 'regenerate_quiz_set',
         steps: {'reload_questions': _loadQuestions},
@@ -742,7 +751,6 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
     }
 
     var correctIndex = question.correctIndex.clamp(0, 3);
-    var difficulty = question.difficulty;
     final selectedMultipleResponseIndices = question.correctIndices.toSet();
     var dialogSaving = false;
 
@@ -910,7 +918,7 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
             question: nextQuestion,
             options: nextOptions,
             correctIndex: nextCorrectIndex,
-            difficulty: difficulty,
+            difficulty: question.difficulty,
             sourceFile: _currentFile.fileName,
             traceability: question.traceability,
             questionTypeId: (question.questionTypeId ?? quizType.id),
@@ -1194,34 +1202,18 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
                         ),
                       ),
                     const SizedBox(height: 10),
-                    DropdownButtonFormField<String>(
-                      initialValue: difficulty,
-                      items: const [
-                        DropdownMenuItem(
-                          value: 'easy',
-                          child: Text('Difficulty: Easy'),
-                        ),
-                        DropdownMenuItem(
-                          value: 'medium',
-                          child: Text('Difficulty: Medium'),
-                        ),
-                        DropdownMenuItem(
-                          value: 'hard',
-                          child: Text('Difficulty: Hard'),
-                        ),
-                        DropdownMenuItem(
-                          value: 'exact',
-                          child: Text('Difficulty: Exact'),
-                        ),
-                      ],
-                      onChanged: (value) {
-                        if (value == null) {
-                          return;
-                        }
-                        setDialogState(() => difficulty = value);
-                      },
-                      decoration: const InputDecoration(
-                        border: OutlineInputBorder(),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: Theme.of(
+                          context,
+                        ).colorScheme.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Text(
+                        'Difficulty stays ${_configService.difficultyLabel(question.difficulty)} for this quiz set.',
+                        style: Theme.of(context).textTheme.bodySmall,
                       ),
                     ),
                   ],
@@ -1244,6 +1236,8 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
         );
       },
     );
+
+    await WidgetsBinding.instance.endOfFrame;
 
     questionController.dispose();
     optionAController.dispose();

@@ -1,4 +1,3 @@
-import 'package:device_apps/device_apps.dart';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
@@ -9,6 +8,8 @@ import '../../../../core/models/quiz_type.dart';
 import '../../../../core/services/locked_app_quiz_service.dart';
 import '../../../../core/services/native_channel_service.dart';
 import '../../../../core/services/sync_queue_service.dart';
+import '../../../../core/theme/layout_tokens.dart';
+import '../../../../core/widgets/app_surfaces.dart';
 
 class LockedAppsScreen extends StatefulWidget {
   const LockedAppsScreen({super.key});
@@ -63,28 +64,33 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
     await _loadRuleConfigs();
     final studyFiles = await _db.getStudyFiles();
 
-    final installed = await DeviceApps.getInstalledApplications(
-      includeAppIcons: false,
-      includeSystemApps: false,
-      onlyAppsWithLaunchIntent: true,
-    );
+    final installed = await NativeChannelService.getLaunchableApps();
 
     final savedRows = await _db.getLockedApps();
     final savedByPackage = {for (final row in savedRows) row.packageName: row};
 
     final merged =
-        installed.map((app) {
-          final existing = savedByPackage[app.packageName];
-          return LockedAppModel(
-            id: existing?.id,
-            packageName: app.packageName,
-            appName: app.appName,
-            isLocked: existing?.isLocked ?? false,
-            temporaryUnlockUntil: existing?.temporaryUnlockUntil,
+        installed
+            .map((app) {
+              final packageName =
+                  (app['package_name'] as String?)?.trim() ?? '';
+              final rawAppName = (app['app_name'] as String?)?.trim() ?? '';
+              final appName = rawAppName.isEmpty ? packageName : rawAppName;
+              final existing = savedByPackage[packageName];
+              return LockedAppModel(
+                id: existing?.id,
+                packageName: packageName,
+                appName: appName,
+                isLocked: existing?.isLocked ?? false,
+                temporaryUnlockUntil: existing?.temporaryUnlockUntil,
+              );
+            })
+            .where((app) => app.packageName.isNotEmpty)
+            .toList()
+          ..sort(
+            (a, b) =>
+                a.appName.toLowerCase().compareTo(b.appName.toLowerCase()),
           );
-        }).toList()..sort(
-          (a, b) => a.appName.toLowerCase().compareTo(b.appName.toLowerCase()),
-        );
 
     if (!mounted) {
       return;
@@ -213,7 +219,7 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
   String _subtitleForRule(LockedAppQuizConfig rule) {
     final totalItems = rule.totalItemCount;
     final typeCount = rule.quizTypes.length;
-    return '${totalItems == 1 ? '1 item' : '$totalItems items'} | ${typeCount == 1 ? '1 quiz type' : '$typeCount quiz types'} | ${rule.sourceFilesLabel} | Unlock: ${rule.requiredCorrectAnswers} | ${rule.relockIntervalMinutes}m';
+    return '${totalItems == 1 ? 'Pool: 1 item' : 'Pool: $totalItems items'} | ${typeCount == 1 ? '1 quiz type' : '$typeCount quiz types'} | ${rule.sourceFilesLabel} | Need ${rule.requiredCorrectAnswers} correct | ${rule.relockIntervalMinutes}m';
   }
 
   Future<void> _openRuleEditor(LockedAppModel app) async {
@@ -231,12 +237,20 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
     final allSourceQuestions = await _loadQuestionsForSources(
       availableSourceFiles,
     );
+    final sanitizedInitialSourceFiles =
+        LockedAppQuizService.sanitizeSourceFileSelection(
+          selectedSourceFiles: current.sourceFileNames,
+          availableSourceFiles: availableSourceFiles,
+        );
+    final removedInitialSourceCount =
+        current.sourceFileNames.toSet().length -
+        sanitizedInitialSourceFiles.length;
     var availableCounts = _availableCountsForSources(
       allSourceQuestions: allSourceQuestions,
-      selectedSourceFiles: current.sourceFileNames,
+      selectedSourceFiles: sanitizedInitialSourceFiles,
     );
     var draft = _sanitizeDraftConfig(
-      config: current,
+      config: current.copyWith(sourceFileNames: sanitizedInitialSourceFiles),
       availableCounts: availableCounts,
     );
 
@@ -253,12 +267,20 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
                 : totalSelectedItems.clamp(1, 100);
 
             void updateDraft(LockedAppQuizConfig nextDraft) {
+              final sanitizedSourceFiles =
+                  LockedAppQuizService.sanitizeSourceFileSelection(
+                    selectedSourceFiles: nextDraft.sourceFileNames,
+                    availableSourceFiles: availableSourceFiles,
+                  );
+              final sanitizedDraft = nextDraft.copyWith(
+                sourceFileNames: sanitizedSourceFiles,
+              );
               availableCounts = _availableCountsForSources(
                 allSourceQuestions: allSourceQuestions,
-                selectedSourceFiles: nextDraft.sourceFileNames,
+                selectedSourceFiles: sanitizedSourceFiles,
               );
               draft = _sanitizeDraftConfig(
-                config: nextDraft,
+                config: sanitizedDraft,
                 availableCounts: availableCounts,
               );
             }
@@ -292,7 +314,7 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      'Choose which generated quiz sets this locked app can use. Leave everything unselected to use all source quiz sets.',
+                      'Choose the quiz sets this app can use.',
                       style: theme.textTheme.bodySmall,
                     ),
                     const SizedBox(height: 12),
@@ -305,70 +327,84 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
                       Wrap(
                         spacing: 8,
                         runSpacing: 8,
-                        children: availableSourceFiles.map((fileName) {
-                          final selected = draft.sourceFileNames.contains(
-                            fileName,
-                          );
-                          return FilterChip(
-                            label: Text(
-                              fileName,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            selected: selected,
-                            onSelected: (value) {
+                        children: [
+                          FilterChip(
+                            avatar: const Icon(Icons.layers_rounded, size: 18),
+                            label: const Text('All source sets'),
+                            selected: draft.sourceFileNames.isEmpty,
+                            onSelected: (_) {
                               setModalState(() {
-                                final next = draft.sourceFileNames.toSet();
-                                if (value) {
-                                  next.add(fileName);
-                                } else {
-                                  next.remove(fileName);
-                                }
                                 updateDraft(
                                   draft.copyWith(
-                                    sourceFileNames: next.toList(
-                                      growable: false,
-                                    ),
+                                    sourceFileNames: const <String>[],
                                   ),
                                 );
                               });
                             },
-                          );
-                        }).toList(),
+                          ),
+                          ...availableSourceFiles.map((fileName) {
+                            final selected = draft.sourceFileNames.contains(
+                              fileName,
+                            );
+                            return FilterChip(
+                              label: Text(
+                                fileName,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              selected: selected,
+                              onSelected: (value) {
+                                setModalState(() {
+                                  final next = draft.sourceFileNames.toSet();
+                                  if (value) {
+                                    next.add(fileName);
+                                  } else {
+                                    next.remove(fileName);
+                                  }
+                                  updateDraft(
+                                    draft.copyWith(
+                                      sourceFileNames: next.toList(
+                                        growable: false,
+                                      ),
+                                    ),
+                                  );
+                                });
+                              },
+                            );
+                          }),
+                        ],
                       ),
-                    if (draft.sourceFileNames.isNotEmpty) ...[
+                    if (removedInitialSourceCount > 0) ...[
                       const SizedBox(height: 8),
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: TextButton.icon(
-                          onPressed: () {
-                            setModalState(() {
-                              updateDraft(
-                                draft.copyWith(
-                                  sourceFileNames: const <String>[],
-                                ),
-                              );
-                            });
-                          },
-                          icon: const Icon(Icons.clear_all_rounded),
-                          label: const Text('Use all source sets'),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.surfaceContainerHighest,
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        child: Text(
+                          removedInitialSourceCount == 1
+                              ? '1 unavailable source set was removed from this lock rule.'
+                              : '$removedInitialSourceCount unavailable source sets were removed from this lock rule.',
+                          style: theme.textTheme.bodySmall,
                         ),
                       ),
                     ],
                     const SizedBox(height: 4),
                     Text(
                       draft.sourceFileNames.isEmpty
-                          ? 'All quiz types with generated questions are available when no source set is selected.'
-                          : '${draft.sourceFileNames.length} source set(s) selected for this locked app.',
+                          ? 'All source sets are active.'
+                          : '${draft.sourceFileNames.length} source set(s) selected.',
                       style: theme.textTheme.bodySmall,
                     ),
                     const SizedBox(height: 12),
                     Text(
-                      'Quiz types and items per unlock round',
+                      'Quiz types and item limits',
                       style: theme.textTheme.labelLarge,
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      'Enable the quiz types you want and set how many items each type should show. The count cannot go above the reliable items already generated for the selected source quiz sets.',
+                      'Set how many questions each quiz type can contribute to the locked quiz pool.',
                       style: theme.textTheme.bodySmall,
                     ),
                     const SizedBox(height: 10),
@@ -446,9 +482,10 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
                             ),
                             if (enabled && available > 0) ...[
                               const SizedBox(height: 10),
-                              Row(
-                                children: [
-                                  IconButton(
+                              LayoutBuilder(
+                                builder: (context, constraints) {
+                                  final compact = constraints.maxWidth < 360;
+                                  final decrementButton = IconButton(
                                     onPressed: selectedCount > 1
                                         ? () {
                                             setModalState(() {
@@ -472,19 +509,8 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
                                         : null,
                                     icon: const Icon(Icons.remove_rounded),
                                     tooltip: 'Decrease item count',
-                                  ),
-                                  Expanded(
-                                    child: Center(
-                                      child: Text(
-                                        '$selectedCount of $available item${available == 1 ? '' : 's'}',
-                                        style: theme.textTheme.titleSmall
-                                            ?.copyWith(
-                                              fontWeight: FontWeight.w700,
-                                            ),
-                                      ),
-                                    ),
-                                  ),
-                                  IconButton(
+                                  );
+                                  final incrementButton = IconButton(
                                     onPressed: selectedCount < available
                                         ? () {
                                             setModalState(() {
@@ -508,8 +534,42 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
                                         : null,
                                     icon: const Icon(Icons.add_rounded),
                                     tooltip: 'Increase item count',
-                                  ),
-                                ],
+                                  );
+                                  final countText = Text(
+                                    '$selectedCount of $available item${available == 1 ? '' : 's'}',
+                                    textAlign: TextAlign.center,
+                                    style: theme.textTheme.titleSmall?.copyWith(
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  );
+
+                                  if (compact) {
+                                    return Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        Center(child: countText),
+                                        const SizedBox(height: 4),
+                                        Row(
+                                          mainAxisAlignment:
+                                              MainAxisAlignment.center,
+                                          children: [
+                                            decrementButton,
+                                            incrementButton,
+                                          ],
+                                        ),
+                                      ],
+                                    );
+                                  }
+
+                                  return Row(
+                                    children: [
+                                      decrementButton,
+                                      Expanded(child: Center(child: countText)),
+                                      incrementButton,
+                                    ],
+                                  );
+                                },
                               ),
                             ],
                           ],
@@ -527,7 +587,7 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'Unlock round summary',
+                            'Configured quiz pool',
                             style: theme.textTheme.titleSmall?.copyWith(
                               fontWeight: FontWeight.w700,
                             ),
@@ -535,8 +595,8 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
                           const SizedBox(height: 6),
                           Text(
                             totalSelectedItems > 0
-                                ? '$totalSelectedItems item${totalSelectedItems == 1 ? '' : 's'} will appear each unlock round across ${draft.quizTypes.length} quiz type${draft.quizTypes.length == 1 ? '' : 's'}.'
-                                : 'Enable at least one quiz type with available items to save this lock quiz setup.',
+                                ? '$totalSelectedItems item${totalSelectedItems == 1 ? '' : 's'} are available across ${draft.quizTypes.length} type${draft.quizTypes.length == 1 ? '' : 's'}. The unlock target below only controls how many correct answers are needed.'
+                                : 'Choose at least one quiz type.',
                             style: theme.textTheme.bodySmall,
                           ),
                         ],
@@ -561,11 +621,16 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
                               setModalState(() {
                                 updateDraft(
                                   draft.copyWith(
-                                    requiredCorrectAnswers: value.round(),
+                            requiredCorrectAnswers: value.round(),
                                   ),
                                 );
                               });
                             },
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'This changes unlock progress only. It does not change the quiz item counts above.',
+                      style: theme.textTheme.bodySmall,
                     ),
                     const SizedBox(height: 6),
                     Text(
@@ -588,18 +653,28 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
                         });
                       },
                     ),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
+                    AppAdaptiveButtonGroup(
                       children: [
-                        TextButton(
+                        OutlinedButton(
                           onPressed: () => Navigator.of(context).pop(),
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(
+                              0,
+                              AppLayoutTokens.buttonHeight,
+                            ),
+                          ),
                           child: const Text('Cancel'),
                         ),
-                        const SizedBox(width: 8),
                         FilledButton(
                           onPressed: totalSelectedItems <= 0
                               ? null
                               : () => Navigator.of(context).pop(draft),
+                          style: FilledButton.styleFrom(
+                            minimumSize: const Size(
+                              0,
+                              AppLayoutTokens.buttonHeight,
+                            ),
+                          ),
                           child: const Text('Save'),
                         ),
                       ],
@@ -632,8 +707,7 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
     _iconLoading.add(packageName);
 
     try {
-      final app = await DeviceApps.getApp(packageName, true);
-      final icon = app is ApplicationWithIcon ? app.icon : null;
+      final icon = await NativeChannelService.getAppIcon(packageName);
       if (!mounted) {
         return;
       }
@@ -647,6 +721,8 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final screenWidth = MediaQuery.sizeOf(context).width;
     final visibleApps = _query.isEmpty
         ? _apps
         : _apps
@@ -656,90 +732,191 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
                     app.packageName.toLowerCase().contains(_query),
               )
               .toList();
+    final lockedCount = _apps.where((e) => e.isLocked).length;
 
     return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
+      child: AppPageFrame(
+        padding: EdgeInsets.fromLTRB(
+          AppLayoutTokens.pageHorizontalPaddingForWidth(screenWidth),
+          AppLayoutTokens.pageVerticalPaddingForWidth(screenWidth),
+          AppLayoutTokens.pageHorizontalPaddingForWidth(screenWidth),
+          AppLayoutTokens.pageVerticalPaddingForWidth(screenWidth),
+        ),
         child: Column(
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'Locked Apps Manager',
-                    style: Theme.of(context).textTheme.headlineSmall,
+            AppSectionCard(
+              accentColor: theme.colorScheme.primary,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  AppSectionHeader(
+                    eyebrow: 'Focus control',
+                    title: 'Locked apps manager',
+                    description:
+                        'Choose locked apps and tune each unlock rule.',
+                    icon: Icons.lock_outline_rounded,
+                    accentColor: theme.colorScheme.primary,
+                    trailing: IconButton(
+                      onPressed: _loadInstalledApps,
+                      icon: const Icon(Icons.refresh_rounded),
+                      tooltip: 'Refresh installed apps',
+                    ),
                   ),
-                ),
-                IconButton(
-                  onPressed: _loadInstalledApps,
-                  icon: const Icon(Icons.refresh_rounded),
-                  tooltip: 'Refresh installed apps',
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _searchController,
-              decoration: const InputDecoration(
-                prefixIcon: Icon(Icons.search_rounded),
-                hintText: 'Search apps to lock',
-                border: OutlineInputBorder(),
+                  const SizedBox(height: 16),
+                  TextField(
+                    controller: _searchController,
+                    decoration: const InputDecoration(
+                      prefixIcon: Icon(Icons.search_rounded),
+                      hintText: 'Search apps to lock',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    children: [
+                      AppMetricPill(
+                        label: 'Locked',
+                        value: '$lockedCount',
+                        icon: Icons.lock_rounded,
+                        accentColor: theme.colorScheme.primary,
+                      ),
+                      AppMetricPill(
+                        label: 'Available',
+                        value: '${_apps.length}',
+                        icon: Icons.apps_rounded,
+                        accentColor: theme.colorScheme.secondary,
+                      ),
+                      AppMetricPill(
+                        label: 'Search results',
+                        value: '${visibleApps.length}',
+                        icon: Icons.filter_list_rounded,
+                        accentColor: theme.colorScheme.tertiary,
+                      ),
+                    ],
+                  ),
+                ],
               ),
             ),
-            const SizedBox(height: 10),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                'Locked: ${_apps.where((e) => e.isLocked).length} / ${_apps.length}',
-                style: Theme.of(context).textTheme.bodyMedium,
-              ),
-            ),
-            const SizedBox(height: 8),
+            const SizedBox(height: AppLayoutTokens.compactSectionGap),
             Expanded(
               child: _isLoading
                   ? const Center(child: CircularProgressIndicator())
                   : visibleApps.isEmpty
-                  ? const Center(child: Text('No apps found.'))
+                  ? const AppEmptyStateCard(
+                      icon: Icons.apps_outlined,
+                      title: 'No apps found',
+                      message: 'Try a different search or refresh the list.',
+                    )
                   : ListView.builder(
                       itemCount: visibleApps.length,
                       itemBuilder: (context, index) {
                         final app = visibleApps[index];
                         final rule = _ruleFor(app.packageName);
-                        return Card(
-                          margin: const EdgeInsets.only(bottom: 8),
-                          child: ListTile(
-                            leading: _AppIcon(
-                              packageName: app.packageName,
-                              bytes: _iconCache[app.packageName],
-                              onVisible: _loadIconIfNeeded,
-                            ),
-                            title: Text(
-                              app.appName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            subtitle: Text(
-                              _subtitleForRule(rule),
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            trailing: SizedBox(
-                              width: 108,
-                              child: Row(
-                                mainAxisAlignment: MainAxisAlignment.end,
-                                children: [
-                                  IconButton(
-                                    onPressed: () => _openRuleEditor(app),
-                                    icon: const Icon(Icons.edit_outlined),
-                                    tooltip: 'Edit lock quiz settings',
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: AppSectionCard(
+                            padding: const EdgeInsets.all(16),
+                            accentColor: app.isLocked
+                                ? theme.colorScheme.primary
+                                : theme.colorScheme.secondary,
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                _AppIcon(
+                                  packageName: app.packageName,
+                                  bytes: _iconCache[app.packageName],
+                                  onVisible: _loadIconIfNeeded,
+                                ),
+                                const SizedBox(width: 14),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: Text(
+                                              app.appName,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: theme.textTheme.titleSmall,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 10,
+                                              vertical: 6,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color:
+                                                  (app.isLocked
+                                                          ? theme
+                                                                .colorScheme
+                                                                .primary
+                                                          : theme
+                                                                .colorScheme
+                                                                .surfaceContainerHighest)
+                                                      .withValues(
+                                                        alpha: app.isLocked
+                                                            ? 0.12
+                                                            : 1,
+                                                      ),
+                                              borderRadius:
+                                                  BorderRadius.circular(999),
+                                            ),
+                                            child: Text(
+                                              app.isLocked ? 'Locked' : 'Open',
+                                              style: theme.textTheme.bodySmall
+                                                  ?.copyWith(
+                                                    color: app.isLocked
+                                                        ? theme
+                                                              .colorScheme
+                                                              .primary
+                                                        : theme
+                                                              .colorScheme
+                                                              .onSurfaceVariant,
+                                                    fontWeight: FontWeight.w700,
+                                                  ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 6),
+                                      Text(
+                                        _subtitleForRule(rule),
+                                        maxLines: 3,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: theme.textTheme.bodySmall,
+                                      ),
+                                      const SizedBox(height: 12),
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: OutlinedButton.icon(
+                                              onPressed: () =>
+                                                  _openRuleEditor(app),
+                                              icon: const Icon(
+                                                Icons.edit_rounded,
+                                              ),
+                                              label: const Text('Edit'),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 12),
+                                          Switch(
+                                            value: app.isLocked,
+                                            onChanged: (value) =>
+                                                _toggleLock(app, value),
+                                          ),
+                                        ],
+                                      ),
+                                    ],
                                   ),
-                                  Switch(
-                                    value: app.isLocked,
-                                    onChanged: (value) =>
-                                        _toggleLock(app, value),
-                                  ),
-                                ],
-                              ),
+                                ),
+                              ],
                             ),
                           ),
                         );

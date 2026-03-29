@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -11,8 +12,8 @@ import 'core/services/launch_metrics_service.dart';
 import 'core/services/native_channel_service.dart';
 import 'core/services/operational_event_service.dart';
 import 'core/services/sync_queue_service.dart';
+import 'core/services/theme_mode_service.dart';
 import 'core/theme/app_theme.dart';
-import 'core/theme/layout_tokens.dart';
 import 'core/widgets/modern_toast.dart';
 import 'features/home/presentation/home_modern_dashboard.dart';
 import 'features/locked_apps/presentation/locked_apps_screen.dart';
@@ -27,19 +28,26 @@ class LockInApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      debugShowCheckedModeBanner: false,
-      locale: const Locale('en'),
-      onGenerateTitle: (context) => AppStrings.of(context).tr('appTitle'),
-      theme: AppTheme.lightTheme,
-      supportedLocales: AppStrings.supportedLocales,
-      localizationsDelegates: const [
-        AppStrings.delegate,
-        GlobalMaterialLocalizations.delegate,
-        GlobalWidgetsLocalizations.delegate,
-        GlobalCupertinoLocalizations.delegate,
-      ],
-      home: const RootNavigationScreen(),
+    return AnimatedBuilder(
+      animation: ThemeModeService.instance,
+      builder: (context, _) {
+        return MaterialApp(
+          debugShowCheckedModeBanner: false,
+          locale: const Locale('en'),
+          onGenerateTitle: (context) => AppStrings.of(context).tr('appTitle'),
+          theme: AppTheme.lightTheme,
+          darkTheme: AppTheme.darkTheme,
+          themeMode: ThemeModeService.instance.themeMode,
+          supportedLocales: AppStrings.supportedLocales,
+          localizationsDelegates: const [
+            AppStrings.delegate,
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+          ],
+          home: const RootNavigationScreen(),
+        );
+      },
     );
   }
 }
@@ -493,6 +501,13 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
     return StudyUploadScreen(
       guidedMode: _guidedSetupActive,
       onGuidedGenerateComplete: _onGuidedGenerateComplete,
+      onQuizCreated: _guidedSetupActive
+          ? null
+          : () {
+              if (mounted) {
+                _setCurrentTab(0);
+              }
+            },
     );
   }
 
@@ -520,53 +535,34 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final screenWidth = MediaQuery.sizeOf(context).width;
+    final colorScheme = theme.colorScheme;
+    final screenSize = MediaQuery.sizeOf(context);
+    final screenWidth = screenSize.width;
+    final screenHeight = screenSize.height;
     final keyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
-    final compactNav = screenWidth < 380;
-    final navHeight = compactNav
-        ? AppLayoutTokens.compactNavHeight
-        : AppLayoutTokens.regularNavHeight;
+    final compactNav = screenWidth < 380 || screenHeight < 760;
+    final ultraCompactNav = screenHeight < 430;
+    final navBackgroundColor = colorScheme.surfaceContainerLow;
+    final navHeight = ultraCompactNav ? 88.0 : (compactNav ? 100.0 : 112.0);
     return Scaffold(
       body: IndexedStack(index: _index, children: _buildIndexedScreens()),
       bottomNavigationBar: keyboardVisible
           ? null
           : DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [
-                    theme.colorScheme.surface,
-                    theme.colorScheme.surfaceContainerLow,
-                  ],
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                ),
-                border: Border(
-                  top: BorderSide(
-                    color: theme.colorScheme.outlineVariant.withValues(
-                      alpha: 0.9,
-                    ),
-                  ),
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: theme.colorScheme.shadow.withValues(alpha: 0.08),
-                    blurRadius: 20,
-                    offset: const Offset(0, -6),
-                  ),
-                ],
-              ),
+              decoration: BoxDecoration(color: navBackgroundColor),
               child: SafeArea(
                 top: false,
                 child: Container(
                   height: navHeight,
+                  color: navBackgroundColor,
                   padding: EdgeInsets.fromLTRB(
                     compactNav ? 8 : 10,
+                    ultraCompactNav ? 2 : (compactNav ? 6 : 8),
                     compactNav ? 8 : 10,
-                    compactNav ? 8 : 10,
-                    compactNav ? 8 : 10,
+                    ultraCompactNav ? 2 : (compactNav ? 4 : 6),
                   ),
                   child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       for (var i = 0; i < _navItems.length; i++)
                         Expanded(
@@ -599,93 +595,95 @@ class _BottomNavItem extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final selectedColor = theme.colorScheme.primary;
-    final unselectedColor = theme.colorScheme.onSurfaceVariant;
+    final colorScheme = theme.colorScheme;
+    final screenHeight = MediaQuery.sizeOf(context).height;
+    final iconColor = colorScheme.onSurfaceVariant;
+    final selectedColor = colorScheme.onPrimaryContainer;
+    final unselectedColor = colorScheme.onSurfaceVariant;
+    final selectedPillColor = colorScheme.primaryContainer.withValues(
+      alpha: theme.brightness == Brightness.dark ? 0.92 : 0.96,
+    );
 
     return LayoutBuilder(
       builder: (context, constraints) {
         final availableWidth = constraints.maxWidth;
-        final compact = availableWidth < 82;
-        final iconPillWidth =
-            (selected ? availableWidth * 0.84 : availableWidth * 0.78)
-                .clamp(52.0, 72.0)
-                .toDouble();
-        final iconPillHeight = compact ? 38.0 : 44.0;
-        final iconSize = compact ? 20.0 : 23.0;
-        final labelSize = compact ? 11.0 : 12.0;
-        final horizontalPadding = compact ? 1.0 : 4.0;
-        final verticalGap = compact ? 5.0 : 6.0;
+        final compact = availableWidth < 82 || screenHeight < 760;
+        final ultraCompact = availableWidth < 62 || screenHeight < 430;
+        final horizontalPadding = compact ? 2.0 : 4.0;
+        final maxPillWidth = math.max(
+          0.0,
+          availableWidth - (horizontalPadding * 2),
+        );
+        final iconPillWidth = math.min(
+          ultraCompact ? 48.0 : (compact ? 56.0 : 76.0),
+          maxPillWidth,
+        );
+        final iconPillHeight = ultraCompact ? 34.0 : (compact ? 40.0 : 46.0);
+        final iconSize = ultraCompact ? 20.0 : (compact ? 22.0 : 24.0);
+        final labelSize = ultraCompact ? 11.0 : (compact ? 12.0 : 13.5);
+        final iconLabelGap = ultraCompact ? 4.0 : (compact ? 7.0 : 9.0);
+        final labelSlotHeight = ultraCompact ? 32.0 : (compact ? 40.0 : 48.0);
+        final topGap = ultraCompact ? 0.0 : (compact ? 2.0 : 4.0);
 
         return InkWell(
-          borderRadius: BorderRadius.circular(22),
+          borderRadius: BorderRadius.circular(24),
           onTap: onTap,
           child: Padding(
             padding: EdgeInsets.symmetric(
               horizontal: horizontalPadding,
-              vertical: 1,
+              vertical: 0,
             ),
             child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
+              mainAxisAlignment: MainAxisAlignment.start,
               children: [
-                AnimatedContainer(
-                  duration: const Duration(milliseconds: 180),
-                  curve: Curves.easeOutCubic,
-                  width: iconPillWidth,
+                SizedBox(height: topGap),
+                SizedBox(
                   height: iconPillHeight,
-                  decoration: BoxDecoration(
-                    gradient: selected
-                        ? LinearGradient(
-                            colors: [
-                              selectedColor,
-                              theme.colorScheme.secondary,
-                            ],
-                            begin: Alignment.topLeft,
-                            end: Alignment.bottomRight,
-                          )
-                        : null,
-                    color: selected
-                        ? null
-                        : theme.colorScheme.surface.withValues(alpha: 0.72),
-                    borderRadius: BorderRadius.circular(18),
-                    border: Border.all(
-                      color: selected
-                          ? Colors.transparent
-                          : theme.colorScheme.outlineVariant.withValues(
-                              alpha: 0.75,
-                            ),
+                  child: Center(
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 180),
+                      curve: Curves.easeOutCubic,
+                      width: iconPillWidth,
+                      height: iconPillHeight,
+                      decoration: BoxDecoration(
+                        color: selected
+                            ? selectedPillColor
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      alignment: Alignment.center,
+                      child: Icon(
+                        selected ? item.selectedIcon : item.icon,
+                        size: iconSize,
+                        color: selected ? selectedColor : iconColor,
+                      ),
                     ),
-                    boxShadow: selected
-                        ? [
-                            BoxShadow(
-                              color: selectedColor.withValues(alpha: 0.22),
-                              blurRadius: 16,
-                              offset: const Offset(0, 6),
-                            ),
-                          ]
-                        : null,
-                  ),
-                  alignment: Alignment.center,
-                  child: Icon(
-                    selected ? item.selectedIcon : item.icon,
-                    size: iconSize,
-                    color: selected ? Colors.white : unselectedColor,
                   ),
                 ),
-                SizedBox(height: verticalGap),
-                AnimatedDefaultTextStyle(
-                  duration: const Duration(milliseconds: 180),
-                  curve: Curves.easeOutCubic,
-                  style: TextStyle(
-                    height: 1.05,
-                    fontSize: labelSize,
-                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                    color: selected ? selectedColor : unselectedColor,
-                  ),
-                  child: Text(
-                    item.label,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
+                SizedBox(height: iconLabelGap),
+                SizedBox(
+                  height: labelSlotHeight,
+                  child: Center(
+                    child: AnimatedDefaultTextStyle(
+                      duration: const Duration(milliseconds: 180),
+                      curve: Curves.easeOutCubic,
+                      style: TextStyle(
+                        height: 1.18,
+                        fontSize: labelSize,
+                        fontWeight: selected
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                        color: selected ? selectedColor : unselectedColor,
+                        letterSpacing: 0.0,
+                      ),
+                      child: Text(
+                        item.label,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        softWrap: true,
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
                   ),
                 ),
               ],

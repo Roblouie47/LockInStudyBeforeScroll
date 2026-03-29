@@ -6,6 +6,7 @@ import '../../../../core/models/models.dart';
 import '../../../../core/services/billing_service.dart';
 import '../../../../core/services/issue_report_service.dart';
 import '../../../../core/services/launch_metrics_service.dart';
+import '../../../../core/theme/app_theme.dart';
 import '../../quiz/presentation/quiz_unlock_screen.dart';
 import '../../../../core/services/native_channel_service.dart';
 import '../../../../core/services/onboarding_service.dart';
@@ -103,7 +104,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     'overlay':
         'Needed to show the lock quiz immediately over distracting apps.',
     'accessibility':
-        'Needed as backup detection for device brands where usage events can be delayed.',
+        'Optional fallback for device brands where usage events can be delayed. LockIn uses it only to detect the active app window for lock protection and does not read typed text.',
   };
 
   static const Map<String, String> _permissionIfDenied = {
@@ -1528,7 +1529,7 @@ class _ReliabilityRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color = signal.healthy
-        ? Colors.green
+        ? AppTheme.successColor
         : Theme.of(context).colorScheme.error;
     return ListTile(
       dense: true,

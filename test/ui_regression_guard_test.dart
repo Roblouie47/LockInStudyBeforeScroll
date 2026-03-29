@@ -11,6 +11,9 @@ void main() {
   final cjkPattern = RegExp(r'[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF]');
   final iconPattern = RegExp(r'Icons\.[A-Za-z0-9_]+');
   final modernIconPattern = RegExp(r'_rounded$|_outlined$');
+  final gradientPattern = RegExp(
+    r'LinearGradient|RadialGradient|SweepGradient|gradient\s*:|createShader|ShaderMask',
+  );
 
   test('checked-in UI source stays English-only for app-managed text', () {
     final findings = <String>[];
@@ -71,6 +74,40 @@ void main() {
       findings,
       isEmpty,
       reason: 'Non-modern icon usage found in: ${findings.join(', ')}',
+    );
+  });
+
+  test('checked-in UI source stays solid-color only', () {
+    final findings = <String>[];
+
+    for (final entity in libDirectory.listSync(recursive: true)) {
+      if (entity is! File || !entity.path.endsWith('.dart')) {
+        continue;
+      }
+      final lines = entity.readAsLinesSync();
+      for (var index = 0; index < lines.length; index++) {
+        if (gradientPattern.hasMatch(lines[index])) {
+          findings.add('${entity.path}:${index + 1}');
+        }
+      }
+    }
+
+    for (final entity in androidMainDirectory.listSync(recursive: true)) {
+      if (entity is! File) {
+        continue;
+      }
+      final lines = entity.readAsLinesSync();
+      for (var index = 0; index < lines.length; index++) {
+        if (gradientPattern.hasMatch(lines[index])) {
+          findings.add('${entity.path}:${index + 1}');
+        }
+      }
+    }
+
+    expect(
+      findings,
+      isEmpty,
+      reason: 'Gradient usage found in: ${findings.join(', ')}',
     );
   });
 }

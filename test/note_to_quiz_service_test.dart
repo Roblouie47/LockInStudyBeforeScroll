@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -374,6 +376,80 @@ Receiver - person who gets the message
           ),
         ),
       );
+    },
+  );
+
+  test(
+    'expands quiz coverage from structured preview records without raw-line top-up traces',
+    () async {
+      final insertedQuestions = <Map<String, Object?>>[];
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'insertNote':
+                return 707;
+              case 'getNotes':
+                return <Map<String, Object?>>[];
+              case 'insertQuestions':
+                final args = Map<String, Object?>.from(
+                  call.arguments as Map<Object?, Object?>,
+                );
+                final questions =
+                    ((args['questions'] as List?) ?? const <Object?>[])
+                        .whereType<Map>()
+                        .map((item) => Map<String, Object?>.from(item))
+                        .toList(growable: false);
+                insertedQuestions.addAll(questions);
+                return null;
+              default:
+                return null;
+            }
+          });
+
+      const source = '''
+Sender - source of the message
+Receiver - person who gets the message
+Message - information being communicated
+Feedback - response sent back to the speaker
+Noise - anything that disrupts the message
+Channel - pathway used to carry the message
+Encoding - process of turning ideas into symbols
+Decoding - process of interpreting the message
+ Context - situation surrounding the message
+ Barrier - obstacle that blocks understanding
+ Clarity - quality of being easy to understand
+ Medium - means used to transmit the message
+''';
+
+      final result = await NoteToQuizService().createQuestionsAndSaveWithConfig(
+        config: const QuizGenerationConfig(
+          title: 'Structured Expansion',
+          rawNoteText: source,
+          difficulty: 'medium',
+          quizTypes: {QuizType.fillInTheBlanks},
+        ),
+      );
+
+      expect(result.questionCount, greaterThan(0));
+      expect(insertedQuestions, isNotEmpty);
+
+      final parserTypes = insertedQuestions
+          .map((question) {
+            final tracePayload = question['trace_payload'];
+            if (tracePayload is! String || tracePayload.trim().isEmpty) {
+              return '';
+            }
+            final decoded = jsonDecode(tracePayload);
+            if (decoded is! Map) {
+              return '';
+            }
+            return '${decoded['parser_type'] ?? ''}'.trim();
+          })
+          .where((value) => value.isNotEmpty)
+          .toSet();
+
+      expect(parserTypes, isNot(contains('topup_exact_fill')));
     },
   );
 }

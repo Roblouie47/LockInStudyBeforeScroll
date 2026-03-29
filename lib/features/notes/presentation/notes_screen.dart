@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../../../core/models/models.dart';
 import '../../../../core/repositories/local_first_repository.dart';
 import '../../../../core/theme/layout_tokens.dart';
+import '../../../../core/widgets/app_surfaces.dart';
 import '../../../../core/widgets/modern_toast.dart';
 
 class NotesReviewScreen extends StatelessWidget {
@@ -33,7 +34,7 @@ class NotesScreen extends StatefulWidget {
 }
 
 class _NotesScreenState extends State<NotesScreen> {
-  static const _cardRadius = 16.0;
+  static const _cardRadius = AppLayoutTokens.cardRadius;
   static const _buttonHeight = AppLayoutTokens.buttonHeight;
   static const _pinnedNotesKey = 'notes_pinned_ids';
   static const _draftTitleKey = 'notes_draft_title';
@@ -716,156 +717,168 @@ class _NotesScreenState extends State<NotesScreen> {
                   keyboardDismissBehavior:
                       ScrollViewKeyboardDismissBehavior.onDrag,
                   padding: EdgeInsets.fromLTRB(
-                    16,
+                    AppLayoutTokens.pageHorizontalPaddingForWidth(
+                      MediaQuery.sizeOf(context).width,
+                    ),
                     12,
-                    16,
+                    AppLayoutTokens.pageHorizontalPaddingForWidth(
+                      MediaQuery.sizeOf(context).width,
+                    ),
                     16 + MediaQuery.of(context).viewInsets.bottom,
                   ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(
+                        maxWidth: AppLayoutTokens.pageContentMaxWidth,
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Expanded(
-                            child: Text(
-                              isEditing ? 'Edit Note' : note.title,
-                              style: theme.textTheme.titleLarge,
-                            ),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  isEditing ? 'Edit Note' : note.title,
+                                  style: theme.textTheme.titleLarge,
+                                ),
+                              ),
+                              if (!isEditing)
+                                IconButton(
+                                  onPressed: () =>
+                                      setSheetState(() => isEditing = true),
+                                  icon: const Icon(Icons.edit_rounded),
+                                ),
+                            ],
                           ),
-                          if (!isEditing)
-                            IconButton(
-                              onPressed: () =>
-                                  setSheetState(() => isEditing = true),
-                              icon: const Icon(Icons.edit_rounded),
+                          const SizedBox(height: 6),
+                          Text(
+                            'Created ${_formatDate(note.createdAt)} • ${note.sourceType}',
+                            style: theme.textTheme.bodySmall,
+                          ),
+                          if (inlineSaveError != null) ...[
+                            const SizedBox(height: 8),
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: theme.colorScheme.errorContainer,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                inlineSaveError!,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: theme.colorScheme.onErrorContainer,
+                                ),
+                              ),
                             ),
+                          ],
+                          const SizedBox(height: 12),
+                          if (isEditing) ...[
+                            TextField(
+                              controller: titleController,
+                              decoration: const InputDecoration(
+                                labelText: 'Title',
+                                border: OutlineInputBorder(),
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            SizedBox(
+                              height: 220,
+                              child: TextField(
+                                controller: contentController,
+                                maxLines: null,
+                                expands: true,
+                                decoration: const InputDecoration(
+                                  labelText: 'Write your study note',
+                                  alignLabelWithHint: true,
+                                  border: OutlineInputBorder(),
+                                ),
+                              ),
+                            ),
+                          ] else
+                            ConstrainedBox(
+                              constraints: BoxConstraints(
+                                maxHeight:
+                                    MediaQuery.of(context).size.height * 0.42,
+                              ),
+                              child: SingleChildScrollView(
+                                child: Text(
+                                  note.content,
+                                  style: theme.textTheme.bodyMedium,
+                                ),
+                              ),
+                            ),
+                          const SizedBox(height: 12),
+                          LayoutBuilder(
+                            builder: (context, constraints) {
+                              final compact = constraints.maxWidth < 360;
+                              final secondaryButton = OutlinedButton.icon(
+                                onPressed: isEditing
+                                    ? () => setSheetState(() {
+                                        isEditing = false;
+                                        inlineSaveError = null;
+                                        titleController.text = note.title;
+                                        contentController.text = note.content;
+                                      })
+                                    : () => _copyNote(note),
+                                icon: Icon(
+                                  isEditing
+                                      ? Icons.close_rounded
+                                      : Icons.content_copy_rounded,
+                                ),
+                                label: Text(isEditing ? 'Cancel' : 'Copy'),
+                                style: OutlinedButton.styleFrom(
+                                  minimumSize: const Size(0, _buttonHeight),
+                                ),
+                              );
+                              final primaryButton = FilledButton.icon(
+                                onPressed: isUpdating
+                                    ? null
+                                    : (isEditing
+                                          ? saveInline
+                                          : () => setSheetState(
+                                              () => isEditing = true,
+                                            )),
+                                icon: Icon(
+                                  isEditing
+                                      ? Icons.save_rounded
+                                      : Icons.edit_note_rounded,
+                                ),
+                                label: Text(
+                                  isEditing
+                                      ? (isUpdating ? 'Saving...' : 'Save')
+                                      : 'Edit',
+                                ),
+                                style: FilledButton.styleFrom(
+                                  minimumSize: const Size(0, _buttonHeight),
+                                ),
+                              );
+
+                              if (compact) {
+                                return Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    secondaryButton,
+                                    const SizedBox(height: 10),
+                                    primaryButton,
+                                  ],
+                                );
+                              }
+
+                              return Row(
+                                children: [
+                                  Expanded(child: secondaryButton),
+                                  const SizedBox(width: 10),
+                                  Expanded(child: primaryButton),
+                                ],
+                              );
+                            },
+                          ),
                         ],
                       ),
-                      const SizedBox(height: 6),
-                      Text(
-                        'Created ${_formatDate(note.createdAt)} • ${note.sourceType}',
-                        style: theme.textTheme.bodySmall,
-                      ),
-                      if (inlineSaveError != null) ...[
-                        const SizedBox(height: 8),
-                        Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.all(10),
-                          decoration: BoxDecoration(
-                            color: theme.colorScheme.errorContainer,
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Text(
-                            inlineSaveError!,
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: theme.colorScheme.onErrorContainer,
-                            ),
-                          ),
-                        ),
-                      ],
-                      const SizedBox(height: 12),
-                      if (isEditing) ...[
-                        TextField(
-                          controller: titleController,
-                          decoration: const InputDecoration(
-                            labelText: 'Title',
-                            border: OutlineInputBorder(),
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        SizedBox(
-                          height: 220,
-                          child: TextField(
-                            controller: contentController,
-                            maxLines: null,
-                            expands: true,
-                            decoration: const InputDecoration(
-                              labelText: 'Write your study note',
-                              alignLabelWithHint: true,
-                              border: OutlineInputBorder(),
-                            ),
-                          ),
-                        ),
-                      ] else
-                        ConstrainedBox(
-                          constraints: BoxConstraints(
-                            maxHeight:
-                                MediaQuery.of(context).size.height * 0.42,
-                          ),
-                          child: SingleChildScrollView(
-                            child: Text(
-                              note.content,
-                              style: theme.textTheme.bodyMedium,
-                            ),
-                          ),
-                        ),
-                      const SizedBox(height: 12),
-                      LayoutBuilder(
-                        builder: (context, constraints) {
-                          final compact = constraints.maxWidth < 360;
-                          final secondaryButton = OutlinedButton.icon(
-                            onPressed: isEditing
-                                ? () => setSheetState(() {
-                                    isEditing = false;
-                                    inlineSaveError = null;
-                                    titleController.text = note.title;
-                                    contentController.text = note.content;
-                                  })
-                                : () => _copyNote(note),
-                            icon: Icon(
-                              isEditing
-                                  ? Icons.close_rounded
-                                  : Icons.content_copy_rounded,
-                            ),
-                            label: Text(isEditing ? 'Cancel' : 'Copy'),
-                            style: OutlinedButton.styleFrom(
-                              minimumSize: const Size(0, _buttonHeight),
-                            ),
-                          );
-                          final primaryButton = FilledButton.icon(
-                            onPressed: isUpdating
-                                ? null
-                                : (isEditing
-                                      ? saveInline
-                                      : () => setSheetState(
-                                          () => isEditing = true,
-                                        )),
-                            icon: Icon(
-                              isEditing
-                                  ? Icons.save_rounded
-                                  : Icons.edit_note_rounded,
-                            ),
-                            label: Text(
-                              isEditing
-                                  ? (isUpdating ? 'Saving...' : 'Save')
-                                  : 'Edit',
-                            ),
-                            style: FilledButton.styleFrom(
-                              minimumSize: const Size(0, _buttonHeight),
-                            ),
-                          );
-
-                          if (compact) {
-                            return Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                secondaryButton,
-                                const SizedBox(height: 10),
-                                primaryButton,
-                              ],
-                            );
-                          }
-
-                          return Row(
-                            children: [
-                              Expanded(child: secondaryButton),
-                              const SizedBox(width: 10),
-                              Expanded(child: primaryButton),
-                            ],
-                          );
-                        },
-                      ),
-                    ],
+                    ),
                   ),
                 ),
               );
@@ -915,10 +928,11 @@ class _NotesScreenState extends State<NotesScreen> {
     final noteId = note.id;
     final pinned = noteId != null && _pinnedIds.contains(noteId);
     final selected = noteId != null && _selectedNoteIds.contains(noteId);
+    final sourceLabel = note.sourceType == 'manual' ? 'Manual' : 'Imported';
 
     return Padding(
       key: ValueKey<int?>(noteId),
-      padding: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.only(bottom: 12),
       child: Card(
         elevation: 0,
         shape: RoundedRectangleBorder(
@@ -930,11 +944,8 @@ class _NotesScreenState extends State<NotesScreen> {
         color: selected
             ? theme.colorScheme.primaryContainer.withValues(alpha: 0.5)
             : null,
-        child: ListTile(
-          selected: selected,
-          selectedTileColor: theme.colorScheme.primaryContainer.withValues(
-            alpha: 0.45,
-          ),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(_cardRadius),
           onLongPress: () {
             if (_isSelectionMode) {
               _toggleNoteSelection(note);
@@ -949,74 +960,138 @@ class _NotesScreenState extends State<NotesScreen> {
             }
             _openPreview(note);
           },
-          title: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  note.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              if (pinned)
-                Icon(
-                  Icons.push_pin_rounded,
-                  size: 18,
-                  color: theme.colorScheme.primary,
-                ),
-            ],
-          ),
-          subtitle: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const SizedBox(height: 4),
-              Text(note.content, maxLines: 2, overflow: TextOverflow.ellipsis),
-              const SizedBox(height: 6),
-              Text(
-                '${_formatDate(note.createdAt)} - ${note.sourceType}',
-                style: theme.textTheme.bodySmall,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ],
-          ),
-          trailing: _isSelectionMode
-              ? Icon(
-                  selected
-                      ? Icons.check_circle_rounded
-                      : Icons.radio_button_unchecked_rounded,
-                  color: selected
-                      ? theme.colorScheme.primary
-                      : theme.colorScheme.outline,
-                )
-              : PopupMenuButton<String>(
-                  onSelected: (value) async {
-                    if (value == 'pin') {
-                      _togglePin(note);
-                      return;
-                    }
-                    if (value == 'edit') {
-                      await _openPreview(note, startInEdit: true);
-                      return;
-                    }
-                    if (value == 'copy') {
-                      await _copyNote(note);
-                      return;
-                    }
-                    if (value == 'delete') {
-                      await _deleteNote(note);
-                    }
-                  },
-                  itemBuilder: (context) => [
-                    PopupMenuItem(
-                      value: 'pin',
-                      child: Text(pinned ? 'Unpin' : 'Pin'),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      width: AppLayoutTokens.iconTileSize,
+                      height: AppLayoutTokens.iconTileSize,
+                      decoration: BoxDecoration(
+                        color: Color.alphaBlend(
+                          theme.colorScheme.primary.withValues(alpha: 0.08),
+                          theme.colorScheme.surfaceContainerLow,
+                        ),
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      alignment: Alignment.center,
+                      child: Icon(
+                        pinned
+                            ? Icons.push_pin_rounded
+                            : Icons.note_alt_rounded,
+                        color: theme.colorScheme.primary,
+                        size: 22,
+                      ),
                     ),
-                    const PopupMenuItem(value: 'edit', child: Text('Edit')),
-                    const PopupMenuItem(value: 'copy', child: Text('Copy')),
-                    const PopupMenuItem(value: 'delete', child: Text('Delete')),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            note.title,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w800,
+                              height: 1.2,
+                            ),
+                          ),
+                          const SizedBox(height: 5),
+                          Text(
+                            _formatDate(note.createdAt),
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    _isSelectionMode
+                        ? Icon(
+                            selected
+                                ? Icons.check_circle_rounded
+                                : Icons.radio_button_unchecked_rounded,
+                            color: selected
+                                ? theme.colorScheme.primary
+                                : theme.colorScheme.outline,
+                          )
+                        : PopupMenuButton<String>(
+                            onSelected: (value) async {
+                              if (value == 'pin') {
+                                _togglePin(note);
+                                return;
+                              }
+                              if (value == 'edit') {
+                                await _openPreview(note, startInEdit: true);
+                                return;
+                              }
+                              if (value == 'copy') {
+                                await _copyNote(note);
+                                return;
+                              }
+                              if (value == 'delete') {
+                                await _deleteNote(note);
+                              }
+                            },
+                            itemBuilder: (context) => [
+                              PopupMenuItem(
+                                value: 'pin',
+                                child: Text(pinned ? 'Unpin' : 'Pin'),
+                              ),
+                              const PopupMenuItem(
+                                value: 'edit',
+                                child: Text('Edit'),
+                              ),
+                              const PopupMenuItem(
+                                value: 'copy',
+                                child: Text('Copy'),
+                              ),
+                              const PopupMenuItem(
+                                value: 'delete',
+                                child: Text('Delete'),
+                              ),
+                            ],
+                          ),
                   ],
                 ),
+                const SizedBox(height: 12),
+                Text(
+                  note.content,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodyMedium?.copyWith(height: 1.4),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    _NoteMetaChip(
+                      icon: Icons.schedule_rounded,
+                      label: _formatDate(note.createdAt),
+                    ),
+                    _NoteMetaChip(
+                      icon: sourceLabel == 'Manual'
+                          ? Icons.edit_note_rounded
+                          : Icons.file_open_rounded,
+                      label: sourceLabel,
+                    ),
+                    if (pinned)
+                      const _NoteMetaChip(
+                        icon: Icons.push_pin_rounded,
+                        label: 'Pinned',
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -1026,6 +1101,13 @@ class _NotesScreenState extends State<NotesScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final visible = _visibleNotes;
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final pageHorizontalPadding = AppLayoutTokens.pageHorizontalPaddingForWidth(
+      screenWidth,
+    );
+    final pageVerticalPadding = AppLayoutTokens.pageVerticalPaddingForWidth(
+      screenWidth,
+    );
 
     return SafeArea(
       child: RefreshIndicator(
@@ -1035,405 +1117,304 @@ class _NotesScreenState extends State<NotesScreen> {
           physics: const AlwaysScrollableScrollPhysics(),
           slivers: [
             SliverPadding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+              padding: EdgeInsets.fromLTRB(
+                pageHorizontalPadding,
+                pageVerticalPadding,
+                pageHorizontalPadding,
+                0,
+              ),
               sliver: SliverToBoxAdapter(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Notes', style: theme.textTheme.titleLarge),
-                    const SizedBox(height: 8),
-                    Text(
-                      'Capture, pin, search, and revise study notes quickly.',
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(
+                      maxWidth: AppLayoutTokens.pageContentMaxWidth,
                     ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: _searchController,
-                      decoration: InputDecoration(
-                        hintText: 'Search notes by title or content',
-                        prefixIcon: const Icon(Icons.search_rounded),
-                        suffixIcon: _searchController.text.isEmpty
-                            ? null
-                            : IconButton(
-                                onPressed: _searchController.clear,
-                                icon: const Icon(Icons.close_rounded),
-                              ),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(_cardRadius),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        ChoiceChip(
-                          label: const Text('All'),
-                          selected: _sourceFilter == 'all',
-                          onSelected: (_) => setState(() {
-                            _sourceFilter = 'all';
-                            _recomputeVisibleNotes();
-                          }),
-                          visualDensity: VisualDensity.compact,
+                        AppSectionHeader(
+                          eyebrow: 'Notes',
+                          title: 'Capture and revise quickly',
+                          description:
+                              'Keep lecture notes and review drafts together.',
+                          icon: Icons.menu_book_rounded,
+                          accentColor: theme.colorScheme.primary,
                         ),
-                        ChoiceChip(
-                          label: const Text('Pinned'),
-                          selected: _sourceFilter == 'pinned',
-                          onSelected: (_) => setState(() {
-                            _sourceFilter = 'pinned';
-                            _recomputeVisibleNotes();
-                          }),
-                          visualDensity: VisualDensity.compact,
+                        const SizedBox(height: 16),
+                        TextField(
+                          controller: _searchController,
+                          decoration: InputDecoration(
+                            hintText: 'Search notes by title or content',
+                            prefixIcon: const Icon(Icons.search_rounded),
+                            suffixIcon: _searchController.text.isEmpty
+                                ? null
+                                : IconButton(
+                                    onPressed: _searchController.clear,
+                                    icon: const Icon(Icons.close_rounded),
+                                  ),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(_cardRadius),
+                            ),
+                          ),
                         ),
-                        ChoiceChip(
-                          label: const Text('Manual'),
-                          selected: _sourceFilter == 'manual',
-                          onSelected: (_) => setState(() {
-                            _sourceFilter = 'manual';
-                            _recomputeVisibleNotes();
-                          }),
-                          visualDensity: VisualDensity.compact,
-                        ),
-                        ChoiceChip(
-                          label: const Text('Imported'),
-                          selected: _sourceFilter == 'imported',
-                          onSelected: (_) => setState(() {
-                            _sourceFilter = 'imported';
-                            _recomputeVisibleNotes();
-                          }),
-                          visualDensity: VisualDensity.compact,
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        ChoiceChip(
-                          label: const Text('Recent'),
-                          selected: _sortMode == 'recent',
-                          onSelected: (_) => setState(() {
-                            _sortMode = 'recent';
-                            _recomputeVisibleNotes();
-                          }),
-                          visualDensity: VisualDensity.compact,
-                        ),
-                        ChoiceChip(
-                          label: const Text('Title A-Z'),
-                          selected: _sortMode == 'title',
-                          onSelected: (_) => setState(() {
-                            _sortMode = 'title';
-                            _recomputeVisibleNotes();
-                          }),
-                          visualDensity: VisualDensity.compact,
-                        ),
-                        ChoiceChip(
-                          label: const Text('Longest'),
-                          selected: _sortMode == 'longest',
-                          onSelected: (_) => setState(() {
-                            _sortMode = 'longest';
-                            _recomputeVisibleNotes();
-                          }),
-                          visualDensity: VisualDensity.compact,
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    Card(
-                      elevation: 0,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(_cardRadius),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.all(14),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
                           children: [
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 8,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              children: [
-                                Text(
-                                  _editingNoteId == null
-                                      ? 'Create Note'
-                                      : 'Edit Note',
-                                  style: theme.textTheme.titleMedium,
-                                ),
-                                Text(
-                                  '$_wordCount words',
-                                  style: theme.textTheme.bodySmall,
-                                ),
-                              ],
+                            ChoiceChip(
+                              label: const Text('All'),
+                              selected: _sourceFilter == 'all',
+                              onSelected: (_) => setState(() {
+                                _sourceFilter = 'all';
+                                _recomputeVisibleNotes();
+                              }),
+                              visualDensity: VisualDensity.compact,
                             ),
-                            const SizedBox(height: 10),
-                            TextField(
-                              controller: _titleController,
-                              decoration: const InputDecoration(
-                                labelText: 'Title',
-                                border: OutlineInputBorder(),
-                              ),
+                            ChoiceChip(
+                              label: const Text('Pinned'),
+                              selected: _sourceFilter == 'pinned',
+                              onSelected: (_) => setState(() {
+                                _sourceFilter = 'pinned';
+                                _recomputeVisibleNotes();
+                              }),
+                              visualDensity: VisualDensity.compact,
                             ),
-                            const SizedBox(height: 10),
-                            SizedBox(
-                              height: 160,
-                              child: TextField(
-                                controller: _contentController,
-                                maxLines: null,
-                                expands: true,
-                                decoration: const InputDecoration(
-                                  labelText: 'Write your study note',
-                                  alignLabelWithHint: true,
-                                  border: OutlineInputBorder(),
-                                ),
-                              ),
+                            ChoiceChip(
+                              label: const Text('Manual'),
+                              selected: _sourceFilter == 'manual',
+                              onSelected: (_) => setState(() {
+                                _sourceFilter = 'manual';
+                                _recomputeVisibleNotes();
+                              }),
+                              visualDensity: VisualDensity.compact,
                             ),
-                            const SizedBox(height: 10),
-                            Text(
-                              'Quick templates',
-                              style: theme.textTheme.labelLarge,
-                            ),
-                            const SizedBox(height: 6),
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 8,
-                              children: [
-                                ActionChip(
-                                  label: const Text('Lecture Summary'),
-                                  onPressed: () => _applyTemplate(
-                                    'Lecture Summary',
-                                    'Topic:\nKey ideas:\nDefinitions:\nExamples:\nQuestions to review:',
-                                  ),
-                                ),
-                                ActionChip(
-                                  label: const Text('Exam Revision'),
-                                  onPressed: () => _applyTemplate(
-                                    'Exam Revision',
-                                    'Chapter:\nMust-remember formulas:\nCommon mistakes:\nPractice prompts:',
-                                  ),
-                                ),
-                                ActionChip(
-                                  label: const Text('Flashcards Seed'),
-                                  onPressed: () => _applyTemplate(
-                                    'Flashcards Seed',
-                                    'Term 1: Definition\nTerm 2: Definition\nTerm 3: Definition',
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 10),
-                            if (_saveErrorMessage != null) ...[
-                              Container(
-                                width: double.infinity,
-                                padding: const EdgeInsets.all(10),
-                                decoration: BoxDecoration(
-                                  color: theme.colorScheme.errorContainer,
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      _saveErrorMessage!,
-                                      style: theme.textTheme.bodySmall
-                                          ?.copyWith(
-                                            color: theme
-                                                .colorScheme
-                                                .onErrorContainer,
-                                          ),
-                                    ),
-                                    const SizedBox(height: 8),
-                                    TextButton.icon(
-                                      onPressed: _isSaving ? null : _saveNote,
-                                      icon: const Icon(Icons.refresh_rounded),
-                                      label: const Text('Retry save'),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(height: 10),
-                            ],
-                            LayoutBuilder(
-                              builder: (context, constraints) {
-                                final compact = constraints.maxWidth < 360;
-                                final saveButton = FilledButton.icon(
-                                  onPressed: _isSaving ? null : _saveNote,
-                                  icon: const Icon(Icons.save_rounded),
-                                  label: Text(
-                                    _isSaving
-                                        ? 'Saving...'
-                                        : (_editingNoteId == null
-                                              ? 'Save note'
-                                              : 'Update note'),
-                                  ),
-                                  style: FilledButton.styleFrom(
-                                    minimumSize: const Size(0, _buttonHeight),
-                                  ),
-                                );
-                                final clearButton = OutlinedButton.icon(
-                                  onPressed: _cancelEditing,
-                                  icon: const Icon(Icons.clear_rounded),
-                                  label: Text(
-                                    _editingNoteId == null
-                                        ? 'Clear'
-                                        : 'Cancel edit',
-                                  ),
-                                  style: OutlinedButton.styleFrom(
-                                    minimumSize: const Size(0, _buttonHeight),
-                                  ),
-                                );
-
-                                if (compact) {
-                                  return Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.stretch,
-                                    children: [
-                                      saveButton,
-                                      const SizedBox(height: 10),
-                                      clearButton,
-                                    ],
-                                  );
-                                }
-
-                                return Row(
-                                  children: [
-                                    Expanded(child: saveButton),
-                                    const SizedBox(width: 10),
-                                    Expanded(child: clearButton),
-                                  ],
-                                );
-                              },
+                            ChoiceChip(
+                              label: const Text('Imported'),
+                              selected: _sourceFilter == 'imported',
+                              onSelected: (_) => setState(() {
+                                _sourceFilter = 'imported';
+                                _recomputeVisibleNotes();
+                              }),
+                              visualDensity: VisualDensity.compact,
                             ),
                           ],
                         ),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Your Notes',
-                                style: theme.textTheme.titleMedium,
-                              ),
-                              if (_isSelectionMode)
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            ChoiceChip(
+                              label: const Text('Recent'),
+                              selected: _sortMode == 'recent',
+                              onSelected: (_) => setState(() {
+                                _sortMode = 'recent';
+                                _recomputeVisibleNotes();
+                              }),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            ChoiceChip(
+                              label: const Text('Title A-Z'),
+                              selected: _sortMode == 'title',
+                              onSelected: (_) => setState(() {
+                                _sortMode = 'title';
+                                _recomputeVisibleNotes();
+                              }),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            ChoiceChip(
+                              label: const Text('Longest'),
+                              selected: _sortMode == 'longest',
+                              onSelected: (_) => setState(() {
+                                _sortMode = 'longest';
+                                _recomputeVisibleNotes();
+                              }),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        AppSectionCard(
+                          accentColor: theme.colorScheme.primary,
+                          backgroundColor: Color.alphaBlend(
+                            theme.colorScheme.primary.withValues(alpha: 0.025),
+                            theme.colorScheme.surface,
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.all(
+                              AppLayoutTokens.panelPadding,
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 8,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    Text(
+                                      _editingNoteId == null
+                                          ? 'Create Note'
+                                          : 'Edit Note',
+                                      style: theme.textTheme.titleMedium,
+                                    ),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 6,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: theme.colorScheme.primary
+                                            .withValues(alpha: 0.1),
+                                        borderRadius: BorderRadius.circular(
+                                          999,
+                                        ),
+                                      ),
+                                      child: Text(
+                                        '$_wordCount words',
+                                        style: theme.textTheme.bodySmall
+                                            ?.copyWith(
+                                              color: theme.colorScheme.primary,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 8),
                                 Text(
-                                  'Selection mode active',
+                                  'Save lecture notes, review cues, and quick summaries.',
                                   style: theme.textTheme.bodySmall?.copyWith(
-                                    color: theme.colorScheme.primary,
-                                    fontWeight: FontWeight.w600,
+                                    color: theme.colorScheme.onSurfaceVariant,
                                   ),
                                 ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          '${visible.length}',
-                          style: theme.textTheme.bodySmall,
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 220),
-                      switchInCurve: Curves.easeOut,
-                      switchOutCurve: Curves.easeIn,
-                      child: !_isSelectionMode
-                          ? const SizedBox.shrink()
-                          : Card(
-                              key: const ValueKey<String>(
-                                'notes-selection-toolbar',
-                              ),
-                              elevation: 0,
-                              color: theme.colorScheme.secondaryContainer
-                                  .withValues(alpha: 0.7),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(
-                                  _cardRadius,
+                                const SizedBox(height: 10),
+                                TextField(
+                                  controller: _titleController,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Title',
+                                    border: OutlineInputBorder(),
+                                  ),
                                 ),
-                              ),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
-                                  vertical: 12,
+                                const SizedBox(height: 10),
+                                SizedBox(
+                                  height: 160,
+                                  child: TextField(
+                                    controller: _contentController,
+                                    maxLines: null,
+                                    expands: true,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Write your study note',
+                                      alignLabelWithHint: true,
+                                      border: OutlineInputBorder(),
+                                    ),
+                                  ),
                                 ),
-                                child: LayoutBuilder(
-                                  builder: (context, constraints) {
-                                    final compact = constraints.maxWidth < 430;
-                                    final info = Row(
-                                      children: [
-                                        Container(
-                                          width: 36,
-                                          height: 36,
-                                          decoration: BoxDecoration(
-                                            color: theme.colorScheme.primary
-                                                .withValues(alpha: 0.12),
-                                            borderRadius: BorderRadius.circular(
-                                              12,
-                                            ),
-                                          ),
-                                          alignment: Alignment.center,
-                                          child: Icon(
-                                            Icons.checklist_rounded,
-                                            color: theme.colorScheme.primary,
-                                          ),
-                                        ),
-                                        const SizedBox(width: 12),
-                                        Expanded(
-                                          child: Column(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              Text(
-                                                '${_selectedNoteIds.length} selected',
-                                                style: theme
-                                                    .textTheme
-                                                    .titleSmall
-                                                    ?.copyWith(
-                                                      fontWeight:
-                                                          FontWeight.w700,
-                                                    ),
-                                              ),
-                                              Text(
-                                                'Delete notes or clear the current selection.',
-                                                style:
-                                                    theme.textTheme.bodySmall,
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      ],
-                                    );
-                                    final actions = Wrap(
-                                      spacing: 4,
-                                      runSpacing: 4,
-                                      alignment: WrapAlignment.end,
+                                const SizedBox(height: 10),
+                                Text(
+                                  'Quick templates',
+                                  style: theme.textTheme.labelLarge,
+                                ),
+                                const SizedBox(height: 6),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 8,
+                                  children: [
+                                    ActionChip(
+                                      label: const Text('Lecture Summary'),
+                                      onPressed: () => _applyTemplate(
+                                        'Lecture Summary',
+                                        'Topic:\nKey ideas:\nDefinitions:\nExamples:\nQuestions to review:',
+                                      ),
+                                    ),
+                                    ActionChip(
+                                      label: const Text('Exam Revision'),
+                                      onPressed: () => _applyTemplate(
+                                        'Exam Revision',
+                                        'Chapter:\nMust-remember formulas:\nCommon mistakes:\nPractice prompts:',
+                                      ),
+                                    ),
+                                    ActionChip(
+                                      label: const Text('Flashcards Seed'),
+                                      onPressed: () => _applyTemplate(
+                                        'Flashcards Seed',
+                                        'Term 1: Definition\nTerm 2: Definition\nTerm 3: Definition',
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 10),
+                                if (_saveErrorMessage != null) ...[
+                                  Container(
+                                    width: double.infinity,
+                                    padding: const EdgeInsets.all(10),
+                                    decoration: BoxDecoration(
+                                      color: theme.colorScheme.errorContainer,
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    child: Column(
                                       crossAxisAlignment:
-                                          WrapCrossAlignment.center,
+                                          CrossAxisAlignment.start,
                                       children: [
-                                        FilledButton.tonalIcon(
-                                          onPressed:
-                                              _confirmDeleteSelectedNotes,
-                                          icon: const Icon(
-                                            Icons.delete_rounded,
-                                          ),
-                                          label: const Text('Delete'),
+                                        Text(
+                                          _saveErrorMessage!,
+                                          style: theme.textTheme.bodySmall
+                                              ?.copyWith(
+                                                color: theme
+                                                    .colorScheme
+                                                    .onErrorContainer,
+                                              ),
                                         ),
-                                        IconButton(
-                                          tooltip: 'Cancel selection',
-                                          onPressed: _clearSelectionMode,
-                                          icon: const Icon(Icons.close_rounded),
+                                        const SizedBox(height: 8),
+                                        TextButton.icon(
+                                          onPressed: _isSaving
+                                              ? null
+                                              : _saveNote,
+                                          icon: const Icon(
+                                            Icons.refresh_rounded,
+                                          ),
+                                          label: const Text('Retry save'),
                                         ),
                                       ],
+                                    ),
+                                  ),
+                                  const SizedBox(height: 10),
+                                ],
+                                LayoutBuilder(
+                                  builder: (context, constraints) {
+                                    final compact = constraints.maxWidth < 360;
+                                    final saveButton = FilledButton.icon(
+                                      onPressed: _isSaving ? null : _saveNote,
+                                      icon: const Icon(Icons.save_rounded),
+                                      label: Text(
+                                        _isSaving
+                                            ? 'Saving...'
+                                            : (_editingNoteId == null
+                                                  ? 'Save note'
+                                                  : 'Update note'),
+                                      ),
+                                      style: FilledButton.styleFrom(
+                                        minimumSize: const Size(
+                                          0,
+                                          _buttonHeight,
+                                        ),
+                                      ),
+                                    );
+                                    final clearButton = OutlinedButton.icon(
+                                      onPressed: _cancelEditing,
+                                      icon: const Icon(Icons.clear_rounded),
+                                      label: Text(
+                                        _editingNoteId == null
+                                            ? 'Clear'
+                                            : 'Cancel edit',
+                                      ),
+                                      style: OutlinedButton.styleFrom(
+                                        minimumSize: const Size(
+                                          0,
+                                          _buttonHeight,
+                                        ),
+                                      ),
                                     );
 
                                     if (compact) {
@@ -1441,30 +1422,187 @@ class _NotesScreenState extends State<NotesScreen> {
                                         crossAxisAlignment:
                                             CrossAxisAlignment.stretch,
                                         children: [
-                                          info,
+                                          saveButton,
                                           const SizedBox(height: 10),
-                                          Align(
-                                            alignment: Alignment.centerRight,
-                                            child: actions,
-                                          ),
+                                          clearButton,
                                         ],
                                       );
                                     }
 
                                     return Row(
                                       children: [
-                                        Expanded(child: info),
-                                        const SizedBox(width: 8),
-                                        actions,
+                                        Expanded(child: saveButton),
+                                        const SizedBox(width: 10),
+                                        Expanded(child: clearButton),
                                       ],
                                     );
                                   },
                                 ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Your Notes',
+                                    style: theme.textTheme.titleMedium,
+                                  ),
+                                  if (_isSelectionMode)
+                                    Text(
+                                      'Selection mode active',
+                                      style: theme.textTheme.bodySmall
+                                          ?.copyWith(
+                                            color: theme.colorScheme.primary,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                    ),
+                                ],
                               ),
                             ),
+                            const SizedBox(width: 8),
+                            Text(
+                              '${visible.length}',
+                              style: theme.textTheme.bodySmall,
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 220),
+                          switchInCurve: Curves.easeOut,
+                          switchOutCurve: Curves.easeIn,
+                          child: !_isSelectionMode
+                              ? const SizedBox.shrink()
+                              : Card(
+                                  key: const ValueKey<String>(
+                                    'notes-selection-toolbar',
+                                  ),
+                                  elevation: 0,
+                                  color: theme.colorScheme.secondaryContainer
+                                      .withValues(alpha: 0.7),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(
+                                      _cardRadius,
+                                    ),
+                                  ),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: 12,
+                                    ),
+                                    child: LayoutBuilder(
+                                      builder: (context, constraints) {
+                                        final compact =
+                                            constraints.maxWidth < 430;
+                                        final info = Row(
+                                          children: [
+                                            Container(
+                                              width: 36,
+                                              height: 36,
+                                              decoration: BoxDecoration(
+                                                color: theme.colorScheme.primary
+                                                    .withValues(alpha: 0.12),
+                                                borderRadius:
+                                                    BorderRadius.circular(12),
+                                              ),
+                                              alignment: Alignment.center,
+                                              child: Icon(
+                                                Icons.checklist_rounded,
+                                                color:
+                                                    theme.colorScheme.primary,
+                                              ),
+                                            ),
+                                            const SizedBox(width: 12),
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Text(
+                                                    '${_selectedNoteIds.length} selected',
+                                                    style: theme
+                                                        .textTheme
+                                                        .titleSmall
+                                                        ?.copyWith(
+                                                          fontWeight:
+                                                              FontWeight.w700,
+                                                        ),
+                                                  ),
+                                                  Text(
+                                                    'Delete notes or clear the current selection.',
+                                                    style: theme
+                                                        .textTheme
+                                                        .bodySmall,
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ],
+                                        );
+                                        final actions = Wrap(
+                                          spacing: 4,
+                                          runSpacing: 4,
+                                          alignment: WrapAlignment.end,
+                                          crossAxisAlignment:
+                                              WrapCrossAlignment.center,
+                                          children: [
+                                            FilledButton.tonalIcon(
+                                              onPressed:
+                                                  _confirmDeleteSelectedNotes,
+                                              icon: const Icon(
+                                                Icons.delete_rounded,
+                                              ),
+                                              label: const Text('Delete'),
+                                            ),
+                                            IconButton(
+                                              tooltip: 'Cancel selection',
+                                              onPressed: _clearSelectionMode,
+                                              icon: const Icon(
+                                                Icons.close_rounded,
+                                              ),
+                                            ),
+                                          ],
+                                        );
+
+                                        if (compact) {
+                                          return Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.stretch,
+                                            children: [
+                                              info,
+                                              const SizedBox(height: 10),
+                                              Align(
+                                                alignment:
+                                                    Alignment.centerRight,
+                                                child: actions,
+                                              ),
+                                            ],
+                                          );
+                                        }
+
+                                        return Row(
+                                          children: [
+                                            Expanded(child: info),
+                                            const SizedBox(width: 8),
+                                            actions,
+                                          ],
+                                        );
+                                      },
+                                    ),
+                                  ),
+                                ),
+                        ),
+                        if (_isSelectionMode) const SizedBox(height: 10),
+                      ],
                     ),
-                    if (_isSelectionMode) const SizedBox(height: 10),
-                  ],
+                  ),
                 ),
               ),
             ),
@@ -1477,17 +1615,22 @@ class _NotesScreenState extends State<NotesScreen> {
               )
             else if (visible.isEmpty)
               SliverPadding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
+                padding: EdgeInsets.fromLTRB(
+                  pageHorizontalPadding,
+                  0,
+                  pageHorizontalPadding,
+                  0,
+                ),
                 sliver: SliverToBoxAdapter(
-                  child: Card(
-                    elevation: 0,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(_cardRadius),
-                    ),
-                    child: const Padding(
-                      padding: EdgeInsets.all(14),
-                      child: Text(
-                        'No notes found. Create a note or change filters.',
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(
+                        maxWidth: AppLayoutTokens.pageContentMaxWidth,
+                      ),
+                      child: const AppEmptyStateCard(
+                        icon: Icons.sticky_note_2_outlined,
+                        title: 'No notes found',
+                        message: 'Create a note or change the active filters.',
                       ),
                     ),
                   ),
@@ -1495,10 +1638,22 @@ class _NotesScreenState extends State<NotesScreen> {
               )
             else
               SliverPadding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
+                padding: EdgeInsets.fromLTRB(
+                  pageHorizontalPadding,
+                  0,
+                  pageHorizontalPadding,
+                  0,
+                ),
                 sliver: SliverList(
                   delegate: SliverChildBuilderDelegate(
-                    (context, index) => _buildNoteCard(theme, visible[index]),
+                    (context, index) => Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(
+                          maxWidth: AppLayoutTokens.pageContentMaxWidth,
+                        ),
+                        child: _buildNoteCard(theme, visible[index]),
+                      ),
+                    ),
                     childCount: visible.length,
                     addAutomaticKeepAlives: false,
                     addRepaintBoundaries: true,
@@ -1508,6 +1663,42 @@ class _NotesScreenState extends State<NotesScreen> {
             const SliverToBoxAdapter(child: SizedBox(height: 24)),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _NoteMetaChip extends StatelessWidget {
+  const _NoteMetaChip({required this.icon, required this.label});
+
+  final IconData icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(
+          color: theme.colorScheme.outlineVariant.withValues(alpha: 0.8),
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: theme.colorScheme.primary),
+          const SizedBox(width: 6),
+          Text(
+            label,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
       ),
     );
   }

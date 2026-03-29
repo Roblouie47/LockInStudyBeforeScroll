@@ -4,6 +4,7 @@ import '../../../core/models/quiz_type.dart';
 import '../../../core/services/quiz_generator_service.dart';
 import '../../../core/smart_quiz/smart_quiz_models.dart';
 import '../../../core/theme/layout_tokens.dart';
+import '../../../core/widgets/app_surfaces.dart';
 
 class SmartQuizPreviewScreen extends StatefulWidget {
   const SmartQuizPreviewScreen({
@@ -45,6 +46,7 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
   late List<TopicGroup> _groups;
   late List<StructuredQuizRecord> _records;
   late List<SmartQuizCandidate> _generatedCandidates;
+  QuizType? _selectedRecordQuizTypeFilter;
   QuizType? _selectedQuizTypeFilter;
 
   @override
@@ -80,6 +82,23 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
   List<StructuredQuizRecord> get _enabledRecords =>
       _records.where((record) => record.isEnabled).toList(growable: false);
 
+  List<QuizType> get _availableRecordQuizTypeFilters {
+    final recordTypes = _enabledRecords
+        .expand((record) => record.supportedQuizTypes)
+        .toSet();
+    final selected = widget.quizTypes.isEmpty
+        ? recordTypes
+        : {...widget.quizTypes, ...recordTypes};
+    final ordered = <QuizType>[
+      ..._quizTypeFilterOrder.where(selected.contains),
+      ...QuizType.values.where(
+        (type) =>
+            selected.contains(type) && !_quizTypeFilterOrder.contains(type),
+      ),
+    ];
+    return ordered.toSet().toList(growable: false);
+  }
+
   List<QuizType> get _availableQuizTypeFilters {
     final generatedTypes = _generatedCandidates
         .map((candidate) => QuizTypeX.fromId(candidate.questionTypeId))
@@ -105,6 +124,16 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
     }
     return _generatedCandidates
         .where((candidate) => candidate.questionTypeId == selectedType.id)
+        .toList(growable: false);
+  }
+
+  List<StructuredQuizRecord> get _filteredRecords {
+    final selectedType = _selectedRecordQuizTypeFilter;
+    if (selectedType == null) {
+      return _enabledRecords;
+    }
+    return _enabledRecords
+        .where((record) => record.supportedQuizTypes.contains(selectedType))
         .toList(growable: false);
   }
 
@@ -143,9 +172,7 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
       items: nextItems,
       groups: nextGroups,
       records: nextRecords,
-      estimatedQuestionCount: _estimateQuestionCountFor(
-        records: nextRecords,
-      ),
+      estimatedQuestionCount: _estimateQuestionCountFor(records: nextRecords),
       averageConfidence: _averageRecordConfidenceFor(enabledRecords),
       metadata: {
         ...widget.initialPreview.metadata,
@@ -160,7 +187,9 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
     );
   }
 
-  double _averageRecordConfidenceFor(List<StructuredQuizRecord> enabledRecords) {
+  double _averageRecordConfidenceFor(
+    List<StructuredQuizRecord> enabledRecords,
+  ) {
     if (enabledRecords.isEmpty) {
       return 0;
     }
@@ -171,39 +200,38 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
     return total / enabledRecords.length;
   }
 
-  int _estimateQuestionCountFor({
-    required List<StructuredQuizRecord> records,
-  }) {
+  int _estimateQuestionCountFor({required List<StructuredQuizRecord> records}) {
     final enabled = records
         .where((record) => record.isEnabled)
         .toList(growable: false);
-    final structured = enabled
-        .where((record) => record.type == StructuredRecordType.termDefinition)
+    final direct = enabled
+        .where(
+          (record) =>
+              record.type != StructuredRecordType.categoryItems &&
+              record.type != StructuredRecordType.processSteps &&
+              record.type != StructuredRecordType.matchingPairs,
+        )
         .length;
     final grouped = enabled
         .where(
           (record) =>
               record.type == StructuredRecordType.categoryItems ||
+              record.type == StructuredRecordType.processSteps ||
               record.type == StructuredRecordType.matchingPairs,
-        )
-        .length;
-    final facts = enabled
-        .where(
-          (record) =>
-              record.type == StructuredRecordType.statementTruth ||
-              record.type == StructuredRecordType.questionAnswer ||
-              record.type == StructuredRecordType.conceptExample ||
-              record.type == StructuredRecordType.promptKeyPoints,
         )
         .length;
     final matchingReady = enabled
         .where((record) => record.type == StructuredRecordType.matchingPairs)
         .length;
-    return structured * 2 + grouped + facts + matchingReady;
+    return direct * 2 + grouped + matchingReady;
   }
 
   int _quizTypeCount(QuizType type) => _generatedCandidates
       .where((candidate) => candidate.questionTypeId == type.id)
+      .length;
+
+  int _recordQuizTypeCount(QuizType type) => _enabledRecords
+      .where((record) => record.supportedQuizTypes.contains(type))
       .length;
 
   List<ParsedContentItem> _itemsForGroup(String groupId) => _items
@@ -1316,19 +1344,118 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
   IconData _iconForRecordType(StructuredRecordType type) {
     switch (type) {
       case StructuredRecordType.termDefinition:
+      case StructuredRecordType.acronymMeaning:
         return Icons.library_books_rounded;
       case StructuredRecordType.questionAnswer:
         return Icons.live_help_rounded;
-      case StructuredRecordType.conceptExample:
+      case StructuredRecordType.conceptExplanation:
         return Icons.tips_and_updates_rounded;
       case StructuredRecordType.categoryItems:
+      case StructuredRecordType.processSteps:
         return Icons.folder_open_rounded;
-      case StructuredRecordType.statementTruth:
+      case StructuredRecordType.statementFact:
+      case StructuredRecordType.truthStatement:
         return Icons.fact_check_rounded;
+      case StructuredRecordType.functionPurpose:
+        return Icons.build_circle_rounded;
+      case StructuredRecordType.compareContrast:
+        return Icons.compare_arrows_rounded;
+      case StructuredRecordType.causeEffect:
+        return Icons.alt_route_rounded;
       case StructuredRecordType.promptKeyPoints:
         return Icons.notes_rounded;
       case StructuredRecordType.matchingPairs:
         return Icons.compare_arrows_rounded;
+    }
+  }
+
+  bool _usesTruthToggle(StructuredRecordType type) =>
+      type == StructuredRecordType.truthStatement;
+
+  String _titleLabelForRecord(StructuredRecordType type) {
+    switch (type) {
+      case StructuredRecordType.termDefinition:
+      case StructuredRecordType.acronymMeaning:
+        return 'Term';
+      case StructuredRecordType.questionAnswer:
+        return 'Question';
+      case StructuredRecordType.conceptExplanation:
+        return 'Concept';
+      case StructuredRecordType.categoryItems:
+        return 'Category';
+      case StructuredRecordType.processSteps:
+        return 'Process';
+      case StructuredRecordType.functionPurpose:
+        return 'Function';
+      case StructuredRecordType.compareContrast:
+        return 'Compare topic';
+      case StructuredRecordType.causeEffect:
+        return 'Cause or effect topic';
+      case StructuredRecordType.statementFact:
+      case StructuredRecordType.truthStatement:
+        return 'Key term';
+      case StructuredRecordType.promptKeyPoints:
+        return 'Prompt';
+      case StructuredRecordType.matchingPairs:
+        return 'Pair group title';
+    }
+  }
+
+  String _contentLabelForRecord(StructuredRecordType type) {
+    switch (type) {
+      case StructuredRecordType.termDefinition:
+        return 'Definition';
+      case StructuredRecordType.acronymMeaning:
+        return 'Meaning';
+      case StructuredRecordType.questionAnswer:
+        return 'Answer';
+      case StructuredRecordType.conceptExplanation:
+        return 'Explanation';
+      case StructuredRecordType.functionPurpose:
+        return 'Purpose';
+      case StructuredRecordType.compareContrast:
+        return 'Comparison';
+      case StructuredRecordType.causeEffect:
+        return 'Cause / effect statement';
+      case StructuredRecordType.statementFact:
+      case StructuredRecordType.truthStatement:
+        return 'Statement';
+      case StructuredRecordType.promptKeyPoints:
+        return 'Reference answer';
+      case StructuredRecordType.categoryItems:
+      case StructuredRecordType.processSteps:
+      case StructuredRecordType.matchingPairs:
+        return '';
+    }
+  }
+
+  String _listLabelForRecord(StructuredRecordType type) {
+    switch (type) {
+      case StructuredRecordType.categoryItems:
+        return 'Items';
+      case StructuredRecordType.processSteps:
+        return 'Steps';
+      case StructuredRecordType.promptKeyPoints:
+        return 'Key points';
+      case StructuredRecordType.matchingPairs:
+        return 'Pairs';
+      default:
+        return '';
+    }
+  }
+
+  String _listHintForRecord(StructuredRecordType type) {
+    switch (type) {
+      case StructuredRecordType.categoryItems:
+        return 'Enter one item per line';
+      case StructuredRecordType.processSteps:
+        return 'Enter one step per line';
+      case StructuredRecordType.promptKeyPoints:
+        return 'Enter one key point per line';
+      case StructuredRecordType.matchingPairs:
+        return 'Enter one pair per line as left | right';
+      default:
+        return '';
     }
   }
 
@@ -1379,8 +1506,11 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
     final contentController = TextEditingController(text: record.content);
     final listController = TextEditingController(
       text: switch (record.type) {
-        StructuredRecordType.categoryItems =>
-          ((record.fields['items'] as List?) ?? const <Object?>[])
+        StructuredRecordType.categoryItems ||
+        StructuredRecordType.processSteps =>
+          (((record.fields['items'] as List?) ??
+                      (record.fields['steps'] as List?)) ??
+                  const <Object?>[])
               .map((value) => '$value'.trim())
               .where((value) => value.isNotEmpty)
               .join('\n'),
@@ -1437,12 +1567,7 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
 
             return SafeArea(
               child: Padding(
-                padding: EdgeInsets.fromLTRB(
-                  16,
-                  8,
-                  16,
-                  16 + viewInsets.bottom,
-                ),
+                padding: EdgeInsets.fromLTRB(16, 8, 16, 16 + viewInsets.bottom),
                 child: SingleChildScrollView(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -1455,85 +1580,81 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        'Review the structured fields below. These validated records are the only source used for final quiz generation.',
+                        'Review the fields before saving.',
                         style: theme.textTheme.bodySmall,
                       ),
                       const SizedBox(height: 16),
                       ...switch (record.type) {
-                        StructuredRecordType.termDefinition => [
-                            _RecordField(
-                              controller: titleController,
-                              label: 'Term',
-                              hint: 'Enter the key term',
-                            ),
-                            const SizedBox(height: 12),
-                            _RecordField(
-                              controller: contentController,
-                              label: 'Definition',
-                              hint: 'Enter the definition',
-                              minLines: 3,
-                              maxLines: 6,
-                            ),
-                          ],
+                        StructuredRecordType.termDefinition ||
+                        StructuredRecordType.acronymMeaning ||
+                        StructuredRecordType.conceptExplanation ||
+                        StructuredRecordType.functionPurpose ||
+                        StructuredRecordType.compareContrast ||
+                        StructuredRecordType.causeEffect => [
+                          _RecordField(
+                            controller: titleController,
+                            label: _titleLabelForRecord(record.type),
+                            hint:
+                                'Enter the ${_titleLabelForRecord(record.type).toLowerCase()}',
+                          ),
+                          const SizedBox(height: 12),
+                          _RecordField(
+                            controller: contentController,
+                            label: _contentLabelForRecord(record.type),
+                            hint:
+                                'Enter the ${_contentLabelForRecord(record.type).toLowerCase()}',
+                            minLines: 3,
+                            maxLines: 6,
+                          ),
+                        ],
                         StructuredRecordType.questionAnswer => [
-                            _RecordField(
-                              controller: titleController,
-                              label: 'Question',
-                              hint: 'Enter the question',
-                            ),
-                            const SizedBox(height: 12),
-                            _RecordField(
-                              controller: contentController,
-                              label: 'Answer',
-                              hint: 'Enter the answer',
-                              minLines: 3,
-                              maxLines: 6,
-                            ),
-                          ],
-                        StructuredRecordType.conceptExample => [
-                            _RecordField(
-                              controller: titleController,
-                              label: 'Concept',
-                              hint: 'Enter the concept',
-                            ),
-                            const SizedBox(height: 12),
-                            _RecordField(
-                              controller: contentController,
-                              label: 'Example',
-                              hint: 'Enter the example',
-                              minLines: 3,
-                              maxLines: 6,
-                            ),
-                          ],
-                        StructuredRecordType.categoryItems => [
-                            _RecordField(
-                              controller: titleController,
-                              label: 'Category',
-                              hint: 'Enter the category title',
-                            ),
-                            const SizedBox(height: 12),
-                            _RecordField(
-                              controller: listController,
-                              label: 'Items',
-                              hint: 'Enter one item per line',
-                              minLines: 4,
-                              maxLines: 10,
-                            ),
-                          ],
-                        StructuredRecordType.statementTruth => [
-                            _RecordField(
-                              controller: titleController,
-                              label: 'Key term',
-                              hint: 'Enter the main concept',
-                            ),
-                            const SizedBox(height: 12),
-                            _RecordField(
-                              controller: contentController,
-                              label: 'Statement',
-                              hint: 'Enter the source-based statement',
-                              minLines: 3,
-                              maxLines: 6,
-                            ),
+                          _RecordField(
+                            controller: titleController,
+                            label: 'Question',
+                            hint: 'Enter the question',
+                          ),
+                          const SizedBox(height: 12),
+                          _RecordField(
+                            controller: contentController,
+                            label: 'Answer',
+                            hint: 'Enter the answer',
+                            minLines: 3,
+                            maxLines: 6,
+                          ),
+                        ],
+                        StructuredRecordType.categoryItems ||
+                        StructuredRecordType.processSteps => [
+                          _RecordField(
+                            controller: titleController,
+                            label: _titleLabelForRecord(record.type),
+                            hint:
+                                'Enter the ${_titleLabelForRecord(record.type).toLowerCase()} title',
+                          ),
+                          const SizedBox(height: 12),
+                          _RecordField(
+                            controller: listController,
+                            label: _listLabelForRecord(record.type),
+                            hint: _listHintForRecord(record.type),
+                            minLines: 4,
+                            maxLines: 10,
+                          ),
+                        ],
+                        StructuredRecordType.statementFact ||
+                        StructuredRecordType.truthStatement => [
+                          _RecordField(
+                            controller: titleController,
+                            label: _titleLabelForRecord(record.type),
+                            hint: 'Enter the main concept',
+                          ),
+                          const SizedBox(height: 12),
+                          _RecordField(
+                            controller: contentController,
+                            label: _contentLabelForRecord(record.type),
+                            hint: 'Enter the source-based statement',
+                            minLines: 3,
+                            maxLines: 6,
+                          ),
+                          if (_usesTruthToggle(record.type)) ...[
                             const SizedBox(height: 12),
                             SwitchListTile.adaptive(
                               contentPadding: EdgeInsets.zero,
@@ -1549,44 +1670,45 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
                               },
                             ),
                           ],
+                        ],
                         StructuredRecordType.promptKeyPoints => [
-                            _RecordField(
-                              controller: titleController,
-                              label: 'Prompt',
-                              hint: 'Enter the evaluation prompt',
-                            ),
-                            const SizedBox(height: 12),
-                            _RecordField(
-                              controller: contentController,
-                              label: 'Reference answer',
-                              hint: 'Enter the expected answer',
-                              minLines: 4,
-                              maxLines: 8,
-                            ),
-                            const SizedBox(height: 12),
-                            _RecordField(
-                              controller: listController,
-                              label: 'Key points',
-                              hint: 'Enter one key point per line',
-                              minLines: 3,
-                              maxLines: 8,
-                            ),
-                          ],
+                          _RecordField(
+                            controller: titleController,
+                            label: _titleLabelForRecord(record.type),
+                            hint: 'Enter the evaluation prompt',
+                          ),
+                          const SizedBox(height: 12),
+                          _RecordField(
+                            controller: contentController,
+                            label: _contentLabelForRecord(record.type),
+                            hint: 'Enter the expected answer',
+                            minLines: 4,
+                            maxLines: 8,
+                          ),
+                          const SizedBox(height: 12),
+                          _RecordField(
+                            controller: listController,
+                            label: _listLabelForRecord(record.type),
+                            hint: _listHintForRecord(record.type),
+                            minLines: 3,
+                            maxLines: 8,
+                          ),
+                        ],
                         StructuredRecordType.matchingPairs => [
-                            _RecordField(
-                              controller: titleController,
-                              label: 'Pair group title',
-                              hint: 'Enter the pair set title',
-                            ),
-                            const SizedBox(height: 12),
-                            _RecordField(
-                              controller: listController,
-                              label: 'Pairs',
-                              hint: 'Enter one pair per line as left | right',
-                              minLines: 4,
-                              maxLines: 10,
-                            ),
-                          ],
+                          _RecordField(
+                            controller: titleController,
+                            label: _titleLabelForRecord(record.type),
+                            hint: 'Enter the pair set title',
+                          ),
+                          const SizedBox(height: 12),
+                          _RecordField(
+                            controller: listController,
+                            label: _listLabelForRecord(record.type),
+                            hint: _listHintForRecord(record.type),
+                            minLines: 4,
+                            maxLines: 10,
+                          ),
+                        ],
                       },
                       if (validationMessage != null) ...[
                         const SizedBox(height: 12),
@@ -1636,10 +1758,15 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
     }
 
     setState(() {
-      _records = _records
-          .map((current) => current.id == nextRecord.id ? nextRecord : current)
-          .toList(growable: true)
-        ..sort((left, right) => left.sourceIndex.compareTo(right.sourceIndex));
+      _records =
+          _records
+              .map(
+                (current) => current.id == nextRecord.id ? nextRecord : current,
+              )
+              .toList(growable: true)
+            ..sort(
+              (left, right) => left.sourceIndex.compareTo(right.sourceIndex),
+            );
       _generatedCandidates = _buildGeneratedCandidates(_currentPreview);
     });
   }
@@ -1653,13 +1780,36 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
   }) {
     switch (original.type) {
       case StructuredRecordType.termDefinition:
+      case StructuredRecordType.acronymMeaning:
+      case StructuredRecordType.conceptExplanation:
+      case StructuredRecordType.functionPurpose:
+      case StructuredRecordType.compareContrast:
+      case StructuredRecordType.causeEffect:
         if (title.isEmpty || content.isEmpty) {
           return null;
         }
         return original.copyWith(
           title: title,
           content: content,
-          fields: {...original.fields, 'term': title, 'definition': content},
+          fields: {
+            ...original.fields,
+            'term': title,
+            'definition': content,
+            if (original.type == StructuredRecordType.acronymMeaning) ...{
+              'acronym': title,
+              'meaning': content,
+            },
+            if (original.type == StructuredRecordType.conceptExplanation) ...{
+              'concept': title,
+              'explanation': content,
+            },
+            if (original.type == StructuredRecordType.functionPurpose ||
+                original.type == StructuredRecordType.compareContrast ||
+                original.type == StructuredRecordType.causeEffect) ...{
+              'statement': content,
+              'primary_term': title,
+            },
+          },
           metadata: {...original.metadata, 'preview_edited': true},
         );
       case StructuredRecordType.questionAnswer:
@@ -1672,17 +1822,8 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
           fields: {...original.fields, 'question': title, 'answer': content},
           metadata: {...original.metadata, 'preview_edited': true},
         );
-      case StructuredRecordType.conceptExample:
-        if (title.isEmpty || content.isEmpty) {
-          return null;
-        }
-        return original.copyWith(
-          title: title,
-          content: content,
-          fields: {...original.fields, 'concept': title, 'example': content},
-          metadata: {...original.metadata, 'preview_edited': true},
-        );
       case StructuredRecordType.categoryItems:
+      case StructuredRecordType.processSteps:
         final items = listValue
             .split(RegExp(r'\r?\n'))
             .map((value) => value.trim())
@@ -1694,10 +1835,17 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
         return original.copyWith(
           title: title,
           content: items.join('\n'),
-          fields: {...original.fields, 'category': title, 'items': items},
+          fields: {
+            ...original.fields,
+            'category': title,
+            'items': items,
+            if (original.type == StructuredRecordType.processSteps)
+              'steps': items,
+          },
           metadata: {...original.metadata, 'preview_edited': true},
         );
-      case StructuredRecordType.statementTruth:
+      case StructuredRecordType.statementFact:
+      case StructuredRecordType.truthStatement:
         if (content.isEmpty) {
           return null;
         }
@@ -1777,42 +1925,57 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final preview = _currentPreview;
+    final screenWidth = MediaQuery.sizeOf(context).width;
 
     return Scaffold(
       appBar: AppBar(title: const Text('Smart Quiz Preview')),
       bottomNavigationBar: SafeArea(
-        minimum: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-        child: Row(
-          children: [
-            Expanded(
-              child: OutlinedButton(
-                onPressed: () => Navigator.of(context).pop(),
-                child: const Text('Back'),
-              ),
+        minimum: EdgeInsets.zero,
+        child: AppPageFrame(
+          padding: EdgeInsets.fromLTRB(
+            AppLayoutTokens.pageHorizontalPaddingForWidth(screenWidth),
+            8,
+            AppLayoutTokens.pageHorizontalPaddingForWidth(screenWidth),
+            12,
+          ),
+          child: AppSectionCard(
+            padding: const EdgeInsets.all(12),
+            accentColor: scheme.primary,
+            child: Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('Back'),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: () => Navigator.of(context).pop(_returnPreview),
+                    icon: const Icon(Icons.check_circle_outline_rounded),
+                    label: const Text('Use these quiz items'),
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: FilledButton.icon(
-                onPressed: () => Navigator.of(context).pop(_returnPreview),
-                icon: const Icon(Icons.check_circle_outline_rounded),
-                label: const Text('Use these quiz items'),
-              ),
-            ),
-          ],
+          ),
         ),
       ),
       body: SafeArea(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _buildSummaryCard(theme, scheme, preview),
-              const SizedBox(height: 12),
-              _buildStructuredRecordsCard(theme, scheme, preview),
-              const SizedBox(height: 12),
-              _buildGeneratedQuizCard(theme, scheme),
-            ],
+          padding: EdgeInsets.zero,
+          child: AppPageFrame(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _buildSummaryCard(theme, scheme, preview),
+                const SizedBox(height: 16),
+                _buildStructuredRecordsCard(theme, scheme, preview),
+                const SizedBox(height: 16),
+                _buildGeneratedQuizCard(theme, scheme),
+              ],
+            ),
           ),
         ),
       ),
@@ -1824,117 +1987,105 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
     ColorScheme scheme,
     SmartQuizPreview preview,
   ) {
-    return Card(
-      margin: EdgeInsets.zero,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(_cardRadius),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: widget.usesOfflineExtraction
-                        ? scheme.tertiaryContainer
-                        : scheme.primaryContainer,
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: Icon(
-                    widget.usesOfflineExtraction
-                        ? Icons.offline_bolt_rounded
-                        : Icons.auto_awesome_rounded,
-                    color: widget.usesOfflineExtraction
-                        ? scheme.onTertiaryContainer
-                        : scheme.onPrimaryContainer,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        widget.modeLabel,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        'Review and refine the generated quiz items before generating.',
-                        style: theme.textTheme.bodySmall,
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 12),
-                FilledButton.icon(
-                  onPressed: _addGeneratedCandidate,
-                  icon: const Icon(Icons.add_rounded),
-                  label: const Text('Add'),
-                ),
-              ],
+    return AppSectionCard(
+      accentColor: widget.usesOfflineExtraction
+          ? scheme.tertiary
+          : scheme.primary,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          AppSectionHeader(
+            eyebrow: 'Smart Quiz Generator',
+            title: 'Review structure',
+            description: 'Review records first, then confirm the quiz items.',
+            icon: widget.usesOfflineExtraction
+                ? Icons.offline_bolt_rounded
+                : Icons.auto_awesome_rounded,
+            accentColor: widget.usesOfflineExtraction
+                ? scheme.tertiary
+                : scheme.primary,
+            trailing: FilledButton.icon(
+              key: const ValueKey<String>('smart-preview-add-item'),
+              onPressed: _addGeneratedCandidate,
+              icon: const Icon(Icons.add_rounded),
+              label: const Text('Add'),
             ),
-            const SizedBox(height: 16),
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              children: [
-                _PreviewStatChip(
-                  icon: Icons.auto_graph_rounded,
-                  label: 'Estimated',
-                  value: '${preview.estimatedQuestionCount}',
-                ),
-                _PreviewStatChip(
-                  icon: Icons.tune_rounded,
-                  label: 'Difficulty',
-                  value: _difficultyLabel(),
-                ),
-                _PreviewStatChip(
-                  icon: Icons.widgets_rounded,
-                  label: 'Quiz types',
-                  value: '${widget.quizTypes.length}',
-                ),
-                _PreviewStatChip(
-                  icon: Icons.checklist_rounded,
-                  label: 'Structured records',
-                  value: '${_enabledRecords.length}',
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            Row(
-              children: [
-                Expanded(
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(999),
-                    child: LinearProgressIndicator(
-                      value: preview.averageConfidence.clamp(0.0, 1.0),
-                      minHeight: 10,
-                      backgroundColor: scheme.surfaceContainerHighest,
-                      valueColor: AlwaysStoppedAnimation<Color>(
-                        _confidenceColor(context, preview.averageConfidence),
-                      ),
+          ),
+          const SizedBox(height: 16),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              _PreviewStatChip(
+                icon: Icons.auto_graph_rounded,
+                label: 'Estimated',
+                value: '${preview.estimatedQuestionCount}',
+              ),
+              _PreviewStatChip(
+                icon: Icons.tune_rounded,
+                label: 'Difficulty',
+                value: _difficultyLabel(),
+              ),
+              _PreviewStatChip(
+                icon: Icons.widgets_rounded,
+                label: 'Quiz types',
+                value: '${widget.quizTypes.length}',
+              ),
+              _PreviewStatChip(
+                icon: Icons.checklist_rounded,
+                label: 'Structured records',
+                value: '${_enabledRecords.length}',
+              ),
+              _PreviewStatChip(
+                icon: Icons.rule_folder_rounded,
+                label: 'Covered lines',
+                value:
+                    '${preview.coverage.coveredLineCount}/${preview.coverage.totalLineCount}',
+              ),
+              _PreviewStatChip(
+                icon: Icons.visibility_off_rounded,
+                label: 'Needs review',
+                value:
+                    '${preview.coverage.lowConfidenceLineCount + preview.coverage.skippedLineCount}',
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(999),
+                  child: LinearProgressIndicator(
+                    value: preview.averageConfidence.clamp(0.0, 1.0),
+                    minHeight: 10,
+                    backgroundColor: scheme.surfaceContainerHighest,
+                    valueColor: AlwaysStoppedAnimation<Color>(
+                      _confidenceColor(context, preview.averageConfidence),
                     ),
                   ),
                 ),
-                const SizedBox(width: 12),
-                Text(
-                  _confidenceLabel(preview.averageConfidence),
-                  style: theme.textTheme.labelLarge?.copyWith(
-                    color: _confidenceColor(context, preview.averageConfidence),
-                    fontWeight: FontWeight.w700,
-                  ),
+              ),
+              const SizedBox(width: 12),
+              Text(
+                _confidenceLabel(preview.averageConfidence),
+                style: theme.textTheme.labelLarge?.copyWith(
+                  color: _confidenceColor(context, preview.averageConfidence),
+                  fontWeight: FontWeight.w700,
                 ),
-              ],
+              ),
+            ],
+          ),
+          if (preview.coverage.skipReasons.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            AppInfoBanner(
+              icon: Icons.rule_rounded,
+              title: 'Coverage review',
+              message: preview.coverage.skipReasons.entries.first.key,
+              accentColor: scheme.primary,
             ),
           ],
-        ),
+        ],
       ),
     );
   }
@@ -1944,223 +2095,198 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
     ColorScheme scheme,
     SmartQuizPreview preview,
   ) {
-    return Card(
-      margin: EdgeInsets.zero,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(_cardRadius),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: scheme.primaryContainer,
-                    borderRadius: BorderRadius.circular(16),
+    return AppSectionCard(
+      accentColor: scheme.primary,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          AppSectionHeader(
+            eyebrow: 'Structured import',
+            title: 'Structured Records',
+            description: 'Review the validated records used to build the quiz.',
+            icon: Icons.account_tree_rounded,
+            accentColor: scheme.primary,
+          ),
+          const SizedBox(height: 16),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: StructuredRecordType.values
+                .map(
+                  (type) => _PreviewStatChip(
+                    icon: _iconForRecordType(type),
+                    label: type.label,
+                    value:
+                        '${preview.records.where((record) => record.type == type && record.isEnabled).length}',
                   ),
-                  child: Icon(
-                    Icons.account_tree_rounded,
-                    color: scheme.onPrimaryContainer,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Structured Records',
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
+                )
+                .toList(growable: false),
+          ),
+          const SizedBox(height: 16),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              _QuizTypeFilterChip(
+                key: const ValueKey<String>('record-filter-all'),
+                label: 'All',
+                count: _enabledRecords.length,
+                isSelected: _selectedRecordQuizTypeFilter == null,
+                onSelected: () {
+                  setState(() {
+                    _selectedRecordQuizTypeFilter = null;
+                  });
+                },
+              ),
+              ..._availableRecordQuizTypeFilters.map((type) {
+                return _QuizTypeFilterChip(
+                  key: ValueKey<String>('record-filter-${type.id}'),
+                  label: _quizTypeLabel(type),
+                  count: _recordQuizTypeCount(type),
+                  isSelected: _selectedRecordQuizTypeFilter == type,
+                  onSelected: () {
+                    setState(() {
+                      _selectedRecordQuizTypeFilter = type;
+                    });
+                  },
+                );
+              }),
+            ],
+          ),
+          const SizedBox(height: 16),
+          if (_records.isEmpty)
+            const _PreviewEmptyCard(
+              icon: Icons.inventory_2_rounded,
+              message: 'No structured records were found yet.',
+            )
+          else if (_filteredRecords.isEmpty &&
+              _selectedRecordQuizTypeFilter != null)
+            _PreviewEmptyCard(
+              icon: _iconForQuizType(_selectedRecordQuizTypeFilter!),
+              message:
+                  'No ${_quizTypeLabel(_selectedRecordQuizTypeFilter!)} records are available.',
+            )
+          else
+            Column(
+              children: _filteredRecords
+                  .asMap()
+                  .entries
+                  .map((entry) {
+                    final record = entry.value;
+                    return Padding(
+                      padding: EdgeInsets.only(
+                        bottom: entry.key == _filteredRecords.length - 1
+                            ? 0
+                            : 10,
                       ),
-                      const SizedBox(height: 4),
-                      Text(
-                        'Review the validated records built from your extracted text. Final quiz generation only uses these records.',
-                        style: theme.textTheme.bodySmall,
+                      child: _StructuredRecordCard(
+                        key: ValueKey<String>('structured-record-${record.id}'),
+                        record: record,
+                        icon: _iconForRecordType(record.type),
+                        onEdit: () => _editStructuredRecord(record),
+                        onDelete: () => _removeStructuredRecord(record),
+                        quizTypeLabelBuilder: _quizTypeLabel,
                       ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              children: StructuredRecordType.values
-                  .map(
-                    (type) => _PreviewStatChip(
-                      icon: _iconForRecordType(type),
-                      label: type.label,
-                      value:
-                          '${preview.records.where((record) => record.type == type && record.isEnabled).length}',
-                    ),
-                  )
+                    );
+                  })
                   .toList(growable: false),
             ),
-            const SizedBox(height: 16),
-            if (_records.isEmpty)
-              const _PreviewEmptyCard(
-                icon: Icons.inventory_2_rounded,
-                message:
-                    'No structured records were detected from the current text yet.',
-              )
-            else
-              Column(
-                children: _records
-                    .where((record) => record.isEnabled)
-                    .toList(growable: false)
-                    .asMap()
-                    .entries
-                    .map((entry) {
-                      final record = entry.value;
-                      return Padding(
-                        padding: EdgeInsets.only(
-                          bottom: entry.key == _enabledRecords.length - 1
-                              ? 0
-                              : 10,
-                        ),
-                        child: _StructuredRecordCard(
-                          record: record,
-                          icon: _iconForRecordType(record.type),
-                          onEdit: () => _editStructuredRecord(record),
-                          onDelete: () => _removeStructuredRecord(record),
-                          quizTypeLabelBuilder: _quizTypeLabel,
-                        ),
-                      );
-                    })
-                    .toList(growable: false),
-              ),
-          ],
-        ),
+        ],
       ),
     );
   }
 
   Widget _buildGeneratedQuizCard(ThemeData theme, ColorScheme scheme) {
-    return Card(
-      margin: EdgeInsets.zero,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(_cardRadius),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: scheme.secondaryContainer,
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: Icon(
-                    Icons.sort_rounded,
-                    color: scheme.onSecondaryContainer,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Generated Quiz Preview',
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        'Filter generated questions by quiz type to review them faster.',
-                        style: theme.textTheme.bodySmall,
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              children: [
-                _QuizTypeFilterChip(
-                  label: 'All',
-                  count: _generatedCandidates.length,
-                  isSelected: _selectedQuizTypeFilter == null,
+    return AppSectionCard(
+      accentColor: scheme.secondary,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          AppSectionHeader(
+            eyebrow: 'Final review',
+            title: 'Quiz items',
+            description: 'Filter by type and review the final set.',
+            icon: Icons.sort_rounded,
+            accentColor: scheme.secondary,
+          ),
+          const SizedBox(height: 16),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              _QuizTypeFilterChip(
+                key: const ValueKey<String>('candidate-filter-all'),
+                label: 'All',
+                count: _generatedCandidates.length,
+                isSelected: _selectedQuizTypeFilter == null,
+                onSelected: () {
+                  setState(() {
+                    _selectedQuizTypeFilter = null;
+                  });
+                },
+              ),
+              ..._availableQuizTypeFilters.map((type) {
+                return _QuizTypeFilterChip(
+                  key: ValueKey<String>('candidate-filter-${type.id}'),
+                  label: _quizTypeLabel(type),
+                  count: _quizTypeCount(type),
+                  isSelected: _selectedQuizTypeFilter == type,
                   onSelected: () {
                     setState(() {
-                      _selectedQuizTypeFilter = null;
+                      _selectedQuizTypeFilter = type;
                     });
                   },
-                ),
-                ..._availableQuizTypeFilters.map((type) {
-                  return _QuizTypeFilterChip(
-                    label: _quizTypeLabel(type),
-                    count: _quizTypeCount(type),
-                    isSelected: _selectedQuizTypeFilter == type,
-                    onSelected: () {
-                      setState(() {
-                        _selectedQuizTypeFilter = type;
-                      });
-                    },
-                  );
-                }),
-              ],
+                );
+              }),
+            ],
+          ),
+          const SizedBox(height: 16),
+          if (_generatedCandidates.isEmpty)
+            const _PreviewEmptyCard(
+              icon: Icons.quiz_rounded,
+              message:
+                  'No quiz items are ready from the current structure yet. Refine or enable more reliable content first.',
+            )
+          else if (_filteredCandidates.isEmpty &&
+              _selectedQuizTypeFilter != null)
+            _PreviewEmptyCard(
+              icon: _iconForQuizType(_selectedQuizTypeFilter!),
+              message:
+                  'No ${_quizTypeLabel(_selectedQuizTypeFilter!)} items are available from the current structure.',
+            )
+          else
+            Column(
+              children: _filteredCandidates
+                  .asMap()
+                  .entries
+                  .map((entry) {
+                    final candidate = entry.value;
+                    final type =
+                        QuizTypeX.fromId(candidate.questionTypeId) ??
+                        QuizType.identification;
+                    return Padding(
+                      padding: EdgeInsets.only(
+                        bottom: entry.key == _filteredCandidates.length - 1
+                            ? 0
+                            : 10,
+                      ),
+                      child: _GeneratedQuizCandidateCard(
+                        key: ValueKey<String>(
+                          'generated-candidate-${candidate.id}',
+                        ),
+                        index: entry.key + 1,
+                        candidate: candidate,
+                        type: type,
+                        typeLabel: _quizTypeLabel(type),
+                        icon: _iconForQuizType(type),
+                        onEdit: () => _editGeneratedCandidate(candidate),
+                        onDelete: () => _removeGeneratedCandidate(candidate),
+                      ),
+                    );
+                  })
+                  .toList(growable: false),
             ),
-            const SizedBox(height: 16),
-            if (_generatedCandidates.isEmpty)
-              const _PreviewEmptyCard(
-                icon: Icons.quiz_rounded,
-                message:
-                    'No quiz items are ready from the current structure yet. Refine or enable more reliable content first.',
-              )
-            else if (_filteredCandidates.isEmpty &&
-                _selectedQuizTypeFilter != null)
-              _PreviewEmptyCard(
-                icon: _iconForQuizType(_selectedQuizTypeFilter!),
-                message:
-                    'No ${_quizTypeLabel(_selectedQuizTypeFilter!)} items are available from the current structure.',
-              )
-            else
-              Column(
-                children: _filteredCandidates
-                    .asMap()
-                    .entries
-                    .map((entry) {
-                      final candidate = entry.value;
-                      final type =
-                          QuizTypeX.fromId(candidate.questionTypeId) ??
-                          QuizType.identification;
-                      return Padding(
-                        padding: EdgeInsets.only(
-                          bottom: entry.key == _filteredCandidates.length - 1
-                              ? 0
-                              : 10,
-                        ),
-                        child: _GeneratedQuizCandidateCard(
-                          index: entry.key + 1,
-                          candidate: candidate,
-                          type: type,
-                          typeLabel: _quizTypeLabel(type),
-                          icon: _iconForQuizType(type),
-                          onEdit: () => _editGeneratedCandidate(candidate),
-                          onDelete: () => _removeGeneratedCandidate(candidate),
-                        ),
-                      );
-                    })
-                    .toList(growable: false),
-              ),
-          ],
-        ),
+        ],
       ),
     );
   }
@@ -2343,6 +2469,7 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
 
 class _StructuredRecordCard extends StatelessWidget {
   const _StructuredRecordCard({
+    super.key,
     required this.record,
     required this.icon,
     required this.onEdit,
@@ -2359,11 +2486,15 @@ class _StructuredRecordCard extends StatelessWidget {
   String get _bodyPreview {
     switch (record.type) {
       case StructuredRecordType.categoryItems:
-        final items = ((record.fields['items'] as List?) ?? const <Object?>[])
-            .map((value) => '$value'.trim())
-            .where((value) => value.isNotEmpty)
-            .take(4)
-            .toList(growable: false);
+      case StructuredRecordType.processSteps:
+        final items =
+            (((record.fields['items'] as List?) ??
+                        (record.fields['steps'] as List?)) ??
+                    const <Object?>[])
+                .map((value) => '$value'.trim())
+                .where((value) => value.isNotEmpty)
+                .take(4)
+                .toList(growable: false);
         return items.join(', ');
       case StructuredRecordType.matchingPairs:
         final pairs = ((record.fields['pairs'] as List?) ?? const <Object?>[])
@@ -2426,17 +2557,16 @@ class _StructuredRecordCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      record.title.trim().isEmpty ? 'Untitled record' : record.title,
+                      record.title.trim().isEmpty
+                          ? 'Untitled record'
+                          : record.title,
                       style: theme.textTheme.titleSmall?.copyWith(
                         fontWeight: FontWeight.w700,
                       ),
                     ),
                     if (_bodyPreview.isNotEmpty) ...[
                       const SizedBox(height: 6),
-                      Text(
-                        _bodyPreview,
-                        style: theme.textTheme.bodyMedium,
-                      ),
+                      Text(_bodyPreview, style: theme.textTheme.bodyMedium),
                     ],
                   ],
                 ),
@@ -2506,10 +2636,7 @@ class _RecordField extends StatelessWidget {
       controller: controller,
       minLines: minLines,
       maxLines: maxLines,
-      decoration: InputDecoration(
-        labelText: label,
-        hintText: hint,
-      ),
+      decoration: InputDecoration(labelText: label, hintText: hint),
     );
   }
 }
@@ -2579,6 +2706,7 @@ class _TypeCountPill extends StatelessWidget {
 
 class _QuizTypeFilterChip extends StatelessWidget {
   const _QuizTypeFilterChip({
+    super.key,
     required this.label,
     required this.count,
     required this.isSelected,
@@ -2603,6 +2731,7 @@ class _QuizTypeFilterChip extends StatelessWidget {
 
 class _GeneratedQuizCandidateCard extends StatelessWidget {
   const _GeneratedQuizCandidateCard({
+    super.key,
     required this.index,
     required this.candidate,
     required this.type,
@@ -3015,12 +3144,14 @@ class _GeneratedQuizCandidateCard extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   IconButton.outlined(
+                    key: ValueKey<String>('edit-candidate-${candidate.id}'),
                     onPressed: onEdit,
                     tooltip: 'Edit quiz item',
                     icon: const Icon(Icons.edit_rounded, size: 18),
                   ),
                   const SizedBox(width: 8),
                   IconButton.outlined(
+                    key: ValueKey<String>('delete-candidate-${candidate.id}'),
                     onPressed: onDelete,
                     tooltip: 'Delete quiz item',
                     icon: const Icon(Icons.delete_outline_rounded, size: 18),

@@ -432,12 +432,263 @@ class SmartQuizValidationResult {
   final SmartQuizCandidate? correctedCandidate;
 }
 
+enum StructuredCoverageStatus {
+  parsed,
+  grouped,
+  skipped,
+  lowConfidence,
+}
+
+extension StructuredCoverageStatusX on StructuredCoverageStatus {
+  String get id {
+    switch (this) {
+      case StructuredCoverageStatus.parsed:
+        return 'parsed';
+      case StructuredCoverageStatus.grouped:
+        return 'grouped';
+      case StructuredCoverageStatus.skipped:
+        return 'skipped';
+      case StructuredCoverageStatus.lowConfidence:
+        return 'low_confidence';
+    }
+  }
+
+  String get label {
+    switch (this) {
+      case StructuredCoverageStatus.parsed:
+        return 'Parsed';
+      case StructuredCoverageStatus.grouped:
+        return 'Grouped';
+      case StructuredCoverageStatus.skipped:
+        return 'Skipped';
+      case StructuredCoverageStatus.lowConfidence:
+        return 'Needs Review';
+    }
+  }
+
+  static StructuredCoverageStatus fromId(String value) {
+    final normalized = value.trim().toLowerCase();
+    for (final status in StructuredCoverageStatus.values) {
+      if (status.id == normalized) {
+        return status;
+      }
+    }
+    return StructuredCoverageStatus.skipped;
+  }
+}
+
+class StructuredCoverageEntry {
+  const StructuredCoverageEntry({
+    required this.lineIndex,
+    required this.blockIndex,
+    required this.text,
+    required this.status,
+    this.reason,
+    this.topicId,
+    this.sectionId,
+    this.recordIds = const <String>[],
+  });
+
+  final int lineIndex;
+  final int blockIndex;
+  final String text;
+  final StructuredCoverageStatus status;
+  final String? reason;
+  final String? topicId;
+  final String? sectionId;
+  final List<String> recordIds;
+
+  StructuredCoverageEntry copyWith({
+    int? lineIndex,
+    int? blockIndex,
+    String? text,
+    StructuredCoverageStatus? status,
+    String? reason,
+    String? topicId,
+    String? sectionId,
+    List<String>? recordIds,
+    bool clearReason = false,
+    bool clearTopicId = false,
+    bool clearSectionId = false,
+  }) {
+    return StructuredCoverageEntry(
+      lineIndex: lineIndex ?? this.lineIndex,
+      blockIndex: blockIndex ?? this.blockIndex,
+      text: text ?? this.text,
+      status: status ?? this.status,
+      reason: clearReason ? null : (reason ?? this.reason),
+      topicId: clearTopicId ? null : (topicId ?? this.topicId),
+      sectionId: clearSectionId ? null : (sectionId ?? this.sectionId),
+      recordIds: recordIds ?? this.recordIds,
+    );
+  }
+
+  Map<String, Object?> toMap() {
+    return {
+      'line_index': lineIndex,
+      'block_index': blockIndex,
+      'text': text,
+      'status': status.id,
+      'reason': reason,
+      'topic_id': topicId,
+      'section_id': sectionId,
+      'record_ids': recordIds,
+    };
+  }
+
+  factory StructuredCoverageEntry.fromMap(Map<String, Object?> map) {
+    return StructuredCoverageEntry(
+      lineIndex: (map['line_index'] as num?)?.toInt() ?? 0,
+      blockIndex: (map['block_index'] as num?)?.toInt() ?? 0,
+      text: (map['text'] as String?) ?? '',
+      status: StructuredCoverageStatusX.fromId((map['status'] as String?) ?? ''),
+      reason: map['reason'] as String?,
+      topicId: map['topic_id'] as String?,
+      sectionId: map['section_id'] as String?,
+      recordIds: ((map['record_ids'] as List?) ?? const <Object?>[])
+          .whereType<String>()
+          .toList(growable: false),
+    );
+  }
+}
+
+class StructuredCoverageTopicSummary {
+  const StructuredCoverageTopicSummary({
+    required this.id,
+    required this.label,
+    required this.parsedLines,
+    required this.groupedLines,
+    required this.skippedLines,
+    required this.lowConfidenceLines,
+  });
+
+  final String id;
+  final String label;
+  final int parsedLines;
+  final int groupedLines;
+  final int skippedLines;
+  final int lowConfidenceLines;
+
+  int get totalLines =>
+      parsedLines + groupedLines + skippedLines + lowConfidenceLines;
+
+  Map<String, Object?> toMap() {
+    return {
+      'id': id,
+      'label': label,
+      'parsed_lines': parsedLines,
+      'grouped_lines': groupedLines,
+      'skipped_lines': skippedLines,
+      'low_confidence_lines': lowConfidenceLines,
+    };
+  }
+
+  factory StructuredCoverageTopicSummary.fromMap(Map<String, Object?> map) {
+    return StructuredCoverageTopicSummary(
+      id: (map['id'] as String?) ?? '',
+      label: (map['label'] as String?) ?? '',
+      parsedLines: (map['parsed_lines'] as num?)?.toInt() ?? 0,
+      groupedLines: (map['grouped_lines'] as num?)?.toInt() ?? 0,
+      skippedLines: (map['skipped_lines'] as num?)?.toInt() ?? 0,
+      lowConfidenceLines: (map['low_confidence_lines'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class StructuredCoverageReport {
+  const StructuredCoverageReport({
+    this.entries = const <StructuredCoverageEntry>[],
+    this.topics = const <StructuredCoverageTopicSummary>[],
+    this.skipReasons = const <String, int>{},
+  });
+
+  final List<StructuredCoverageEntry> entries;
+  final List<StructuredCoverageTopicSummary> topics;
+  final Map<String, int> skipReasons;
+
+  int get totalLineCount => entries.length;
+
+  int get parsedLineCount => entries
+      .where((entry) => entry.status == StructuredCoverageStatus.parsed)
+      .length;
+
+  int get groupedLineCount => entries
+      .where((entry) => entry.status == StructuredCoverageStatus.grouped)
+      .length;
+
+  int get skippedLineCount => entries
+      .where((entry) => entry.status == StructuredCoverageStatus.skipped)
+      .length;
+
+  int get lowConfidenceLineCount => entries
+      .where((entry) => entry.status == StructuredCoverageStatus.lowConfidence)
+      .length;
+
+  int get coveredLineCount => parsedLineCount + groupedLineCount;
+
+  double get coverageRatio =>
+      totalLineCount == 0 ? 0.0 : coveredLineCount / totalLineCount;
+
+  StructuredCoverageReport copyWith({
+    List<StructuredCoverageEntry>? entries,
+    List<StructuredCoverageTopicSummary>? topics,
+    Map<String, int>? skipReasons,
+  }) {
+    return StructuredCoverageReport(
+      entries: entries ?? this.entries,
+      topics: topics ?? this.topics,
+      skipReasons: skipReasons ?? this.skipReasons,
+    );
+  }
+
+  Map<String, Object?> toMap() {
+    return {
+      'entries': entries.map((entry) => entry.toMap()).toList(growable: false),
+      'topics': topics.map((topic) => topic.toMap()).toList(growable: false),
+      'skip_reasons': skipReasons,
+    };
+  }
+
+  factory StructuredCoverageReport.fromMap(Map<String, Object?> map) {
+    return StructuredCoverageReport(
+      entries: ((map['entries'] as List?) ?? const <Object?>[])
+          .whereType<Map>()
+          .map(
+            (entry) =>
+                StructuredCoverageEntry.fromMap(Map<String, Object?>.from(entry)),
+          )
+          .toList(growable: false),
+      topics: ((map['topics'] as List?) ?? const <Object?>[])
+          .whereType<Map>()
+          .map(
+            (topic) => StructuredCoverageTopicSummary.fromMap(
+              Map<String, Object?>.from(topic),
+            ),
+          )
+          .toList(growable: false),
+      skipReasons: ((map['skip_reasons'] as Map?) ?? const <Object?, Object?>{})
+          .map(
+            (key, value) => MapEntry(
+              '$key',
+              value is num ? value.toInt() : int.tryParse('$value') ?? 0,
+            ),
+          ),
+    );
+  }
+}
+
 enum StructuredRecordType {
   termDefinition,
   questionAnswer,
-  conceptExample,
+  statementFact,
   categoryItems,
-  statementTruth,
+  processSteps,
+  functionPurpose,
+  compareContrast,
+  causeEffect,
+  acronymMeaning,
+  conceptExplanation,
+  truthStatement,
   promptKeyPoints,
   matchingPairs,
 }
@@ -449,12 +700,24 @@ extension StructuredRecordTypeX on StructuredRecordType {
         return 'term_definition';
       case StructuredRecordType.questionAnswer:
         return 'question_answer';
-      case StructuredRecordType.conceptExample:
-        return 'concept_example';
+      case StructuredRecordType.statementFact:
+        return 'statement_fact';
       case StructuredRecordType.categoryItems:
         return 'category_items';
-      case StructuredRecordType.statementTruth:
-        return 'statement_truth';
+      case StructuredRecordType.processSteps:
+        return 'process_steps';
+      case StructuredRecordType.functionPurpose:
+        return 'function_purpose';
+      case StructuredRecordType.compareContrast:
+        return 'compare_contrast';
+      case StructuredRecordType.causeEffect:
+        return 'cause_effect';
+      case StructuredRecordType.acronymMeaning:
+        return 'acronym_meaning';
+      case StructuredRecordType.conceptExplanation:
+        return 'concept_explanation';
+      case StructuredRecordType.truthStatement:
+        return 'truth_statement';
       case StructuredRecordType.promptKeyPoints:
         return 'prompt_key_points';
       case StructuredRecordType.matchingPairs:
@@ -468,12 +731,24 @@ extension StructuredRecordTypeX on StructuredRecordType {
         return 'Term / Definition';
       case StructuredRecordType.questionAnswer:
         return 'Question / Answer';
-      case StructuredRecordType.conceptExample:
-        return 'Concept / Example';
+      case StructuredRecordType.statementFact:
+        return 'Statement / Fact';
       case StructuredRecordType.categoryItems:
         return 'Category / Items';
-      case StructuredRecordType.statementTruth:
-        return 'Statement / Truth';
+      case StructuredRecordType.processSteps:
+        return 'Process / Steps';
+      case StructuredRecordType.functionPurpose:
+        return 'Function / Purpose';
+      case StructuredRecordType.compareContrast:
+        return 'Compare / Contrast';
+      case StructuredRecordType.causeEffect:
+        return 'Cause / Effect';
+      case StructuredRecordType.acronymMeaning:
+        return 'Acronym / Meaning';
+      case StructuredRecordType.conceptExplanation:
+        return 'Concept / Explanation';
+      case StructuredRecordType.truthStatement:
+        return 'Truth Statement';
       case StructuredRecordType.promptKeyPoints:
         return 'Prompt / Key Points';
       case StructuredRecordType.matchingPairs:
@@ -489,43 +764,68 @@ extension StructuredRecordTypeX on StructuredRecordType {
           QuizType.flashcard,
           QuizType.fillInTheBlanks,
           QuizType.multipleChoice,
-          QuizType.evaluation,
-          QuizType.trueFalse,
         ];
       case StructuredRecordType.questionAnswer:
         return const <QuizType>[
           QuizType.flashcard,
           QuizType.identification,
           QuizType.evaluation,
-          QuizType.multipleChoice,
+        ];
+      case StructuredRecordType.statementFact:
+        return const <QuizType>[
           QuizType.fillInTheBlanks,
           QuizType.trueFalse,
-        ];
-      case StructuredRecordType.conceptExample:
-        return const <QuizType>[
-          QuizType.matching,
+          QuizType.identification,
           QuizType.multipleChoice,
           QuizType.flashcard,
-          QuizType.identification,
-          QuizType.fillInTheBlanks,
-          QuizType.trueFalse,
         ];
       case StructuredRecordType.categoryItems:
         return const <QuizType>[
           QuizType.multipleResponse,
           QuizType.matching,
-          QuizType.fillInTheBlanks,
           QuizType.identification,
-          QuizType.flashcard,
         ];
-      case StructuredRecordType.statementTruth:
+      case StructuredRecordType.processSteps:
         return const <QuizType>[
-          QuizType.trueFalse,
+          QuizType.matching,
           QuizType.fillInTheBlanks,
+          QuizType.evaluation,
+        ];
+      case StructuredRecordType.functionPurpose:
+        return const <QuizType>[
           QuizType.identification,
           QuizType.multipleChoice,
           QuizType.flashcard,
+        ];
+      case StructuredRecordType.compareContrast:
+        return const <QuizType>[
           QuizType.evaluation,
+          QuizType.multipleChoice,
+          QuizType.matching,
+        ];
+      case StructuredRecordType.causeEffect:
+        return const <QuizType>[
+          QuizType.evaluation,
+          QuizType.fillInTheBlanks,
+          QuizType.trueFalse,
+        ];
+      case StructuredRecordType.acronymMeaning:
+        return const <QuizType>[
+          QuizType.matching,
+          QuizType.identification,
+          QuizType.flashcard,
+        ];
+      case StructuredRecordType.conceptExplanation:
+        return const <QuizType>[
+          QuizType.identification,
+          QuizType.flashcard,
+          QuizType.fillInTheBlanks,
+          QuizType.multipleChoice,
+          QuizType.evaluation,
+        ];
+      case StructuredRecordType.truthStatement:
+        return const <QuizType>[
+          QuizType.trueFalse,
         ];
       case StructuredRecordType.promptKeyPoints:
         return const <QuizType>[
@@ -542,12 +842,18 @@ extension StructuredRecordTypeX on StructuredRecordType {
 
   static StructuredRecordType fromId(String value) {
     final normalized = value.trim().toLowerCase();
+    switch (normalized) {
+      case 'concept_example':
+        return StructuredRecordType.conceptExplanation;
+      case 'statement_truth':
+        return StructuredRecordType.statementFact;
+    }
     for (final type in StructuredRecordType.values) {
       if (type.id == normalized) {
         return type;
       }
     }
-    return StructuredRecordType.statementTruth;
+    return StructuredRecordType.statementFact;
   }
 }
 
@@ -556,11 +862,15 @@ class StructuredQuizRecord {
     required this.id,
     required this.sourceRaw,
     required this.sourceIndex,
+    this.sourceEndIndex,
     required this.type,
     required this.title,
     required this.content,
     required this.confidence,
+    this.topicId,
+    this.sectionId,
     this.groupId,
+    this.coverageTags = const <String>[],
     this.sourceItemIds = const <String>[],
     this.fields = const <String, Object?>{},
     this.metadata = const <String, Object?>{},
@@ -570,11 +880,15 @@ class StructuredQuizRecord {
   final String id;
   final String sourceRaw;
   final int sourceIndex;
+  final int? sourceEndIndex;
   final StructuredRecordType type;
   final String title;
   final String content;
   final double confidence;
+  final String? topicId;
+  final String? sectionId;
   final String? groupId;
+  final List<String> coverageTags;
   final List<String> sourceItemIds;
   final Map<String, Object?> fields;
   final Map<String, Object?> metadata;
@@ -586,26 +900,36 @@ class StructuredQuizRecord {
     String? id,
     String? sourceRaw,
     int? sourceIndex,
+    int? sourceEndIndex,
     StructuredRecordType? type,
     String? title,
     String? content,
     double? confidence,
+    String? topicId,
+    String? sectionId,
     String? groupId,
+    List<String>? coverageTags,
     List<String>? sourceItemIds,
     Map<String, Object?>? fields,
     Map<String, Object?>? metadata,
     bool? isEnabled,
     bool clearGroupId = false,
+    bool clearTopicId = false,
+    bool clearSectionId = false,
   }) {
     return StructuredQuizRecord(
       id: id ?? this.id,
       sourceRaw: sourceRaw ?? this.sourceRaw,
       sourceIndex: sourceIndex ?? this.sourceIndex,
+      sourceEndIndex: sourceEndIndex ?? this.sourceEndIndex,
       type: type ?? this.type,
       title: title ?? this.title,
       content: content ?? this.content,
       confidence: confidence ?? this.confidence,
+      topicId: clearTopicId ? null : (topicId ?? this.topicId),
+      sectionId: clearSectionId ? null : (sectionId ?? this.sectionId),
       groupId: clearGroupId ? null : (groupId ?? this.groupId),
+      coverageTags: coverageTags ?? this.coverageTags,
       sourceItemIds: sourceItemIds ?? this.sourceItemIds,
       fields: fields ?? this.fields,
       metadata: metadata ?? this.metadata,
@@ -618,11 +942,15 @@ class StructuredQuizRecord {
       'id': id,
       'source_raw': sourceRaw,
       'source_index': sourceIndex,
+      'source_end_index': sourceEndIndex,
       'type': type.id,
       'title': title,
       'content': content,
       'confidence': confidence,
+      'topic_id': topicId,
+      'section_id': sectionId,
       'group_id': groupId,
+      'coverage_tags': coverageTags,
       'source_item_ids': sourceItemIds,
       'fields': fields,
       'metadata': metadata,
@@ -635,6 +963,7 @@ class StructuredQuizRecord {
       id: (map['id'] as String?) ?? '',
       sourceRaw: (map['source_raw'] as String?) ?? '',
       sourceIndex: (map['source_index'] as num?)?.toInt() ?? 0,
+      sourceEndIndex: (map['source_end_index'] as num?)?.toInt(),
       type: StructuredRecordTypeX.fromId((map['type'] as String?) ?? ''),
       title: (map['title'] as String?) ?? '',
       content: (map['content'] as String?) ?? '',
@@ -642,7 +971,12 @@ class StructuredQuizRecord {
         0.0,
         1.0,
       ),
+      topicId: map['topic_id'] as String?,
+      sectionId: map['section_id'] as String?,
       groupId: map['group_id'] as String?,
+      coverageTags: ((map['coverage_tags'] as List?) ?? const <Object?>[])
+          .whereType<String>()
+          .toList(growable: false),
       sourceItemIds: ((map['source_item_ids'] as List?) ?? const <Object?>[])
           .whereType<String>()
           .toList(growable: false),
@@ -665,6 +999,7 @@ class SmartQuizPreview {
     required this.items,
     required this.groups,
     this.records = const <StructuredQuizRecord>[],
+    this.coverage = const StructuredCoverageReport(),
     required this.estimatedQuestionCount,
     required this.averageConfidence,
     this.metadata = const <String, Object?>{},
@@ -676,6 +1011,7 @@ class SmartQuizPreview {
   final List<ParsedContentItem> items;
   final List<TopicGroup> groups;
   final List<StructuredQuizRecord> records;
+  final StructuredCoverageReport coverage;
   final int estimatedQuestionCount;
   final double averageConfidence;
   final Map<String, Object?> metadata;
@@ -701,6 +1037,7 @@ class SmartQuizPreview {
     List<ParsedContentItem>? items,
     List<TopicGroup>? groups,
     List<StructuredQuizRecord>? records,
+    StructuredCoverageReport? coverage,
     int? estimatedQuestionCount,
     double? averageConfidence,
     Map<String, Object?>? metadata,
@@ -712,6 +1049,7 @@ class SmartQuizPreview {
       items: items ?? this.items,
       groups: groups ?? this.groups,
       records: records ?? this.records,
+      coverage: coverage ?? this.coverage,
       estimatedQuestionCount: estimatedQuestionCount ?? this.estimatedQuestionCount,
       averageConfidence: averageConfidence ?? this.averageConfidence,
       metadata: metadata ?? this.metadata,
@@ -728,6 +1066,7 @@ class SmartQuizPreview {
       'records': records
           .map((record) => record.toMap())
           .toList(growable: false),
+      'coverage': coverage.toMap(),
       'estimated_question_count': estimatedQuestionCount,
       'average_confidence': averageConfidence,
       'metadata': metadata,
@@ -754,6 +1093,11 @@ class SmartQuizPreview {
                 StructuredQuizRecord.fromMap(Map<String, Object?>.from(record)),
           )
           .toList(growable: false),
+      coverage: map['coverage'] is Map
+          ? StructuredCoverageReport.fromMap(
+              Map<String, Object?>.from(map['coverage'] as Map),
+            )
+          : const StructuredCoverageReport(),
       estimatedQuestionCount:
           (map['estimated_question_count'] as num?)?.toInt() ?? 0,
       averageConfidence:

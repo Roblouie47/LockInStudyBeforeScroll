@@ -4,32 +4,71 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 
 import 'app.dart';
+import 'core/services/operational_event_service.dart';
+import 'core/services/theme_mode_service.dart';
+import 'core/theme/app_theme.dart';
 
-void main() {
-  WidgetsFlutterBinding.ensureInitialized();
-  FlutterError.onError = (details) {
-    FlutterError.presentError(details);
-  };
-  PlatformDispatcher.instance.onError = (error, stack) {
-    FlutterError.reportError(
-      FlutterErrorDetails(
-        exception: error,
-        stack: stack,
-        library: 'platform dispatcher',
-      ),
-    );
-    return true;
-  };
-  ErrorWidget.builder = (details) => const _LockInFriendlyErrorView();
-  runZonedGuarded(() => runApp(const LockInApp()), (error, stack) {
-    FlutterError.reportError(
-      FlutterErrorDetails(
-        exception: error,
-        stack: stack,
-        library: 'runZonedGuarded',
-      ),
-    );
-  });
+Future<void> main() async {
+  await runZonedGuarded(
+    () async {
+      WidgetsFlutterBinding.ensureInitialized();
+      await ThemeModeService.instance.load();
+      FlutterError.onError = (details) {
+        unawaited(
+          OperationalEventService.logEvent(
+            'flutter_error',
+            fields: {
+              'library': details.library,
+              'error': details.exceptionAsString(),
+              'stack': details.stack?.toString(),
+            },
+          ),
+        );
+        FlutterError.presentError(details);
+      };
+      PlatformDispatcher.instance.onError = (error, stack) {
+        unawaited(
+          OperationalEventService.logEvent(
+            'platform_dispatcher_error',
+            fields: {
+              'library': 'platform dispatcher',
+              'error': error.toString(),
+              'stack': stack.toString(),
+            },
+          ),
+        );
+        FlutterError.reportError(
+          FlutterErrorDetails(
+            exception: error,
+            stack: stack,
+            library: 'platform dispatcher',
+          ),
+        );
+        return true;
+      };
+      ErrorWidget.builder = (details) => const _LockInFriendlyErrorView();
+      runApp(const LockInApp());
+    },
+    (error, stack) {
+      unawaited(
+        OperationalEventService.logEvent(
+          'zoned_guard_error',
+          fields: {
+            'library': 'runZonedGuarded',
+            'error': error.toString(),
+            'stack': stack.toString(),
+          },
+        ),
+      );
+      FlutterError.reportError(
+        FlutterErrorDetails(
+          exception: error,
+          stack: stack,
+          library: 'runZonedGuarded',
+        ),
+      );
+    },
+  );
 }
 
 class _LockInFriendlyErrorView extends StatelessWidget {
@@ -37,8 +76,22 @@ class _LockInFriendlyErrorView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isDarkMode = ThemeModeService.instance.isDarkMode;
+    final backgroundColor = isDarkMode
+        ? AppTheme.darkBackgroundColor
+        : AppTheme.backgroundColor;
+    final surfaceColor = isDarkMode
+        ? AppTheme.darkSurfaceColor
+        : AppTheme.surfaceColor;
+    final titleColor = isDarkMode
+        ? const Color(0xFFF2EEE7)
+        : AppTheme.primaryColor;
+    final bodyColor = isDarkMode
+        ? const Color(0xFFCAC3B9)
+        : const Color(0xFF5E635D);
+
     return Material(
-      color: const Color(0xFFF7F7FB),
+      color: backgroundColor,
       child: Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
@@ -46,11 +99,13 @@ class _LockInFriendlyErrorView extends StatelessWidget {
             constraints: const BoxConstraints(maxWidth: 360),
             child: DecoratedBox(
               decoration: BoxDecoration(
-                color: Colors.white,
+                color: surfaceColor,
                 borderRadius: BorderRadius.circular(24),
-                boxShadow: const [
+                boxShadow: [
                   BoxShadow(
-                    color: Color(0x14000000),
+                    color: isDarkMode
+                        ? Colors.black.withValues(alpha: 0.24)
+                        : AppTheme.primaryColor.withValues(alpha: 0.1),
                     blurRadius: 24,
                     offset: Offset(0, 10),
                   ),
@@ -60,11 +115,11 @@ class _LockInFriendlyErrorView extends StatelessWidget {
                 padding: const EdgeInsets.all(24),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
-                  children: const [
+                  children: [
                     Icon(
                       Icons.error_outline_rounded,
                       size: 38,
-                      color: Color(0xFFB3261E),
+                      color: AppTheme.errorColor,
                     ),
                     SizedBox(height: 14),
                     Text(
@@ -73,7 +128,7 @@ class _LockInFriendlyErrorView extends StatelessWidget {
                       style: TextStyle(
                         fontSize: 20,
                         fontWeight: FontWeight.w700,
-                        color: Color(0xFF1F1F29),
+                        color: titleColor,
                       ),
                     ),
                     SizedBox(height: 8),
@@ -83,7 +138,7 @@ class _LockInFriendlyErrorView extends StatelessWidget {
                       style: TextStyle(
                         fontSize: 14,
                         height: 1.4,
-                        color: Color(0xFF5B5B69),
+                        color: bodyColor,
                       ),
                     ),
                   ],

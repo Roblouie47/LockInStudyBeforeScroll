@@ -1,155 +1,172 @@
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 
-class StatisticLineChart extends StatelessWidget {
-  const StatisticLineChart({
+class StatisticBarChart extends StatelessWidget {
+  const StatisticBarChart({
     super.key,
     required this.spots,
     required this.color,
     required this.title,
+    this.xAxisLabels = const <String>[],
     this.yAxisLabel,
   });
 
   final List<FlSpot> spots;
   final Color color;
   final String title;
+  final List<String> xAxisLabels;
   final String Function(double)? yAxisLabel;
 
   @override
   Widget build(BuildContext context) {
-    return AspectRatio(
-      aspectRatio: 1.70,
-      child: Padding(
-        padding: const EdgeInsets.only(
-          right: 18,
-          left: 12,
-          top: 24,
-          bottom: 12,
-        ),
-        child: LineChart(
-          _mainData(context),
+    return Semantics(
+      label: '$title bar chart',
+      child: AspectRatio(
+        aspectRatio: 1.7,
+        child: Padding(
+          padding: const EdgeInsets.only(left: 4, right: 10, top: 8, bottom: 4),
+          child: BarChart(_mainData(context)),
         ),
       ),
     );
   }
 
-  LineChartData _mainData(BuildContext context) {
+  BarChartData _mainData(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final labelColor = scheme.onSurfaceVariant;
+    final gridColor = scheme.outlineVariant.withValues(alpha: 0.4);
+    final tooltipColor = scheme.surfaceContainerHighest;
+
     if (spots.isEmpty) {
-      return LineChartData(
+      return BarChartData(
         gridData: const FlGridData(show: false),
         titlesData: const FlTitlesData(show: false),
         borderData: FlBorderData(show: false),
-        minX: 0,
-        maxX: 1,
+        barGroups: const <BarChartGroupData>[],
         minY: 0,
         maxY: 1,
-        lineBarsData: [],
       );
     }
 
-    final maxY = spots.map((e) => e.y).reduce((a, b) => a > b ? a : b);
-    final interval = maxY == 0 ? 1.0 : maxY / 4;
+    final maxValue = spots
+        .map((spot) => spot.y)
+        .reduce((a, b) => a > b ? a : b);
+    final chartMaxY = maxValue <= 0
+        ? 1.0
+        : (maxValue * 1.2).clamp(1.0, 999999.0);
+    final interval = chartMaxY <= 4 ? 1.0 : chartMaxY / 4;
 
-    return LineChartData(
+    return BarChartData(
+      alignment: BarChartAlignment.spaceAround,
+      minY: 0,
+      maxY: chartMaxY,
+      groupsSpace: 12,
+      barTouchData: BarTouchData(
+        enabled: true,
+        touchTooltipData: BarTouchTooltipData(
+          getTooltipColor: (_) => tooltipColor,
+          getTooltipItem: (group, groupIndex, rod, rodIndex) {
+            final value = rod.toY;
+            final label = group.x >= 0 && group.x < xAxisLabels.length
+                ? xAxisLabels[group.x]
+                : 'Day ${group.x + 1}';
+            final valueLabel =
+                yAxisLabel?.call(value) ?? value.toInt().toString();
+            return BarTooltipItem(
+              '$label\n$valueLabel',
+              TextStyle(
+                color: scheme.onSurface,
+                fontWeight: FontWeight.w700,
+                height: 1.3,
+              ),
+            );
+          },
+        ),
+      ),
       gridData: FlGridData(
         show: true,
         drawVerticalLine: false,
-        horizontalInterval: interval == 0 ? 1 : interval,
-        getDrawingHorizontalLine: (value) {
-          return FlLine(
-            color: Theme.of(context).dividerColor.withValues(alpha: 0.1),
-            strokeWidth: 1,
-          );
+        horizontalInterval: interval,
+        getDrawingHorizontalLine: (_) {
+          return FlLine(color: gridColor, strokeWidth: 1);
         },
       ),
+      borderData: FlBorderData(show: false),
       titlesData: FlTitlesData(
-        show: true,
+        topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
         rightTitles: const AxisTitles(
-          sideTitles: SideTitles(showTitles: false),
-        ),
-        topTitles: const AxisTitles(
-          sideTitles: SideTitles(showTitles: false),
-        ),
-        bottomTitles: const AxisTitles(
           sideTitles: SideTitles(showTitles: false),
         ),
         leftTitles: AxisTitles(
           sideTitles: SideTitles(
             showTitles: true,
-            interval: interval == 0 ? 1 : interval,
+            reservedSize: 34,
+            interval: interval,
             getTitlesWidget: (value, meta) {
-              if (yAxisLabel != null) {
-                return Text(
-                  yAxisLabel!(value),
-                  style: const TextStyle(
-                    fontSize: 10,
-                    color: Colors.grey,
+              final label = yAxisLabel?.call(value) ?? value.toInt().toString();
+              return Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: labelColor,
+                    fontWeight: FontWeight.w600,
                   ),
-                );
-              }
-              return Text(
-                value.toInt().toString(),
-                style: const TextStyle(
-                  fontSize: 10,
-                  color: Colors.grey,
                 ),
               );
             },
-            reservedSize: 32,
           ),
         ),
-      ),
-      borderData: FlBorderData(
-        show: false,
-      ),
-      minX: spots.first.x,
-      maxX: spots.last.x,
-      minY: 0,
-      maxY: maxY * 1.2,
-      lineBarsData: [
-        LineChartBarData(
-          spots: spots,
-          isCurved: true,
-          gradient: LinearGradient(
-            colors: [
-              color.withValues(alpha: 0.5),
-              color,
-            ],
-          ),
-          barWidth: 3,
-          isStrokeCapRound: true,
-          dotData: const FlDotData(
-            show: false,
-          ),
-          belowBarData: BarAreaData(
-            show: true,
-            gradient: LinearGradient(
-              colors: [
-                color.withValues(alpha: 0.2),
-                color.withValues(alpha: 0.0),
-              ],
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-            ),
-          ),
-        ),
-      ],
-      lineTouchData: LineTouchData(
-        touchTooltipData: LineTouchTooltipData(
-          getTooltipColor: (touchedSpot) => Colors.blueGrey,
-          getTooltipItems: (List<LineBarSpot> touchedBarSpots) {
-            return touchedBarSpots.map((barSpot) {
-              return LineTooltipItem(
-                '${barSpot.y.toInt()}',
-                const TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.bold,
+        bottomTitles: AxisTitles(
+          sideTitles: SideTitles(
+            showTitles: true,
+            reservedSize: 28,
+            getTitlesWidget: (value, meta) {
+              final index = value.toInt();
+              final label = index >= 0 && index < xAxisLabels.length
+                  ? xAxisLabels[index]
+                  : '';
+              return Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  label,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: labelColor,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               );
-            }).toList();
-          },
+            },
+          ),
         ),
       ),
+      barGroups: spots
+          .map((spot) {
+            final x = spot.x.toInt();
+            return BarChartGroupData(
+              x: x,
+              barsSpace: 0,
+              barRods: [
+                BarChartRodData(
+                  toY: spot.y,
+                  width: 18,
+                  color: color,
+                  borderRadius: const BorderRadius.vertical(
+                    top: Radius.circular(8),
+                  ),
+                  backDrawRodData: BackgroundBarChartRodData(
+                    show: true,
+                    toY: chartMaxY,
+                    color: scheme.surfaceContainerHighest,
+                  ),
+                ),
+              ],
+            );
+          })
+          .toList(growable: false),
     );
   }
 }

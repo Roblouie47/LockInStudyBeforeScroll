@@ -141,9 +141,9 @@ class EvaluationAnswerService {
         ? 0
         : normalizedKeywords.length <= 2
         ? 1
-        : normalizedKeywords.length <= 4
+        : normalizedKeywords.length <= 5
         ? 2
-        : ((normalizedKeywords.length * 0.45).ceil()).clamp(2, 4);
+        : 3;
     final referenceThreshold = referenceTokens.isEmpty
         ? 0
         : referenceTokens.length <= 3
@@ -157,17 +157,38 @@ class EvaluationAnswerService {
     final referenceCoverageEnough =
         referenceThreshold == 0 ||
         matchedReferenceTokens.length >= referenceThreshold;
+    final relaxedReferenceCoverageEnough =
+        referenceThreshold == 0 ||
+        matchedReferenceTokens.length >=
+            (referenceThreshold <= 1 ? 1 : referenceThreshold - 1);
     final conciseButCorrect =
         normalizedResponse.length >= 12 &&
         matchedKeywords.isNotEmpty &&
         matchedReferenceTokens.isNotEmpty;
+    final keywordDrivenPass =
+        hasEnoughDetail &&
+        normalizedKeywords.isNotEmpty &&
+        keywordCoverageEnough;
+    final conciseKeywordPass =
+        normalizedKeywords.isNotEmpty &&
+        normalizedResponse.length >= 10 &&
+        matchedKeywords.length >= keywordThreshold &&
+        responseTokens.length >= (keywordThreshold <= 1 ? 1 : 2);
+    final fallbackReferencePass =
+        hasEnoughDetail &&
+        normalizedKeywords.isEmpty &&
+        referenceCoverageEnough;
+    final hybridMeaningPass =
+        hasEnoughDetail &&
+        matchedKeywords.isNotEmpty &&
+        relaxedReferenceCoverageEnough;
 
     final isCorrect =
         referencePhraseMatch ||
-        (hasEnoughDetail && keywordCoverageEnough && referenceCoverageEnough) ||
-        (hasEnoughDetail &&
-            normalizedKeywords.isEmpty &&
-            referenceCoverageEnough) ||
+        keywordDrivenPass ||
+        fallbackReferencePass ||
+        hybridMeaningPass ||
+        conciseKeywordPass ||
         conciseButCorrect;
 
     return EvaluationAnswerScore(

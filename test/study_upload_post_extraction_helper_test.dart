@@ -19,6 +19,11 @@ void main() {
   testWidgets(
     'post-extraction helper dialog shows clear guidance and copies prompt with text',
     (tester) async {
+      tester.view.physicalSize = const Size(380, 820);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
       String? copiedText;
 
       await tester.pumpWidget(
@@ -74,6 +79,7 @@ void main() {
         findsOneWidget,
       );
       expect(find.widgetWithText(OutlinedButton, 'Continue'), findsOneWidget);
+      expect(tester.takeException(), isNull);
 
       await tester.tap(find.widgetWithText(FilledButton, 'Copy All'));
       await tester.pump();

@@ -93,7 +93,6 @@ class SourceFileQuizSetValidationResult {
 class SourceFileQuizSetConfigService {
   static const String _keyPrefix = 'source_file_quiz_set_config_v1_';
   static const int _defaultCountPerType = 3;
-  static const int _minimumTargetQuestionCount = 2;
   static const int _maximumCountPerType = 25;
 
   const SourceFileQuizSetConfigService();
@@ -248,7 +247,6 @@ class SourceFileQuizSetConfigService {
         message: 'Select at least one quiz type.',
       );
     }
-    var total = 0;
     for (final type in quizTypes) {
       final count = questionCountByType[type] ?? 0;
       if (count <= 0) {
@@ -257,13 +255,6 @@ class SourceFileQuizSetConfigService {
           message: 'Set a question count for ${type.label}.',
         );
       }
-      total += count;
-    }
-    if (total < _minimumTargetQuestionCount) {
-      return const SourceFileQuizSetValidationResult(
-        isValid: false,
-        message: 'Choose at least 2 total questions before regenerating.',
-      );
     }
     return const SourceFileQuizSetValidationResult(isValid: true);
   }

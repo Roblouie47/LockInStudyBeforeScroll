@@ -1,17 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">LockIn</string>
-    <string name="lock_overlay_title">Quick Unlock Check</string>
-    <string name="lock_overlay_back">Cancel</string>
-    <string name="lock_overlay_progress_default">Progress</string>
-    <string name="lock_overlay_progress">Progress: %1$d of %2$d correct</string>
-    <string name="lock_overlay_message">%1$s is paused for a quick study check.</string>
-    <string name="lock_overlay_tip">Answer %1$d question(s) correctly to unlock your app for %2$d minute(s).</string>
-    <string name="lock_overlay_question_label">Focus Sprint</string>
-    <string name="lock_overlay_unlocked_for_minutes">Unlocked for %1$d minute(s)</string>
-    <string name="lock_overlay_unlock_failed">Could not unlock right now. Please try again.</string>
-    <string name="lock_overlay_unknown_app">this app</string>
-    <string name="lock_overlay_feedback_correct">Nice work. Keep the momentum going.</string>
-    <string name="lock_overlay_feedback_unlocking">Great job. Opening %1$s now.</string>
-    <string name="lock_overlay_feedback_retry">Not quite. Reset and try the next one.</string>
 </resources>

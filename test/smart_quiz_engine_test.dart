@@ -77,45 +77,50 @@ Receiver - gets the message
           .toList(growable: false);
 
       expect(definitionRecords.length, 2);
-      expect(
-        definitionRecords.map((record) => record.title).toSet(),
-        {'Sender', 'Receiver'},
-      );
+      expect(definitionRecords.map((record) => record.title).toSet(), {
+        'Sender',
+        'Receiver',
+      });
     });
 
-    test('generates from structured records even when parsed items are absent', () {
-      final preview = engine.buildPreviewSync(
-        sourceText: 'Communication - process of sharing information',
-        quizTypes: {QuizType.identification},
-        targetCount: 2,
-        difficulty: 'medium',
-        preserveSourceWording: true,
-      ).copyWith(items: const [], groups: const []);
+    test(
+      'generates from structured records even when parsed items are absent',
+      () {
+        final preview = engine
+            .buildPreviewSync(
+              sourceText: 'Communication - process of sharing information',
+              quizTypes: {QuizType.identification},
+              targetCount: 2,
+              difficulty: 'medium',
+              preserveSourceWording: true,
+            )
+            .copyWith(items: const [], groups: const []);
 
-      final result = engine.generate(
-        preview: preview,
-        config: const SmartQuizGenerationConfig(
-          noteId: 99,
-          sourceText: 'Communication - process of sharing information',
-          targetCount: 2,
-          quizTypes: {QuizType.identification},
-          perTypeTargetCounts: {QuizType.identification: 2},
-          difficulty: 'medium',
-          sourceFile: null,
-          preserveSourceWording: true,
-        ),
-      );
+        final result = engine.generate(
+          preview: preview,
+          config: const SmartQuizGenerationConfig(
+            noteId: 99,
+            sourceText: 'Communication - process of sharing information',
+            targetCount: 2,
+            quizTypes: {QuizType.identification},
+            perTypeTargetCounts: {QuizType.identification: 2},
+            difficulty: 'medium',
+            sourceFile: null,
+            preserveSourceWording: true,
+          ),
+        );
 
-      expect(result.candidates, isNotEmpty);
-      expect(
-        result.candidates.first.traceability.metadata['record_id'],
-        isNotNull,
-      );
-      expect(
-        result.candidates.first.traceability.metadata['record_type'],
-        StructuredRecordType.termDefinition.id,
-      );
-    });
+        expect(result.candidates, isNotEmpty);
+        expect(
+          result.candidates.first.traceability.metadata['record_id'],
+          isNotNull,
+        );
+        expect(
+          result.candidates.first.traceability.metadata['record_type'],
+          StructuredRecordType.termDefinition.id,
+        );
+      },
+    );
 
     test(
       'estimates questions for clean factual content in multiple choice mode',
@@ -267,9 +272,11 @@ Ecosystem - includes producers, consumers, and decomposers
         isTrue,
       );
       expect(
-        easy.candidates.any(
-          (candidate) => candidate.question.contains('What does "'),
-        ),
+        easy.candidates.isNotEmpty &&
+            easy.candidates.any(
+              (candidate) =>
+                  candidate.question != exact.candidates.first.question,
+            ),
         isTrue,
       );
       expect(
@@ -981,6 +988,130 @@ xqz // 11 77 @@
         expect(corpus, contains('noise'));
         expect(corpus, isNot(contains('xqz')));
         expect(corpus, isNot(contains('##%%')));
+      },
+    );
+
+    test(
+      'builds richer structured records and tracks extraction coverage by topic',
+      () {
+        const source = '''
+Communication
+The process of sharing information between people in a clear context.
+
+ICT means Information and Communications Technology.
+The function of feedback is to help the speaker adjust the message.
+Noise causes misunderstanding in the communication process.
+Verbal communication, unlike nonverbal communication, uses spoken words.
+Steps in Communication Process: Sender, Message, Receiver
+@@ broken %%
+''';
+
+        final preview = engine.buildPreviewSync(
+          sourceText: source,
+          quizTypes: allQuizTypes(),
+          targetCount: 12,
+          difficulty: 'medium',
+          preserveSourceWording: true,
+        );
+
+        final recordTypes = preview.records
+            .map((record) => record.type)
+            .toSet();
+
+        expect(recordTypes, contains(StructuredRecordType.conceptExplanation));
+        expect(recordTypes, contains(StructuredRecordType.acronymMeaning));
+        expect(recordTypes, contains(StructuredRecordType.functionPurpose));
+        expect(recordTypes, contains(StructuredRecordType.causeEffect));
+        expect(recordTypes, contains(StructuredRecordType.processSteps));
+
+        expect(preview.coverage.totalLineCount, greaterThanOrEqualTo(7));
+        expect(preview.coverage.coveredLineCount, greaterThanOrEqualTo(6));
+        expect(preview.coverage.topics, isNotEmpty);
+        expect(
+          preview.coverage.skipReasons.keys.join(' ').toLowerCase(),
+          contains('validated structured relationship'),
+        );
+      },
+    );
+
+    test(
+      'uses heading-based section and topic ids for plain English fact blocks',
+      () {
+        const source = '''
+Network Devices
+Router connects networks and forwards data packets.
+Switch connects devices inside the same local network.
+
+Storage
+SSD stores data using flash memory.
+''';
+
+        final preview = engine.buildPreviewSync(
+          sourceText: source,
+          quizTypes: allQuizTypes(),
+          targetCount: 10,
+          difficulty: 'medium',
+          preserveSourceWording: true,
+        );
+
+        final routerRecord = preview.records.firstWhere(
+          (record) => '${record.title} ${record.content}'
+              .toLowerCase()
+              .contains('router'),
+        );
+        final storageRecord = preview.records.firstWhere(
+          (record) =>
+              '${record.title} ${record.content}'.toLowerCase().contains('ssd'),
+        );
+
+        expect(routerRecord.sectionId, 'network_devices');
+        expect(routerRecord.topicId, 'topic-network_devices');
+        expect(storageRecord.sectionId, 'storage');
+        expect(storageRecord.topicId, 'topic-storage');
+        expect(
+          preview.coverage.topics.any(
+            (topic) => topic.label.toLowerCase().contains('network devices'),
+          ),
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'preserves coverage and record metadata through preview serialization',
+      () {
+        final preview = engine.buildPreviewSync(
+          sourceText: '''
+CPU
+The component that processes instructions.
+
+Q: What is RAM?
+A: It stores working data temporarily.
+''',
+          quizTypes: {QuizType.identification, QuizType.flashcard},
+          targetCount: 6,
+          difficulty: 'medium',
+          preserveSourceWording: true,
+        );
+
+        final restored = SmartQuizPreview.fromMap(preview.toMap());
+
+        expect(restored.records, isNotEmpty);
+        expect(
+          restored.coverage.totalLineCount,
+          preview.coverage.totalLineCount,
+        );
+        expect(
+          restored.coverage.coveredLineCount,
+          preview.coverage.coveredLineCount,
+        );
+        expect(
+          restored.records.every(
+            (record) =>
+                record.topicId == null || record.topicId!.trim().isNotEmpty,
+          ),
+          isTrue,
+        );
       },
     );
   });

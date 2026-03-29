@@ -5,6 +5,9 @@ import 'package:flutter_email_sender/flutter_email_sender.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'native_channel_service.dart';
+import 'operational_event_service.dart';
+
 class IssueReportService {
   IssueReportService._();
 
@@ -36,6 +39,10 @@ class IssueReportService {
     final reporterId = await _getOrCreateReporterId();
     final attachmentPaths = <String>[];
     Map<String, Object?>? screenshotPayload;
+    final diagnostics = await _buildDiagnosticsSnapshot();
+    final diagnosticsText = diagnostics.isEmpty
+        ? 'No diagnostics captured.'
+        : const JsonEncoder.withIndent('  ').convert(diagnostics);
 
     if (screenshotPath != null && screenshotPath.trim().isNotEmpty) {
       final file = File(screenshotPath.trim());
@@ -45,7 +52,8 @@ class IssueReportService {
       }
     }
 
-    final body = '''
+    final body =
+        '''
 Issue report (Contact Support -> Report Issue)
 
 User ID: $reporterId
@@ -59,6 +67,9 @@ Description:
 $cleanDescription
 
 Attachment included: ${attachmentPaths.isNotEmpty ? 'yes' : 'no'}
+
+Diagnostics:
+$diagnosticsText
 ''';
 
     final reportPayload = <String, Object?>{
@@ -69,6 +80,7 @@ Attachment included: ${attachmentPaths.isNotEmpty ? 'yes' : 'no'}
       'description': cleanDescription,
       'target_email': targetEmail,
       'attachment_included': attachmentPaths.isNotEmpty,
+      if (diagnostics.isNotEmpty) 'diagnostics': diagnostics,
       if (screenshotPayload != null) 'screenshot': screenshotPayload,
     };
 
@@ -90,9 +102,7 @@ Attachment included: ${attachmentPaths.isNotEmpty ? 'yes' : 'no'}
     await FlutterEmailSender.send(email);
   }
 
-  static Future<bool> _submitToMailService(
-    Map<String, Object?> payload,
-  ) async {
+  static Future<bool> _submitToMailService(Map<String, Object?> payload) async {
     try {
       final uri = Uri.parse(_endpoint.trim());
       final response = await http
@@ -113,7 +123,9 @@ Attachment included: ${attachmentPaths.isNotEmpty ? 'yes' : 'no'}
     }
   }
 
-  static Future<Map<String, Object?>?> _buildScreenshotPayload(File file) async {
+  static Future<Map<String, Object?>?> _buildScreenshotPayload(
+    File file,
+  ) async {
     try {
       final size = await file.length();
       if (size <= 0 || size > _maxInlineScreenshotBytes) {
@@ -143,6 +155,49 @@ Attachment included: ${attachmentPaths.isNotEmpty ? 'yes' : 'no'}
       return 'image/webp';
     }
     return 'application/octet-stream';
+  }
+
+  static Future<Map<String, Object?>> _buildDiagnosticsSnapshot() async {
+    final diagnostics = <String, Object?>{};
+
+    try {
+      final eventCounts = await OperationalEventService.getEventCounts();
+      if (eventCounts.isNotEmpty) {
+        diagnostics['operational_event_counts'] = eventCounts;
+      }
+    } catch (_) {}
+
+    try {
+      final recentEvents = await OperationalEventService.getRecentEvents();
+      if (recentEvents.isNotEmpty) {
+        diagnostics['recent_operational_events'] = recentEvents.length > 20
+            ? recentEvents.sublist(recentEvents.length - 20)
+            : recentEvents;
+      }
+    } catch (_) {}
+
+    try {
+      final stabilityChecks = await NativeChannelService.getStabilityChecks();
+      if (stabilityChecks.isNotEmpty) {
+        diagnostics['stability_checks'] = stabilityChecks;
+      }
+    } catch (_) {}
+
+    try {
+      final monitoring = await NativeChannelService.getMonitoringDiagnostics();
+      diagnostics['monitoring_diagnostics'] = {
+        'loop_count': monitoring.loopCount,
+        'avg_poll_delay_ms': monitoring.averagePollDelayMs,
+        'lock_triggers': monitoring.lockTriggers,
+        'used_heap_mb': monitoring.usedHeapMb,
+        'process_pss_mb': monitoring.processPssMb,
+        'battery_percent': monitoring.batteryPercent,
+        'monitor_profile': monitoring.monitorProfile,
+        'last_trigger_at': monitoring.lastTriggerAt?.toIso8601String(),
+      };
+    } catch (_) {}
+
+    return diagnostics;
   }
 
   static Future<String> _getOrCreateReporterId() async {

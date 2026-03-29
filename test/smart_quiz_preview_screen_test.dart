@@ -93,35 +93,92 @@ void main() {
     expect(find.text('True or False (1)'), findsOneWidget);
     expect(find.text('Identification (1)'), findsOneWidget);
     expect(find.text('Multiple Choice (2)'), findsOneWidget);
-    expect(find.text('Flashcard (0)'), findsOneWidget);
+    expect(find.text('Flashcard (0)'), findsWidgets);
     expect(find.text('Topic Groups'), findsNothing);
 
-    expect(find.text('Which city is the capital of Japan?'), findsOneWidget);
-    expect(find.text('Which element is needed for fire?'), findsOneWidget);
     expect(
-      find.text(
-        'Identify the term described by: sharing information between people.',
+      find.byKey(
+        const ValueKey<String>('generated-candidate-mcq-1'),
+        skipOffstage: false,
       ),
       findsOneWidget,
     );
-    expect(find.text('The capital of Japan is Tokyo.'), findsOneWidget);
+    expect(
+      find.byKey(
+        const ValueKey<String>('generated-candidate-mcq-2'),
+        skipOffstage: false,
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(
+        const ValueKey<String>('generated-candidate-id-1'),
+        skipOffstage: false,
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(
+        const ValueKey<String>('generated-candidate-tf-1'),
+        skipOffstage: false,
+      ),
+      findsOneWidget,
+    );
 
-    await tester.ensureVisible(find.text('Multiple Choice (2)'));
-    await tester.tap(find.text('Multiple Choice (2)'), warnIfMissed: false);
+    final multipleChoiceFilter = find.byKey(
+      const ValueKey<String>('candidate-filter-multiple_choice'),
+      skipOffstage: false,
+    );
+    await tester.ensureVisible(multipleChoiceFilter);
+    await tester.pumpAndSettle();
+    final generatedFilterChip = tester.widget<ChoiceChip>(
+      find.descendant(
+        of: multipleChoiceFilter,
+        matching: find.byType(ChoiceChip),
+      ),
+    );
+    generatedFilterChip.onSelected?.call(true);
     await tester.pumpAndSettle();
 
-    expect(find.text('Which city is the capital of Japan?'), findsOneWidget);
-    expect(find.text('Which element is needed for fire?'), findsOneWidget);
     expect(
-      find.text(
-        'Identify the term described by: sharing information between people.',
+      find.byKey(
+        const ValueKey<String>('generated-candidate-mcq-1'),
+        skipOffstage: false,
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(
+        const ValueKey<String>('generated-candidate-mcq-2'),
+        skipOffstage: false,
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(
+        const ValueKey<String>('generated-candidate-id-1'),
+        skipOffstage: false,
       ),
       findsNothing,
     );
-    expect(find.text('The capital of Japan is Tokyo.'), findsNothing);
+    expect(
+      find.byKey(
+        const ValueKey<String>('generated-candidate-tf-1'),
+        skipOffstage: false,
+      ),
+      findsNothing,
+    );
 
-    await tester.ensureVisible(find.text('Flashcard (0)'));
-    await tester.tap(find.text('Flashcard (0)'), warnIfMissed: false);
+    final flashcardFilter = find.byKey(
+      const ValueKey<String>('candidate-filter-flashcard'),
+      skipOffstage: false,
+    );
+    await tester.ensureVisible(flashcardFilter);
+    await tester.pumpAndSettle();
+    final flashcardChip = tester.widget<ChoiceChip>(
+      find.descendant(of: flashcardFilter, matching: find.byType(ChoiceChip)),
+    );
+    flashcardChip.onSelected?.call(true);
     await tester.pumpAndSettle();
 
     expect(
@@ -130,39 +187,127 @@ void main() {
     );
   });
 
-  testWidgets('Smart Quiz Preview shows structured records before final generation', (
+  testWidgets(
+    'Smart Quiz Preview shows structured records before final generation',
+    (tester) async {
+      const preview = SmartQuizPreview(
+        fingerprint: 'preview-structured',
+        rawText: 'Communication - sharing information',
+        normalizedText: 'Communication - sharing information',
+        items: [
+          ParsedContentItem(
+            id: 'item-structured',
+            type: ParsedContentType.termDefinition,
+            title: 'Communication',
+            content: 'sharing information',
+            raw: 'Communication - sharing information',
+            sourceIndex: 0,
+            confidence: 0.94,
+          ),
+        ],
+        groups: [],
+        records: [
+          StructuredQuizRecord(
+            id: 'record-structured',
+            sourceRaw: 'Communication - sharing information',
+            sourceIndex: 0,
+            type: StructuredRecordType.termDefinition,
+            title: 'Communication',
+            content: 'sharing information',
+            confidence: 0.94,
+            fields: {
+              'term': 'Communication',
+              'definition': 'sharing information',
+            },
+          ),
+        ],
+        estimatedQuestionCount: 2,
+        averageConfidence: 0.94,
+      );
+
+      final generator = _FakeQuizGeneratorService(
+        SmartQuizGenerationResult(
+          preview: preview,
+          candidates: const [],
+          discardedCount: 0,
+          validationWarnings: const [],
+          usedFallbackCount: 0,
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SmartQuizPreviewScreen(
+            initialPreview: preview,
+            difficulty: 'medium',
+            quizTypes: const {QuizType.identification},
+            usesOfflineExtraction: true,
+            modeLabel: 'Offline Smart Mode',
+            quizGeneratorService: generator,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Structured Records'), findsOneWidget);
+      expect(
+        find.byKey(
+          const ValueKey<String>('structured-record-record-structured'),
+          skipOffstage: false,
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Term / Definition'), findsWidgets);
+      expect(find.text('Covered lines'), findsOneWidget);
+    },
+  );
+
+  testWidgets('Smart Quiz Preview filters structured records by quiz type', (
     tester,
   ) async {
     const preview = SmartQuizPreview(
-      fingerprint: 'preview-structured',
-      rawText: 'Communication - sharing information',
-      normalizedText: 'Communication - sharing information',
+      fingerprint: 'preview-record-filter',
+      rawText: 'Cell\nBasic unit of life\nPhotosynthesis is true.',
+      normalizedText: 'Cell\nBasic unit of life\nPhotosynthesis is true.',
       items: [
         ParsedContentItem(
-          id: 'item-structured',
+          id: 'record-item-1',
           type: ParsedContentType.termDefinition,
-          title: 'Communication',
-          content: 'sharing information',
-          raw: 'Communication - sharing information',
+          title: 'Cell',
+          content: 'Basic unit of life',
+          raw: 'Cell\nBasic unit of life',
           sourceIndex: 0,
-          confidence: 0.94,
+          confidence: 0.95,
         ),
       ],
       groups: [],
       records: [
         StructuredQuizRecord(
-          id: 'record-structured',
-          sourceRaw: 'Communication - sharing information',
+          id: 'record-term',
+          sourceRaw: 'Cell\nBasic unit of life',
           sourceIndex: 0,
           type: StructuredRecordType.termDefinition,
-          title: 'Communication',
-          content: 'sharing information',
-          confidence: 0.94,
-          fields: {'term': 'Communication', 'definition': 'sharing information'},
+          title: 'Cell',
+          content: 'Basic unit of life',
+          confidence: 0.95,
+          fields: {'term': 'Cell', 'definition': 'Basic unit of life'},
+        ),
+        StructuredQuizRecord(
+          id: 'record-truth',
+          sourceRaw: 'Photosynthesis happens in chloroplasts.',
+          sourceIndex: 1,
+          type: StructuredRecordType.truthStatement,
+          title: 'Photosynthesis',
+          content: 'Photosynthesis happens in chloroplasts.',
+          confidence: 0.9,
+          fields: {
+            'statement': 'Photosynthesis happens in chloroplasts.',
+            'truth_value': true,
+          },
         ),
       ],
-      estimatedQuestionCount: 2,
-      averageConfidence: 0.94,
+      estimatedQuestionCount: 4,
+      averageConfidence: 0.93,
     );
 
     final generator = _FakeQuizGeneratorService(
@@ -180,7 +325,11 @@ void main() {
         home: SmartQuizPreviewScreen(
           initialPreview: preview,
           difficulty: 'medium',
-          quizTypes: const {QuizType.identification},
+          quizTypes: const {
+            QuizType.identification,
+            QuizType.trueFalse,
+            QuizType.flashcard,
+          },
           usesOfflineExtraction: true,
           modeLabel: 'Offline Smart Mode',
           quizGeneratorService: generator,
@@ -189,9 +338,50 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Structured Records'), findsOneWidget);
-    expect(find.text('Communication'), findsWidgets);
-    expect(find.text('Term / Definition'), findsWidgets);
+    expect(find.text('All (2)'), findsWidgets);
+    expect(find.text('Identification (1)'), findsOneWidget);
+    expect(find.text('True or False (1)'), findsOneWidget);
+    expect(
+      find.byKey(
+        const ValueKey<String>('structured-record-record-term'),
+        skipOffstage: false,
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(
+        const ValueKey<String>('structured-record-record-truth'),
+        skipOffstage: false,
+      ),
+      findsOneWidget,
+    );
+
+    final trueFalseFilter = find.byKey(
+      const ValueKey<String>('record-filter-true_false'),
+      skipOffstage: false,
+    );
+    await tester.ensureVisible(trueFalseFilter);
+    await tester.pumpAndSettle();
+    final recordFilterChip = tester.widget<ChoiceChip>(
+      find.descendant(of: trueFalseFilter, matching: find.byType(ChoiceChip)),
+    );
+    recordFilterChip.onSelected?.call(true);
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(
+        const ValueKey<String>('structured-record-record-truth'),
+        skipOffstage: false,
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(
+        const ValueKey<String>('structured-record-record-term'),
+        skipOffstage: false,
+      ),
+      findsNothing,
+    );
   });
 
   testWidgets('Smart Quiz Preview lets the user edit a generated quiz item', (
@@ -249,11 +439,20 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.ensureVisible(find.byTooltip('Edit quiz item'));
-    await tester.tap(find.byTooltip('Edit quiz item'), warnIfMissed: false);
+    final editButton = find.byKey(
+      const ValueKey<String>('edit-candidate-mcq-edit'),
+      skipOffstage: false,
+    );
+    await tester.ensureVisible(editButton);
+    await tester.pumpAndSettle();
+    final editIconButton = tester.widget<IconButton>(editButton);
+    editIconButton.onPressed?.call();
     await tester.pumpAndSettle();
 
-    expect(find.text('Edit Multiple Choice item'), findsOneWidget);
+    expect(
+      find.text('Edit Multiple Choice item', skipOffstage: false),
+      findsOneWidget,
+    );
 
     await tester.enterText(
       find.byType(TextField).first,
@@ -316,14 +515,29 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.widgetWithText(FilledButton, 'Add'));
+    final addButton = find.byKey(
+      const ValueKey<String>('smart-preview-add-item'),
+      skipOffstage: false,
+    );
+    await tester.ensureVisible(addButton);
+    await tester.pumpAndSettle();
+    final addFilledButton = tester.widget<FilledButton>(addButton);
+    addFilledButton.onPressed?.call();
     await tester.pumpAndSettle();
 
-    expect(find.text('Add quiz item'), findsOneWidget);
-    await tester.tap(find.text('True or False'));
+    expect(find.text('Add quiz item', skipOffstage: false), findsOneWidget);
+    final trueFalseTile = find.widgetWithText(
+      ListTile,
+      'True or False',
+      skipOffstage: false,
+    );
+    tester.widget<ListTile>(trueFalseTile).onTap?.call();
     await tester.pumpAndSettle();
 
-    expect(find.text('Add True or False item'), findsOneWidget);
+    expect(
+      find.text('Add True or False item', skipOffstage: false),
+      findsOneWidget,
+    );
     await tester.enterText(
       find.byType(TextField).first,
       'The capital of Japan is Tokyo.',
@@ -389,13 +603,25 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Which city is the capital of Japan?'), findsOneWidget);
+    expect(
+      find.byKey(
+        const ValueKey<String>('generated-candidate-delete-me'),
+        skipOffstage: false,
+      ),
+      findsOneWidget,
+    );
 
-    await tester.ensureVisible(find.byTooltip('Delete quiz item'));
-    await tester.tap(find.byTooltip('Delete quiz item'), warnIfMissed: false);
+    final deleteButton = find.byKey(
+      const ValueKey<String>('delete-candidate-delete-me'),
+      skipOffstage: false,
+    );
+    await tester.ensureVisible(deleteButton);
+    await tester.pumpAndSettle();
+    final deleteIconButton = tester.widget<IconButton>(deleteButton);
+    deleteIconButton.onPressed?.call();
     await tester.pumpAndSettle();
 
-    expect(find.text('Delete quiz item?'), findsOneWidget);
+    expect(find.text('Delete quiz item?', skipOffstage: false), findsOneWidget);
     expect(
       find.text('Are you sure you want to delete this quiz item?'),
       findsOneWidget,

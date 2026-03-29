@@ -94,5 +94,43 @@ The response from the receiver.
         expect(blocks.first.toLowerCase(), contains('disrupts the message'));
       },
     );
+
+    test(
+      'keeps helpful source focused on the current question instead of unrelated sections',
+      () {
+        final text = '''
+Communication
+The process of sharing information.
+
+Noise
+Anything that disrupts the message.
+
+Feedback
+The response from the receiver.
+''';
+
+        final blocks = QuizSourceReviewService.extractRelevantBlocks(
+          text: text,
+          focusTokens: QuizSourceReviewService.buildFocusTokens(
+            questionText: 'Which term disrupts the message?',
+            correctAnswer: 'Noise',
+            sourceRaw: 'Anything that disrupts the message.',
+          ),
+          sourceRaw: 'Anything that disrupts the message.',
+          maxBlocks: 2,
+        );
+
+        expect(blocks, isNotEmpty);
+        expect(
+          blocks.every(
+            (block) =>
+                block.toLowerCase().contains('noise') ||
+                block.toLowerCase().contains('disrupts the message'),
+          ),
+          isTrue,
+        );
+        expect(blocks.join('\n').toLowerCase(), isNot(contains('feedback')));
+      },
+    );
   });
 }

@@ -7,7 +7,11 @@ import 'package:lockin_study_before_scroll/core/models/quiz_type.dart';
 import 'package:lockin_study_before_scroll/core/services/quiz_session_service.dart';
 
 void main() {
-  QuestionModel buildQuestion({required int id, required String question}) {
+  QuestionModel buildQuestion({
+    required int id,
+    required String question,
+    QuizType type = QuizType.multipleChoice,
+  }) {
     return QuestionModel(
       id: id,
       noteId: 1,
@@ -16,7 +20,7 @@ void main() {
       correctIndex: 0,
       difficulty: 'medium',
       sourceFile: 'lesson.pdf',
-      questionTypeId: QuizType.multipleChoice.id,
+      questionTypeId: type.id,
     );
   }
 
@@ -53,6 +57,108 @@ void main() {
       );
 
       expect(prepared, hasLength(3));
+    });
+
+    test('caps practice sessions to the selected item count', () {
+      final questions = List<QuestionModel>.generate(
+        8,
+        (index) =>
+            buildQuestion(id: index + 1, question: 'Question ${index + 1}'),
+      );
+
+      final prepared = QuizSessionService.prepareChallengeQuestions(
+        questions: questions,
+        practiceMode: true,
+        shuffleQuestions: false,
+        maxQuestionCount: 5,
+      );
+
+      expect(
+        prepared.map((question) => question.id),
+        orderedEquals([1, 2, 3, 4, 5]),
+      );
+    });
+
+    test('respects exact per-type practice counts', () {
+      final questions = [
+        buildQuestion(
+          id: 1,
+          question: 'Identification 1',
+          type: QuizType.identification,
+        ),
+        buildQuestion(
+          id: 2,
+          question: 'Identification 2',
+          type: QuizType.identification,
+        ),
+        buildQuestion(
+          id: 3,
+          question: 'Identification 3',
+          type: QuizType.identification,
+        ),
+        buildQuestion(
+          id: 4,
+          question: 'True/False 1',
+          type: QuizType.trueFalse,
+        ),
+        buildQuestion(
+          id: 5,
+          question: 'True/False 2',
+          type: QuizType.trueFalse,
+        ),
+      ];
+
+      final prepared = QuizSessionService.preparePracticeQuestionsForTypeCounts(
+        questions: questions,
+        questionCountByType: const {
+          QuizType.identification: 2,
+          QuizType.trueFalse: 1,
+        },
+        shuffleQuestions: true,
+        random: math.Random(7),
+      );
+
+      expect(prepared, hasLength(3));
+      expect(
+        prepared.where((question) => inferQuizType(question) == QuizType.identification),
+        hasLength(2),
+      );
+      expect(
+        prepared.where((question) => inferQuizType(question) == QuizType.trueFalse),
+        hasLength(1),
+      );
+    });
+
+    test('shuffled per-type practice selection scrambles session order', () {
+      final questions = List<QuestionModel>.generate(
+        6,
+        (index) => buildQuestion(
+          id: index + 1,
+          question: 'Question ${index + 1}',
+          type: index < 3 ? QuizType.identification : QuizType.multipleChoice,
+        ),
+      );
+
+      final first = QuizSessionService.preparePracticeQuestionsForTypeCounts(
+        questions: questions,
+        questionCountByType: const {
+          QuizType.identification: 2,
+          QuizType.multipleChoice: 2,
+        },
+        shuffleQuestions: true,
+        random: math.Random(3),
+      );
+      final second = QuizSessionService.preparePracticeQuestionsForTypeCounts(
+        questions: questions,
+        questionCountByType: const {
+          QuizType.identification: 2,
+          QuizType.multipleChoice: 2,
+        },
+        shuffleQuestions: true,
+        random: math.Random(9),
+      );
+
+      expect(first.map((question) => question.id).toList(), isNot(equals(second.map((question) => question.id).toList())));
     });
   });
 
@@ -92,35 +198,148 @@ void main() {
     });
   });
 
+  group('QuizSessionService.shouldUnlockImmediately', () {
+    test('unlocks immediately when a single required answer is correct', () {
+      expect(
+        QuizSessionService.shouldUnlockImmediately(
+          practiceMode: false,
+          nextCorrectCount: 1,
+          requiredCorrectAnswers: 1,
+        ),
+        isTrue,
+      );
+    });
+
+    test('unlocks once the required correct count is reached', () {
+      expect(
+        QuizSessionService.shouldUnlockImmediately(
+          practiceMode: false,
+          nextCorrectCount: 3,
+          requiredCorrectAnswers: 3,
+        ),
+        isTrue,
+      );
+    });
+
+    test(
+      'does not unlock early during practice or before the target count',
+      () {
+        expect(
+          QuizSessionService.shouldUnlockImmediately(
+            practiceMode: true,
+            nextCorrectCount: 3,
+            requiredCorrectAnswers: 3,
+          ),
+          isFalse,
+        );
+        expect(
+          QuizSessionService.shouldUnlockImmediately(
+            practiceMode: false,
+            nextCorrectCount: 2,
+            requiredCorrectAnswers: 3,
+          ),
+          isFalse,
+        );
+      },
+    );
+  });
+
   group('QuizSessionService.completionAction', () {
     test('unlocks immediately after a passing locked-app round', () {
       expect(
-        QuizSessionService.completionAction(
-          practiceMode: false,
-          passed: true,
-        ),
+        QuizSessionService.completionAction(practiceMode: false, passed: true),
         QuizRoundCompletionAction.unlock,
       );
     });
 
     test('offers retry only after a failed locked-app round', () {
       expect(
-        QuizSessionService.completionAction(
-          practiceMode: false,
-          passed: false,
-        ),
+        QuizSessionService.completionAction(practiceMode: false, passed: false),
         QuizRoundCompletionAction.offerRetry,
       );
     });
 
     test('keeps practice sessions on the practice-results path', () {
       expect(
-        QuizSessionService.completionAction(
-          practiceMode: true,
-          passed: true,
-        ),
+        QuizSessionService.completionAction(practiceMode: true, passed: true),
         QuizRoundCompletionAction.showPracticeResults,
       );
+    });
+  });
+
+  group('Practice progress helpers', () {
+    test('keep wrong-attempt history even after a later correct retry', () {
+      var progress = QuizSessionService.recordPracticeAttempt(
+        isCorrect: false,
+      );
+      progress = QuizSessionService.recordPracticeAttempt(
+        previous: progress,
+        isCorrect: true,
+      );
+
+      expect(progress.completed, isTrue);
+      expect(progress.wrongAttempts, 1);
+      expect(progress.correctAttempts, 1);
+      expect(progress.firstAttemptCorrect, isFalse);
+      expect(progress.wasRetried, isTrue);
+    });
+
+    test('continue picks only unanswered items and retry picks only wrong items', () {
+      final q1 = buildQuestion(id: 1, question: 'Question 1');
+      final q2 = buildQuestion(id: 2, question: 'Question 2');
+      final q3 = buildQuestion(id: 3, question: 'Question 3');
+      final sessionQuestions = [q1, q2, q3];
+
+      final progress = <int, PracticeQuizQuestionProgress>{
+        1: QuizSessionService.recordPracticeAttempt(isCorrect: true),
+        2: QuizSessionService.recordPracticeAttempt(isCorrect: false),
+      };
+
+      final unanswered = QuizSessionService.preparePracticeContinuationQuestions(
+        sessionQuestions: sessionQuestions,
+        progressByQuestionKey: progress,
+        questionKeyFor: (question) => question.id!,
+        retryWrongOnly: false,
+        shuffleQuestions: false,
+      );
+      final wrongOnly = QuizSessionService.preparePracticeContinuationQuestions(
+        sessionQuestions: sessionQuestions,
+        progressByQuestionKey: progress,
+        questionKeyFor: (question) => question.id!,
+        retryWrongOnly: true,
+        shuffleQuestions: false,
+      );
+
+      expect(unanswered.map((question) => question.id), orderedEquals([3]));
+      expect(wrongOnly.map((question) => question.id), orderedEquals([2]));
+    });
+
+    test('summarizes first-try correct answers and wrong attempts separately', () {
+      final questions = [
+        buildQuestion(id: 1, question: 'Question 1'),
+        buildQuestion(id: 2, question: 'Question 2'),
+        buildQuestion(id: 3, question: 'Question 3'),
+      ];
+      final progress = <int, PracticeQuizQuestionProgress>{
+        1: QuizSessionService.recordPracticeAttempt(isCorrect: true),
+        2: QuizSessionService.recordPracticeAttempt(isCorrect: false)
+            .recordAttempt(true),
+      };
+
+      final summary = QuizSessionService.summarizePracticeProgress(
+        sessionQuestions: questions,
+        progressByQuestionKey: progress,
+        questionKeyFor: (question) => question.id!,
+        quizTypeFor: (_) => QuizType.multipleChoice,
+      );
+
+      expect(summary.totalItems, 3);
+      expect(summary.answeredItems, 2);
+      expect(summary.completedItems, 2);
+      expect(summary.firstTryCorrect, 1);
+      expect(summary.wrongAttempts, 1);
+      expect(summary.pendingWrongItems, 0);
+      expect(summary.remainingUnansweredItems, 1);
     });
   });
 }

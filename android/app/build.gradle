@@ -12,23 +12,55 @@ if (keystorePropertiesFile.exists()) {
         keystoreProperties.load(stream)
     }
 }
-def hasReleaseSigningConfig = keystorePropertiesFile.exists() || System.getenv("ANDROID_KEYSTORE_PATH")
+
 def requestedTasks = gradle.startParameter.taskNames.collect { it.toLowerCase() }
 def isReleaseBuildRequested = requestedTasks.any { taskName ->
     taskName.contains("release") || taskName.contains("bundle") || taskName.contains("publish")
 }
-def configuredAdmobAppId = System.getenv("ADMOB_ANDROID_APP_ID") ?: "ca-app-pub-3940256099942544~3347511713"
+
 def googleTestAdmobAppId = "ca-app-pub-3940256099942544~3347511713"
+def googleTestRewardedAdUnitId = "ca-app-pub-3940256099942544/5224354917"
+
+def configuredAdmobAppId = System.getenv("ADMOB_ANDROID_APP_ID") ?: googleTestAdmobAppId
+def configuredRewardedAdUnitId = System.getenv("ADMOB_ANDROID_REWARDED_AD_UNIT_ID") ?: googleTestRewardedAdUnitId
+
+def resolvedStoreFilePath = keystorePropertiesFile.exists()
+    ? keystoreProperties["storeFile"]
+    : System.getenv("ANDROID_KEYSTORE_PATH")
+
+def resolvedStorePassword = keystorePropertiesFile.exists()
+    ? keystoreProperties["storePassword"]
+    : System.getenv("ANDROID_KEYSTORE_PASSWORD")
+
+def resolvedKeyAlias = keystorePropertiesFile.exists()
+    ? keystoreProperties["keyAlias"]
+    : System.getenv("ANDROID_KEY_ALIAS")
+
+def resolvedKeyPassword = keystorePropertiesFile.exists()
+    ? keystoreProperties["keyPassword"]
+    : System.getenv("ANDROID_KEY_PASSWORD")
+
+def hasReleaseSigningConfig =
+    resolvedStoreFilePath &&
+    resolvedStorePassword &&
+    resolvedKeyAlias &&
+    resolvedKeyPassword
 
 if (isReleaseBuildRequested && !hasReleaseSigningConfig) {
-    throw new GradleException(
-        "Release signing is not configured. Add key.properties or ANDROID_KEYSTORE_* environment variables before building a public release."
+    throw new RuntimeException(
+        "Release signing is not configured. Add valid key.properties values or ANDROID_KEYSTORE_* environment variables before building a public release."
     )
 }
 
 if (isReleaseBuildRequested && configuredAdmobAppId == googleTestAdmobAppId) {
-    throw new GradleException(
+    throw new RuntimeException(
         "A production AdMob application ID is required for release builds. Set ADMOB_ANDROID_APP_ID before building a public release."
+    )
+}
+
+if (isReleaseBuildRequested && configuredRewardedAdUnitId == googleTestRewardedAdUnitId) {
+    throw new RuntimeException(
+        "A production rewarded ad unit ID is required for release builds. Set ADMOB_ANDROID_REWARDED_AD_UNIT_ID before building a public release."
     )
 }
 
@@ -59,26 +91,38 @@ android {
     }
 
     signingConfigs {
+        debug {
+        }
+
         release {
-            def fromFile = keystorePropertiesFile.exists()
-            storeFile fromFile
-                ? file(keystoreProperties["storeFile"])
-                : (System.getenv("ANDROID_KEYSTORE_PATH") ? file(System.getenv("ANDROID_KEYSTORE_PATH")) : null)
-            storePassword fromFile
-                ? keystoreProperties["storePassword"]
-                : System.getenv("ANDROID_KEYSTORE_PASSWORD")
-            keyAlias fromFile
-                ? keystoreProperties["keyAlias"]
-                : System.getenv("ANDROID_KEY_ALIAS")
-            keyPassword fromFile
-                ? keystoreProperties["keyPassword"]
-                : System.getenv("ANDROID_KEY_PASSWORD")
+            if (resolvedStoreFilePath) {
+                storeFile file(resolvedStoreFilePath)
+            }
+            if (resolvedStorePassword) {
+                storePassword resolvedStorePassword
+            }
+            if (resolvedKeyAlias) {
+                keyAlias resolvedKeyAlias
+            }
+            if (resolvedKeyPassword) {
+                keyPassword resolvedKeyPassword
+            }
         }
     }
 
     buildTypes {
+        debug {
+            signingConfig signingConfigs.debug
+        }
+
+        profile {
+            initWith(buildTypes.release)
+            signingConfig signingConfigs.debug
+            matchingFallbacks = ['release', 'debug']
+        }
+
         release {
-            signingConfig = signingConfigs.release
+            signingConfig signingConfigs.release
             minifyEnabled false
             shrinkResources false
         }
@@ -98,6 +142,7 @@ android {
 dependencies {
     implementation "androidx.core:core-ktx:1.13.1"
     implementation "com.google.android.material:material:1.12.0"
+
     implementation "androidx.room:room-runtime:2.6.1"
     implementation "androidx.room:room-ktx:2.6.1"
     ksp "androidx.room:room-compiler:2.6.1"

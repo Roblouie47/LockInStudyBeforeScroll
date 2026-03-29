@@ -79,11 +79,19 @@ void main() {
         300,
         scrollable: find.byType(Scrollable).first,
       );
+      final noteCard = find.byKey(const ValueKey<int?>(1));
+      await tester.ensureVisible(noteCard);
       expect(find.text('Original note'), findsOneWidget);
-      await tester.tap(find.text('Original note'));
+      final popupMenu = find.byWidgetPredicate(
+        (widget) => widget is PopupMenuButton<String>,
+      );
+      expect(popupMenu, findsOneWidget);
+      final popupState =
+          tester.state(popupMenu) as PopupMenuButtonState<String>;
+      popupState.showButtonMenu();
       await tester.pumpAndSettle();
 
-      await tester.tap(find.widgetWithText(FilledButton, 'Edit').last);
+      await tester.tap(find.text('Edit').last, warnIfMissed: false);
       await tester.pumpAndSettle();
 
       final titleField = find

@@ -24,18 +24,18 @@ extension QuizAdActionX on QuizAdAction {
   String get statusMessage {
     switch (this) {
       case QuizAdAction.createQuiz:
-        return 'Loading the required ad before the create-quiz flow starts...';
+        return 'Loading the 30-second ad before the create-quiz flow starts...';
       case QuizAdAction.generateQuiz:
-        return 'Loading the required ad before quiz generation starts...';
+        return 'Loading the 30-second ad before quiz generation starts...';
     }
   }
 
   String get helperMessage {
     switch (this) {
       case QuizAdAction.createQuiz:
-        return 'Watch a rewarded ad to start Create Quiz.';
+        return 'Watch a ${QuizActionAdService.rewardedAdDuration.inSeconds}-second rewarded ad to start Create Quiz.';
       case QuizAdAction.generateQuiz:
-        return 'Watch a rewarded ad to start Generate Quiz.';
+        return 'Watch a ${QuizActionAdService.rewardedAdDuration.inSeconds}-second rewarded ad to start Generate Quiz.';
     }
   }
 }
@@ -69,6 +69,7 @@ class QuizAdGateResult {
 class QuizActionAdService {
   QuizActionAdService._();
 
+  static const Duration rewardedAdDuration = Duration(seconds: 30);
   static const String _googleTestAndroidAppId =
       'ca-app-pub-3940256099942544~3347511713';
   static const String _googleTestAndroidRewardedAdUnitId =
@@ -94,6 +95,8 @@ class QuizActionAdService {
   static RewardedAd? _rewardedAd;
 
   static String get androidAppId => _androidAppId;
+  static String get rewardedAdDurationLabel =>
+      '${rewardedAdDuration.inSeconds}-second rewarded ad';
   static String get supportEmail => IssueReportService.targetEmail;
   static String get supportResponseSla => _supportResponseSla;
   static bool get _hasConfiguredRewardedAdUnit =>
@@ -152,7 +155,7 @@ class QuizActionAdService {
         isOnline: true,
         adReady: true,
         statusLabel: 'Ad ready',
-        statusMessage: 'An ad is ready. Finish it to continue.',
+        statusMessage: 'A 30-second ad is ready. Finish it to continue.',
       );
     }
     if (!online) {
@@ -161,7 +164,7 @@ class QuizActionAdService {
         adReady: false,
         statusLabel: 'Offline ad fallback',
         statusMessage:
-            'Ads need internet unless one was already cached. If not, LockIn shows a fallback.',
+            'Ads need internet unless a 30-second ad was already cached. If not, LockIn shows a fallback.',
       );
     }
     return QuizAdGateStatus(
@@ -219,8 +222,8 @@ class QuizActionAdService {
         action: action,
         reason: online
             ? (_lastLoadError ??
-                  'AdMob could not provide a rewarded ad for this action right now.')
-            : 'The device is offline and no rewarded ad is cached yet.',
+                  'AdMob could not provide a 30-second rewarded ad for this action right now.')
+            : 'The device is offline and no 30-second rewarded ad is cached yet.',
       );
     }
 
@@ -246,7 +249,8 @@ class QuizActionAdService {
 
     final online = await _isOnline();
     if (!online) {
-      _lastLoadError = 'No internet connection for rewarded ad loading.';
+      _lastLoadError =
+          'No internet connection for 30-second rewarded ad loading.';
       return null;
     }
 
@@ -275,7 +279,7 @@ class QuizActionAdService {
       final ad = await completer.future.timeout(
         const Duration(seconds: 12),
         onTimeout: () {
-          _lastLoadError = 'Rewarded ad load timed out.';
+          _lastLoadError = '30-second rewarded ad load timed out.';
           return null;
         },
       );
@@ -369,7 +373,7 @@ class QuizActionAdService {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'LockIn normally needs a rewarded ad before ${action.label.toLowerCase()} continues.',
+                'LockIn normally needs a 30-second rewarded ad before ${action.label.toLowerCase()} continues.',
               ),
               const SizedBox(height: 12),
               Container(

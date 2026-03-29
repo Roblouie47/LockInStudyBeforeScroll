@@ -12,6 +12,7 @@ void main() {
     required String name,
     required int questionCount,
     required Set<QuizType> quizTypes,
+    Map<QuizType, int>? questionCountByType,
     String difficulty = 'medium',
   }) {
     return AvailableQuizSet(
@@ -24,15 +25,94 @@ void main() {
       ),
       questionCount: questionCount,
       quizTypes: quizTypes,
+      questionCountByType:
+          questionCountByType ??
+          <QuizType, int>{
+            for (final type in quizTypes)
+              type: quizTypes.length == 1 ? questionCount : 1,
+          },
       difficulty: difficulty,
     );
   }
 
+  testWidgets('quiz sets can be selected directly before choosing order', (
+    tester,
+  ) async {
+    AvailableQuizSet? startedSet;
+    Map<QuizType, int>? startedCounts;
+    PracticeQuizOrderMode? startedOrder;
+    int? startedItemCount;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: TakeQuizSetupScreen(
+          quizSetLoader: () async => <AvailableQuizSet>[
+            buildSet(
+              id: 1,
+              name: 'Lesson 1.pdf',
+              questionCount: 8,
+              quizTypes: {QuizType.identification, QuizType.multipleChoice},
+              questionCountByType: const {
+                QuizType.identification: 5,
+                QuizType.multipleChoice: 3,
+              },
+            ),
+            buildSet(
+              id: 2,
+              name: 'Lesson 2.docx',
+              questionCount: 5,
+              quizTypes: {QuizType.trueFalse},
+              questionCountByType: const {QuizType.trueFalse: 5},
+              difficulty: 'easy',
+            ),
+          ],
+          onStartQuiz:
+              (
+                context,
+                quizSet,
+                selectedQuestionCountByType,
+                orderMode,
+                itemCount,
+              ) async {
+                startedSet = quizSet;
+                startedCounts = selectedQuestionCountByType;
+                startedOrder = orderMode;
+                startedItemCount = itemCount;
+              },
+        ),
+      ),
+    );
+
+    await tester.pumpAndSettle();
+
+    expect(find.text('Take a Quiz'), findsOneWidget);
+    expect(find.text('Lesson 1.pdf'), findsOneWidget);
+    expect(find.text('Lesson 2.docx'), findsOneWidget);
+    expect(find.text('Available: 8'), findsOneWidget);
+    await tester.tap(find.text('Lesson 2.docx'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('Start Quiz'), 200);
+    await tester.pumpAndSettle();
+    expect(find.text('Random / Shuffled'), findsOneWidget);
+    expect(find.text('In Order'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Start Quiz'), 200);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Start Quiz'));
+    await tester.pumpAndSettle();
+
+    expect(startedSet?.file.fileName, 'Lesson 2.docx');
+    expect(startedCounts, const {QuizType.trueFalse: 5});
+    expect(startedOrder, PracticeQuizOrderMode.shuffled);
+    expect(startedItemCount, 5);
+  });
+
   testWidgets(
-    'shows available quiz sets and starts selected set in chosen order',
+    'item count customization respects the selected quiz set maximum and keeps order mode independent',
     (tester) async {
       AvailableQuizSet? startedSet;
+      Map<QuizType, int>? startedCounts;
       PracticeQuizOrderMode? startedOrder;
+      int? startedItemCount;
 
       await tester.pumpWidget(
         MaterialApp(
@@ -43,42 +123,159 @@ void main() {
                 name: 'Lesson 1.pdf',
                 questionCount: 8,
                 quizTypes: {QuizType.identification, QuizType.multipleChoice},
-              ),
-              buildSet(
-                id: 2,
-                name: 'Lesson 2.docx',
-                questionCount: 5,
-                quizTypes: {QuizType.trueFalse},
-                difficulty: 'easy',
+                questionCountByType: const {
+                  QuizType.identification: 5,
+                  QuizType.multipleChoice: 3,
+                },
               ),
             ],
-            onStartQuiz: (context, quizSet, orderMode) async {
-              startedSet = quizSet;
-              startedOrder = orderMode;
-            },
+            onStartQuiz:
+                (
+                  context,
+                  quizSet,
+                  selectedQuestionCountByType,
+                  orderMode,
+                  itemCount,
+                ) async {
+                  startedSet = quizSet;
+                  startedCounts = selectedQuestionCountByType;
+                  startedOrder = orderMode;
+                  startedItemCount = itemCount;
+                },
           ),
         ),
       );
 
       await tester.pumpAndSettle();
 
-      expect(find.text('Take a Quiz'), findsOneWidget);
-      expect(find.text('Lesson 1.pdf'), findsOneWidget);
-      expect(find.text('Lesson 2.docx'), findsOneWidget);
-      expect(find.text('Random / Shuffled'), findsOneWidget);
-      expect(find.text('In Order'), findsOneWidget);
+      expect(find.text('Available: 8'), findsOneWidget);
+      expect(find.text('Selected: 8'), findsOneWidget);
+      expect(find.text('Identification'), findsWidgets);
+      expect(find.text('Multiple Choice'), findsWidgets);
 
-    await tester.tap(find.text('Lesson 2.docx'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('In Order'));
-    await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Start Quiz'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Start Quiz'));
-    await tester.pumpAndSettle();
+      final decreaseButton = find.byTooltip('Decrease Multiple Choice count');
+      await tester.scrollUntilVisible(decreaseButton, 200);
+      await tester.pumpAndSettle();
+      await tester.tap(decreaseButton);
+      await tester.pumpAndSettle();
+      await tester.tap(decreaseButton);
+      await tester.pumpAndSettle();
+      await tester.tap(decreaseButton);
+      await tester.pumpAndSettle();
 
-      expect(startedSet?.file.fileName, 'Lesson 2.docx');
+      expect(find.text('Selected: 5'), findsOneWidget);
+
+      final increaseButton = find.byTooltip('Increase Multiple Choice count');
+      await tester.scrollUntilVisible(increaseButton, 200);
+      await tester.pumpAndSettle();
+      for (var i = 0; i < 6; i++) {
+        await tester.tap(increaseButton);
+        await tester.pumpAndSettle();
+      }
+
+      expect(find.text('Selected: 8'), findsOneWidget);
+
+      await tester.scrollUntilVisible(find.text('Start Quiz'), 200);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('In Order'));
+      await tester.pumpAndSettle();
+      await tester.drag(find.byType(ListView), const Offset(0, 300));
+      await tester.pumpAndSettle();
+      final decreaseIdentification = find.byTooltip(
+        'Decrease Identification count',
+      );
+      await tester.scrollUntilVisible(decreaseIdentification, 200);
+      await tester.pumpAndSettle();
+      await tester.tap(decreaseIdentification);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Selected: 7'), findsOneWidget);
+
+      await tester.scrollUntilVisible(find.text('Start Quiz'), 200);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Start Quiz'));
+      await tester.pumpAndSettle();
+
+      expect(startedSet?.file.fileName, 'Lesson 1.pdf');
+      expect(startedCounts, const {
+        QuizType.identification: 4,
+        QuizType.multipleChoice: 3,
+      });
       expect(startedOrder, PracticeQuizOrderMode.inOrder);
+      expect(startedItemCount, 7);
+    },
+  );
+
+  testWidgets(
+    'users can choose available quiz types and the quiz starts with only those types',
+    (tester) async {
+      Map<QuizType, int>? startedCounts;
+      int? startedItemCount;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: TakeQuizSetupScreen(
+            quizSetLoader: () async => <AvailableQuizSet>[
+              buildSet(
+                id: 1,
+                name: 'Lesson 1.pdf',
+                questionCount: 8,
+                quizTypes: {
+                  QuizType.identification,
+                  QuizType.multipleChoice,
+                  QuizType.flashcard,
+                },
+                questionCountByType: const {
+                  QuizType.identification: 4,
+                  QuizType.multipleChoice: 3,
+                  QuizType.flashcard: 1,
+                },
+              ),
+            ],
+            onStartQuiz:
+                (
+                  context,
+                  quizSet,
+                  selectedQuestionCountByType,
+                  orderMode,
+                  itemCount,
+                ) async {
+                  startedCounts = selectedQuestionCountByType;
+                  startedItemCount = itemCount;
+                },
+          ),
+        ),
+      );
+
+      await tester.pumpAndSettle();
+
+      expect(find.text('True/False (0)'), findsNothing);
+      expect(find.text('Identification'), findsWidgets);
+      expect(find.text('Multiple Choice'), findsWidgets);
+      expect(find.text('Flashcard'), findsWidgets);
+
+      await tester.scrollUntilVisible(find.text('Clear All'), 200);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Clear All'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Select at least one quiz type to continue.'),
+        findsOneWidget,
+      );
+      expect(find.text('Available: 8'), findsNothing);
+
+      await tester.tap(find.byTooltip('Increase Identification count'));
+      await tester.pumpAndSettle();
+      expect(find.text('Available: 8'), findsOneWidget);
+      expect(find.text('Selected: 1'), findsOneWidget);
+
+      await tester.scrollUntilVisible(find.text('Start Quiz'), 200);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Start Quiz'));
+      await tester.pumpAndSettle();
+
+      expect(startedCounts, const {QuizType.identification: 1});
+      expect(startedItemCount, 1);
     },
   );
 
@@ -92,12 +289,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('No quiz sets yet'), findsOneWidget);
-    expect(
-      find.text(
-        'Create a quiz set in Upload first, then come back here to start practicing.',
-      ),
-      findsOneWidget,
-    );
+    expect(find.text('Create a quiz set in Upload first.'), findsOneWidget);
   });
 }
 

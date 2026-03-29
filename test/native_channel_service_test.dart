@@ -13,9 +13,9 @@ void main() {
     methodCalls.clear();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
-      methodCalls.add(call);
-      return true;
-    });
+          methodCalls.add(call);
+          return true;
+        });
   });
 
   tearDown(() {
@@ -29,5 +29,46 @@ void main() {
     expect(moved, isTrue);
     expect(methodCalls, hasLength(1));
     expect(methodCalls.single.method, 'moveTaskToBack');
+  });
+
+  test('getLaunchableApps uses the native channel and maps rows', () async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          methodCalls.add(call);
+          if (call.method == 'getLaunchableApps') {
+            return [
+              {'package_name': 'com.example.reader', 'app_name': 'Reader'},
+            ];
+          }
+          return true;
+        });
+
+    final rows = await NativeChannelService.getLaunchableApps();
+
+    expect(rows, hasLength(1));
+    expect(rows.single['package_name'], 'com.example.reader');
+    expect(rows.single['app_name'], 'Reader');
+    expect(methodCalls.single.method, 'getLaunchableApps');
+  });
+
+  test('getAppIcon uses the native channel and returns bytes', () async {
+    final iconBytes = Uint8List.fromList([1, 2, 3, 4]);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          methodCalls.add(call);
+          if (call.method == 'getAppIcon') {
+            return iconBytes;
+          }
+          return true;
+        });
+
+    final result = await NativeChannelService.getAppIcon('com.example.reader');
+
+    expect(result, iconBytes);
+    expect(methodCalls.single.method, 'getAppIcon');
+    expect(
+      methodCalls.single.arguments,
+      containsPair('packageName', 'com.example.reader'),
+    );
   });
 }

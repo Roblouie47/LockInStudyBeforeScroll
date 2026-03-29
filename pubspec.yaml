@@ -13,7 +13,6 @@ dependencies:
     sdk: flutter
   cupertino_icons: ^1.0.8
   file_picker: ^8.1.2
-  device_apps: ^2.2.0
   shared_preferences: ^2.3.2
   connectivity_plus: ^6.1.0
   fl_chart: ^1.2.0
@@ -24,10 +23,6 @@ dependencies:
   http: ^1.2.2
   google_mobile_ads: ^7.0.0
   share_plus: ^10.1.4
-
-dependency_overrides:
-  device_apps:
-    path: third_party/device_apps
 
 dev_dependencies:
   flutter_test:

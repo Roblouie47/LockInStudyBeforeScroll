@@ -145,17 +145,20 @@ class LockedAppQuizScoreSummary {
 
 class LockedAppQuizProgress {
   const LockedAppQuizProgress({
+    required this.attemptedQuestionKeys,
     required this.masteredQuestionKeys,
     required this.overallScore,
     required this.sourceFileScores,
   });
 
   static const empty = LockedAppQuizProgress(
+    attemptedQuestionKeys: <String>{},
     masteredQuestionKeys: <String>{},
     overallScore: LockedAppQuizScoreSummary.empty,
     sourceFileScores: <String, LockedAppQuizScoreSummary>{},
   );
 
+  final Set<String> attemptedQuestionKeys;
   final Set<String> masteredQuestionKeys;
   final LockedAppQuizScoreSummary overallScore;
   final Map<String, LockedAppQuizScoreSummary> sourceFileScores;
@@ -166,9 +169,11 @@ class LockedAppQuizProgress {
   }) {
     final type = inferQuizType(question);
     final normalizedSourceFile = (question.sourceFile ?? '').trim();
+    final questionKey = LockedAppQuizService.questionKey(question);
+    final nextAttempted = <String>{...attemptedQuestionKeys, questionKey};
     final nextMastered = <String>{...masteredQuestionKeys};
     if (isCorrect) {
-      nextMastered.add(LockedAppQuizService.questionKey(question));
+      nextMastered.add(questionKey);
     }
 
     final nextSourceScores = <String, LockedAppQuizScoreSummary>{
@@ -182,6 +187,7 @@ class LockedAppQuizProgress {
     }
 
     return LockedAppQuizProgress(
+      attemptedQuestionKeys: nextAttempted,
       masteredQuestionKeys: nextMastered,
       overallScore: overallScore.recordAttempt(
         type: type,
@@ -193,6 +199,8 @@ class LockedAppQuizProgress {
 
   Map<String, Object?> toJson() {
     return {
+      'attempted_question_keys': attemptedQuestionKeys.toList(growable: false)
+        ..sort(),
       'mastered_question_keys': masteredQuestionKeys.toList(growable: false)
         ..sort(),
       'overall_score': overallScore.toJson(),
@@ -204,6 +212,11 @@ class LockedAppQuizProgress {
   }
 
   factory LockedAppQuizProgress.fromJson(Map<String, Object?> json) {
+    final attemptedKeys =
+        (json['attempted_question_keys'] as List<dynamic>? ?? const [])
+            .map((value) => '$value'.trim())
+            .where((value) => value.isNotEmpty)
+            .toSet();
     final masteredKeys =
         (json['mastered_question_keys'] as List<dynamic>? ?? const [])
             .map((value) => '$value'.trim())
@@ -232,6 +245,7 @@ class LockedAppQuizProgress {
         : LockedAppQuizScoreSummary.empty;
 
     return LockedAppQuizProgress(
+      attemptedQuestionKeys: attemptedKeys,
       masteredQuestionKeys: masteredKeys,
       overallScore: overallScore,
       sourceFileScores: sourceFileScores,
@@ -499,6 +513,24 @@ class LockedAppQuizService {
     await saveConfigs(configs);
   }
 
+  static List<String> sanitizeSourceFileSelection({
+    required Iterable<String> selectedSourceFiles,
+    required Iterable<String> availableSourceFiles,
+  }) {
+    final available = availableSourceFiles
+        .map((value) => value.trim())
+        .where((value) => value.isNotEmpty)
+        .toSet();
+    return selectedSourceFiles
+        .map((value) => value.trim())
+        .where((value) => value.isNotEmpty && available.contains(value))
+        .toSet()
+        .toList(growable: false)
+      ..sort(
+        (left, right) => left.toLowerCase().compareTo(right.toLowerCase()),
+      );
+  }
+
   static Future<Map<String, LockedAppQuizProgress>> loadAllProgress() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(progressPrefsKey);
@@ -582,6 +614,29 @@ class LockedAppQuizService {
     return counts;
   }
 
+  static Map<QuizType, int> remainingCountsByType({
+    required List<QuestionModel> questions,
+    Set<String> attemptedQuestionKeys = const <String>{},
+    Set<String> masteredQuestionKeys = const <String>{},
+    Iterable<QuizType>? quizTypes,
+  }) {
+    final types = (quizTypes ?? studyQuizTypes()).toSet();
+    final counts = <QuizType, int>{for (final type in types) type: 0};
+    for (final question in questions) {
+      final type = inferQuizType(question);
+      if (!types.contains(type)) {
+        continue;
+      }
+      final key = questionKey(question);
+      if (attemptedQuestionKeys.contains(key) ||
+          masteredQuestionKeys.contains(key)) {
+        continue;
+      }
+      counts[type] = (counts[type] ?? 0) + 1;
+    }
+    return counts;
+  }
+
   static LockedAppQuizConfig clampConfigToAvailability({
     required LockedAppQuizConfig config,
     required Map<QuizType, int> availableCounts,
@@ -616,6 +671,7 @@ class LockedAppQuizService {
     required LockedAppQuizConfig config,
     required bool shuffleQuestions,
     Set<String> masteredQuestionKeys = const <String>{},
+    Set<String> attemptedQuestionKeys = const <String>{},
     math.Random? random,
   }) {
     final requestedTypes = config.quizTypes;
@@ -633,7 +689,9 @@ class LockedAppQuizService {
       remainingByType[type] = questions
           .where((question) => matchesQuizType(question, type))
           .where(
-            (question) => !masteredQuestionKeys.contains(questionKey(question)),
+            (question) =>
+                !masteredQuestionKeys.contains(questionKey(question)) &&
+                !attemptedQuestionKeys.contains(questionKey(question)),
           )
           .toList(growable: true);
       remainingByType[type]!.sort(_compareQuestions);
@@ -644,6 +702,7 @@ class LockedAppQuizService {
 
     final selectedCounts = <QuizType, int>{};
     final shortfallCounts = <QuizType, int>{};
+    final remainingCounts = <QuizType, int>{};
     final selectedQuestions = <QuestionModel>[];
 
     for (final type in studyQuizTypes()) {
@@ -656,6 +715,7 @@ class LockedAppQuizService {
       selectedQuestions.addAll(remaining.take(takeCount));
       selectedCounts[type] = takeCount;
       shortfallCounts[type] = math.max(0, target - takeCount);
+      remainingCounts[type] = math.max(0, remaining.length - takeCount);
     }
 
     if (shuffleQuestions) {
@@ -668,10 +728,7 @@ class LockedAppQuizService {
       questions: selectedQuestions,
       targetCounts: targetCounts,
       availableCounts: availableCounts,
-      remainingCounts: {
-        for (final entry in remainingByType.entries)
-          entry.key: entry.value.length,
-      },
+      remainingCounts: remainingCounts,
       selectedCounts: selectedCounts,
       shortfallCounts: shortfallCounts,
     );

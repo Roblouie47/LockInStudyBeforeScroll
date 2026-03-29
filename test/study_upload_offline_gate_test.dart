@@ -30,6 +30,18 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
+  test('rewarded ad messaging consistently uses the 30-second duration', () {
+    expect(QuizActionAdService.rewardedAdDuration, const Duration(seconds: 30));
+    expect(
+      QuizAdAction.createQuiz.helperMessage,
+      contains('30-second rewarded ad'),
+    );
+    expect(
+      QuizAdAction.generateQuiz.helperMessage,
+      contains('30-second rewarded ad'),
+    );
+  });
+
   testWidgets('offline users see a clear create-quiz internet notice', (
     tester,
   ) async {
@@ -86,6 +98,88 @@ void main() {
 
     expect(find.text('Create a Quiz'), findsWidgets);
     expect(find.text('Step 1 of 4: Title'), findsOneWidget);
+  });
+
+  testWidgets('AI difficulty modes stay locked and Exact stays available', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StudyUploadScreen(
+          internetCheckOverride: () async => const QuizInternetConnectionStatus(
+            isOnline: true,
+            checkFailed: false,
+          ),
+          quizActionAccessOverride: (action) async => true,
+        ),
+      ),
+    );
+
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.widgetWithText(FilledButton, 'Watch Ad to Create Quiz'),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Study file title'),
+      'Reliable Notes',
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Next'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('AI Integration'), findsNothing);
+
+    for (final difficulty in const ['Easy', 'Medium', 'Hard']) {
+      await tester.tap(find.text(difficulty));
+      await tester.pumpAndSettle();
+
+      expect(find.text('AI Integration locked'), findsOneWidget);
+      expect(
+        find.text(
+          'Easy, Medium, and Hard require AI Integration. This feature is currently locked.',
+        ),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.widgetWithText(FilledButton, 'OK'));
+      await tester.pumpAndSettle();
+    }
+
+    expect(find.text('AI Integration'), findsNothing);
+
+    await tester.tap(find.widgetWithText(FilledButton, 'Next'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Step 3 of 4: Quiz Type'), findsOneWidget);
+  });
+
+  testWidgets('weak-topic regeneration action is no longer shown', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StudyUploadScreen(
+          internetCheckOverride: () async => const QuizInternetConnectionStatus(
+            isOnline: true,
+            checkFailed: false,
+          ),
+          quizActionAccessOverride: (action) async => true,
+        ),
+      ),
+    );
+
+    await tester.pumpAndSettle();
+
+    expect(find.text('Regenerate weak-topic questions'), findsNothing);
+
+    await tester.tap(
+      find.widgetWithText(FilledButton, 'Watch Ad to Create Quiz'),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Regenerate weak-topic questions'), findsNothing);
   });
 
   testWidgets(

@@ -65,8 +65,15 @@ class QuizSourceReviewService {
   static Set<String> buildFocusTokens({
     required String questionText,
     required String correctAnswer,
+    String? sourceRaw,
+    Iterable<String> expectedKeywords = const <String>[],
   }) {
-    return <String>{..._tokenize(questionText), ..._tokenize(correctAnswer)};
+    return <String>{
+      ..._tokenize(questionText),
+      ..._tokenize(correctAnswer),
+      ..._tokenize(sourceRaw ?? ''),
+      for (final keyword in expectedKeywords) ..._tokenize(keyword),
+    };
   }
 
   static List<String> splitIntoReadableBlocks(String text) {
@@ -96,27 +103,35 @@ class QuizSourceReviewService {
   static List<String> extractRelevantBlocks({
     required String text,
     required Set<String> focusTokens,
+    String? sourceRaw,
     int maxBlocks = 3,
   }) {
-    final blocks = splitIntoReadableBlocks(text);
-    if (blocks.isEmpty) {
+    final blocks = _candidateBlocks(text);
+    if (blocks.isEmpty || maxBlocks <= 0) {
       return const <String>[];
     }
-    if (focusTokens.isEmpty) {
-      return blocks.take(maxBlocks).toList(growable: false);
-    }
 
+    final normalizedSourceRaw = _normalizeSearchText(sourceRaw ?? '');
+    final sourceTokens = _tokenize(sourceRaw ?? '');
     final scored = <({String block, int score})>[];
     for (final block in blocks) {
       final tokens = _tokenize(block);
       final overlap = tokens.intersection(focusTokens).length;
+      final sourceOverlap = tokens.intersection(sourceTokens).length;
       final exactBoost =
           focusTokens.any(
             (token) => token.length >= 4 && block.toLowerCase().contains(token),
           )
           ? 2
           : 0;
-      final score = overlap + exactBoost;
+      final sourceBoost =
+          normalizedSourceRaw.isNotEmpty &&
+              _normalizeSearchText(block).contains(normalizedSourceRaw)
+          ? 6
+          : 0;
+      final brevityBonus = block.length <= 220 ? 1 : 0;
+      final score =
+          overlap + exactBoost + (sourceOverlap * 2) + sourceBoost + brevityBonus;
       if (score > 0) {
         scored.add((block: block, score: score));
       }
@@ -133,10 +148,7 @@ class QuizSourceReviewService {
         break;
       }
     }
-    if (unique.isNotEmpty) {
-      return unique;
-    }
-    return blocks.take(maxBlocks).toList(growable: false);
+    return unique;
   }
 
   static bool isHeadingLikeBlock(String block) {
@@ -165,5 +177,54 @@ class QuizSourceReviewService {
         .map((value) => value.trim())
         .where((value) => value.length >= 3)
         .toSet();
+  }
+
+  static List<String> _candidateBlocks(String text) {
+    final candidates = <String>[];
+    final seen = <String>{};
+
+    void addCandidate(String block) {
+      final trimmed = block.trim();
+      if (trimmed.isEmpty || !seen.add(trimmed)) {
+        return;
+      }
+      candidates.add(trimmed);
+    }
+
+    for (final block in splitIntoReadableBlocks(text)) {
+      addCandidate(block);
+    }
+
+    final lines = text
+        .replaceAll('\r\n', '\n')
+        .replaceAll('\r', '\n')
+        .split('\n')
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty)
+        .toList(growable: false);
+    for (var index = 0; index < lines.length; index++) {
+      final line = lines[index];
+      addCandidate(line);
+
+      if (isHeadingLikeBlock(line) && index + 1 < lines.length) {
+        addCandidate('$line\n${lines[index + 1]}');
+      } else if (index + 1 < lines.length && line.length <= 120) {
+        addCandidate('$line\n${lines[index + 1]}');
+      }
+
+      if (index > 0 && isHeadingLikeBlock(lines[index - 1])) {
+        addCandidate('${lines[index - 1]}\n$line');
+      }
+    }
+
+    return candidates;
+  }
+
+  static String _normalizeSearchText(String text) {
+    return text
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9\s]+'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
   }
 }

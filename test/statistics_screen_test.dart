@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -47,8 +48,89 @@ void main() {
         .setMockMethodCallHandler(channel, (call) async {
           switch (call.method) {
             case 'getTodayStats':
-              return null;
+              return <String, Object?>{
+                'id': 1,
+                'date_key': '2026-03-28',
+                'questions_answered': 12,
+                'questions_correct': 9,
+                'distraction_seconds_prevented': 1800,
+                'streak': 3,
+                'quiz_seconds_spent': 900,
+                'target_app_seconds_spent': 600,
+              };
             case 'getStudyStatsRange':
+              return <Object?>[
+                {
+                  'id': 1,
+                  'date_key': '2026-03-22',
+                  'questions_answered': 6,
+                  'questions_correct': 4,
+                  'distraction_seconds_prevented': 900,
+                  'streak': 1,
+                  'quiz_seconds_spent': 420,
+                  'target_app_seconds_spent': 300,
+                },
+                {
+                  'id': 2,
+                  'date_key': '2026-03-23',
+                  'questions_answered': 8,
+                  'questions_correct': 6,
+                  'distraction_seconds_prevented': 1080,
+                  'streak': 2,
+                  'quiz_seconds_spent': 480,
+                  'target_app_seconds_spent': 360,
+                },
+                {
+                  'id': 3,
+                  'date_key': '2026-03-24',
+                  'questions_answered': 7,
+                  'questions_correct': 5,
+                  'distraction_seconds_prevented': 960,
+                  'streak': 2,
+                  'quiz_seconds_spent': 450,
+                  'target_app_seconds_spent': 390,
+                },
+                {
+                  'id': 4,
+                  'date_key': '2026-03-25',
+                  'questions_answered': 10,
+                  'questions_correct': 8,
+                  'distraction_seconds_prevented': 1260,
+                  'streak': 3,
+                  'quiz_seconds_spent': 540,
+                  'target_app_seconds_spent': 420,
+                },
+                {
+                  'id': 5,
+                  'date_key': '2026-03-26',
+                  'questions_answered': 9,
+                  'questions_correct': 7,
+                  'distraction_seconds_prevented': 1200,
+                  'streak': 3,
+                  'quiz_seconds_spent': 510,
+                  'target_app_seconds_spent': 450,
+                },
+                {
+                  'id': 6,
+                  'date_key': '2026-03-27',
+                  'questions_answered': 11,
+                  'questions_correct': 8,
+                  'distraction_seconds_prevented': 1500,
+                  'streak': 4,
+                  'quiz_seconds_spent': 600,
+                  'target_app_seconds_spent': 480,
+                },
+                {
+                  'id': 7,
+                  'date_key': '2026-03-28',
+                  'questions_answered': 12,
+                  'questions_correct': 9,
+                  'distraction_seconds_prevented': 1800,
+                  'streak': 4,
+                  'quiz_seconds_spent': 660,
+                  'target_app_seconds_spent': 540,
+                },
+              ];
             case 'getDifficultyAnalytics':
             case 'getNotes':
               return <Object?>[];
@@ -136,6 +218,17 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('A. Communication'), findsWidgets);
+    },
+  );
+
+  testWidgets(
+    'Statistics removes leaderboard and uses a bar chart for trends',
+    (tester) async {
+      await pumpStatisticsScreen(tester);
+
+      expect(find.text('Community Leaderboard'), findsNothing);
+      expect(find.byType(BarChart), findsOneWidget);
+      expect(find.byType(LineChart), findsNothing);
     },
   );
 
