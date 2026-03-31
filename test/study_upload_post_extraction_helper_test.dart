@@ -68,7 +68,7 @@ void main() {
       expect(find.text('Improve extracted text'), findsOneWidget);
       expect(
         find.text(
-          'To make your quiz more accurate and reliable, you can copy the extracted text together with the suggested prompt below.',
+          'Prepare the extracted study text for a quiz generator by preserving and restructuring it, not summarizing it. Your priority order is to preserve relevance first, then topic coverage, then content coverage, then term-definition accuracy, and remove only obvious noise. Do not add bold text or italic text. Keep every meaningful topic, subtopic, definition, explanation, fact, list, and example. Do not compress important content into short summaries. Do not omit repeated-looking lines if they contain different meaning. Fix OCR issues, bad spacing, broken line wraps, and split definitions. Reattach headings to the correct content below them. Reattach terms to the correct meanings. Reattach examples to the correct topic. Separate unrelated topics clearly. Preserve the structure in a quiz-friendly way. Format the output in a clear structured way by topic. Under each topic, keep the key terms and definitions, important facts, examples, lists or categories, steps or processes, and related notes. Only remove obvious garbage text, unreadable OCR fragments, exact duplicates, and irrelevant symbols or noise. Do not change the original meaning. Do not invent missing information. Do not turn it into a summary. Make the final result complete, structured, and quiz-ready. EXTRACTED TEXT:',
         ),
         findsOneWidget,
       );

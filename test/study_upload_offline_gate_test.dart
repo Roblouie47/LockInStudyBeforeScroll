@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-
+import 'package:flutter_test/flutter_test.dart';
+import 'package:lockin_study_before_scroll/core/config/app_feature_config.dart';
+import 'package:lockin_study_before_scroll/core/services/app_share_service.dart';
 import 'package:lockin_study_before_scroll/core/services/quiz_action_ad_service.dart';
 import 'package:lockin_study_before_scroll/core/services/quiz_generation_mode_service.dart';
 import 'package:lockin_study_before_scroll/features/upload/presentation/study_upload_screen.dart';
@@ -131,6 +133,7 @@ void main() {
 
     expect(find.text('AI Integration'), findsNothing);
 
+
     for (final difficulty in const ['Easy', 'Medium', 'Hard']) {
       await tester.tap(find.text(difficulty));
       await tester.pumpAndSettle();
@@ -138,9 +141,25 @@ void main() {
       expect(find.text('AI Integration locked'), findsOneWidget);
       expect(
         find.text(
-          'Easy, Medium, and Hard require AI Integration. This feature is currently locked.',
+          AppFeatureConfig.aiIntegrationNoticeMessage,
         ),
         findsOneWidget,
+      );
+
+      // Inline config string test for AI integration notice
+      expect(
+        AppFeatureConfig.aiIntegrationNoticeMessage,
+        'AI Integration unlocks after 2,000 downloads. Share the app to unlock it sooner.',
+      );
+
+      // Inline config string test for Play Store link and share message
+      expect(
+        AppFeatureConfig.playStoreUrl,
+        'https://play.google.com/store/apps/details?id=com.lockin.app',
+      );
+      expect(
+        AppShareService.buildShareMessage(),
+        'Check out this app on Google Play: ${AppFeatureConfig.playStoreUrl}',
       );
 
       await tester.tap(find.widgetWithText(FilledButton, 'OK'));
