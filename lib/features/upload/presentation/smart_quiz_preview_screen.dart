@@ -6,6 +6,37 @@ import '../../../core/smart_quiz/smart_quiz_models.dart';
 import '../../../core/theme/layout_tokens.dart';
 import '../../../core/widgets/app_surfaces.dart';
 
+String _safeTextValue(Object? value) {
+  if (value == null) {
+    return '';
+  }
+  return '$value'.trim();
+}
+
+List<Object?> _safeObjectList(Object? value) {
+  if (value is List) {
+    return List<Object?>.from(value);
+  }
+  return const <Object?>[];
+}
+
+bool _safeBoolValue(Object? value, {bool fallback = false}) {
+  if (value is bool) {
+    return value;
+  }
+  if (value is num) {
+    return value != 0;
+  }
+  final normalized = _safeTextValue(value).toLowerCase();
+  if (normalized == 'true' || normalized == 'yes' || normalized == '1') {
+    return true;
+  }
+  if (normalized == 'false' || normalized == 'no' || normalized == '0') {
+    return false;
+  }
+  return fallback;
+}
+
 class SmartQuizPreviewScreen extends StatefulWidget {
   const SmartQuizPreviewScreen({
     super.key,
@@ -46,12 +77,15 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
   late List<TopicGroup> _groups;
   late List<StructuredQuizRecord> _records;
   late List<SmartQuizCandidate> _generatedCandidates;
+  late final ScrollController _contentScrollController;
+  final Set<String> _suppressedAutoCandidateIds = <String>{};
   QuizType? _selectedRecordQuizTypeFilter;
   QuizType? _selectedQuizTypeFilter;
 
   @override
   void initState() {
     super.initState();
+    _contentScrollController = ScrollController(keepScrollOffset: false);
     _quizGeneratorService =
         widget.quizGeneratorService ?? QuizGeneratorService();
     _items =
@@ -79,62 +113,242 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
     );
   }
 
+  @override
+  void dispose() {
+    _contentScrollController.dispose();
+    super.dispose();
+  }
+
   List<StructuredQuizRecord> get _enabledRecords =>
       _records.where((record) => record.isEnabled).toList(growable: false);
 
   List<QuizType> get _availableRecordQuizTypeFilters {
-    final recordTypes = _enabledRecords
-        .expand((record) => record.supportedQuizTypes)
-        .toSet();
-    final selected = widget.quizTypes.isEmpty
-        ? recordTypes
-        : {...widget.quizTypes, ...recordTypes};
-    final ordered = <QuizType>[
-      ..._quizTypeFilterOrder.where(selected.contains),
-      ...QuizType.values.where(
-        (type) =>
-            selected.contains(type) && !_quizTypeFilterOrder.contains(type),
-      ),
-    ];
-    return ordered.toSet().toList(growable: false);
+    return List<QuizType>.from(_quizTypeFilterOrder, growable: false);
   }
 
   List<QuizType> get _availableQuizTypeFilters {
-    final generatedTypes = _generatedCandidates
-        .map((candidate) => QuizTypeX.fromId(candidate.questionTypeId))
-        .whereType<QuizType>()
-        .toSet();
-    final selected = widget.quizTypes.isEmpty
-        ? QuizType.values.toSet()
-        : {...widget.quizTypes, ...generatedTypes};
-    final ordered = <QuizType>[
-      ..._quizTypeFilterOrder.where(selected.contains),
-      ...QuizType.values.where(
-        (type) =>
-            selected.contains(type) && !_quizTypeFilterOrder.contains(type),
-      ),
-    ];
-    return ordered.toSet().toList(growable: false);
+    return List<QuizType>.from(_quizTypeFilterOrder, growable: false);
   }
 
   List<SmartQuizCandidate> get _filteredCandidates {
     final selectedType = _selectedQuizTypeFilter;
-    if (selectedType == null) {
-      return _generatedCandidates;
+    final filtered = selectedType == null
+        ? _generatedCandidates
+        : _generatedCandidates
+              .where((candidate) => candidate.questionTypeId == selectedType.id)
+              .toList(growable: false);
+    return _sortCandidatesForDisplay(filtered);
+  }
+
+  Map<QuizType, List<SmartQuizCandidate>> get _candidatesGroupedByType {
+    final grouped = <QuizType, List<SmartQuizCandidate>>{
+      for (final type in _availableQuizTypeFilters)
+        type: <SmartQuizCandidate>[],
+    };
+    for (final candidate in _generatedCandidates) {
+      final type = QuizTypeX.fromId(candidate.questionTypeId);
+      if (type == null) {
+        continue;
+      }
+      grouped.putIfAbsent(type, () => <SmartQuizCandidate>[]).add(candidate);
     }
-    return _generatedCandidates
-        .where((candidate) => candidate.questionTypeId == selectedType.id)
-        .toList(growable: false);
+    for (final type in grouped.keys) {
+      grouped[type] = _sortCandidatesForDisplay(grouped[type]!);
+    }
+    return grouped;
+  }
+
+  Map<QuizType, List<StructuredQuizRecord>> get _recordsGroupedByType {
+    final grouped = <QuizType, List<StructuredQuizRecord>>{
+      for (final type in _availableRecordQuizTypeFilters)
+        type: <StructuredQuizRecord>[],
+    };
+    for (final record in _enabledRecords) {
+      final type = _primaryQuizTypeForRecord(record);
+      if (type == null) {
+        continue;
+      }
+      grouped.putIfAbsent(type, () => <StructuredQuizRecord>[]).add(record);
+    }
+    for (final type in grouped.keys) {
+      grouped[type] = grouped[type]!..sort(_compareStructuredRecordsForDisplay);
+    }
+    return grouped;
   }
 
   List<StructuredQuizRecord> get _filteredRecords {
     final selectedType = _selectedRecordQuizTypeFilter;
-    if (selectedType == null) {
-      return _enabledRecords;
+    final filtered = selectedType == null
+        ? _enabledRecords
+        : _enabledRecords
+              .where(
+                (record) => record.supportedQuizTypes.contains(selectedType),
+              )
+              .toList(growable: false);
+    final sorted = filtered.toList(growable: false)
+      ..sort(_compareStructuredRecordsForDisplay);
+    return sorted;
+  }
+
+  List<SmartQuizCandidate> _sortCandidatesForDisplay(
+    Iterable<SmartQuizCandidate> candidates,
+  ) {
+    final sorted = candidates.toList(growable: false)
+      ..sort((left, right) {
+        final typeCompare = _quizTypeOrderForCandidate(
+          left,
+        ).compareTo(_quizTypeOrderForCandidate(right));
+        if (typeCompare != 0) {
+          return typeCompare;
+        }
+        final sourceCompare = left.traceability.sourceIndex.compareTo(
+          right.traceability.sourceIndex,
+        );
+        if (sourceCompare != 0) {
+          return sourceCompare;
+        }
+        final confidenceCompare = right.confidence.compareTo(left.confidence);
+        if (confidenceCompare != 0) {
+          return confidenceCompare;
+        }
+        return left.question.toLowerCase().compareTo(
+          right.question.toLowerCase(),
+        );
+      });
+    return sorted;
+  }
+
+  int _quizTypeOrderForCandidate(SmartQuizCandidate candidate) {
+    final type = QuizTypeX.fromId(candidate.questionTypeId);
+    if (type == null) {
+      return _quizTypeFilterOrder.length + 1;
     }
-    return _enabledRecords
-        .where((record) => record.supportedQuizTypes.contains(selectedType))
-        .toList(growable: false);
+    final configured = _quizTypeFilterOrder.indexOf(type);
+    if (configured >= 0) {
+      return configured;
+    }
+    final fallback = QuizType.values.indexOf(type);
+    if (fallback >= 0) {
+      return _quizTypeFilterOrder.length + fallback;
+    }
+    return _quizTypeFilterOrder.length + 1;
+  }
+
+  int _primaryRecordTypeOrder(StructuredQuizRecord record) {
+    if (record.supportedQuizTypes.isEmpty) {
+      return _quizTypeFilterOrder.length + 1;
+    }
+    final orders =
+        record.supportedQuizTypes
+            .map((type) {
+              final configured = _quizTypeFilterOrder.indexOf(type);
+              if (configured >= 0) {
+                return configured;
+              }
+              final fallback = QuizType.values.indexOf(type);
+              return fallback >= 0
+                  ? _quizTypeFilterOrder.length + fallback
+                  : _quizTypeFilterOrder.length + 1;
+            })
+            .toList(growable: false)
+          ..sort();
+    return orders.first;
+  }
+
+  int _compareStructuredRecordsForDisplay(
+    StructuredQuizRecord left,
+    StructuredQuizRecord right,
+  ) {
+    final typeCompare = _primaryRecordTypeOrder(
+      left,
+    ).compareTo(_primaryRecordTypeOrder(right));
+    if (typeCompare != 0) {
+      return typeCompare;
+    }
+    final sourceCompare = left.sourceIndex.compareTo(right.sourceIndex);
+    if (sourceCompare != 0) {
+      return sourceCompare;
+    }
+    return left.title.toLowerCase().compareTo(right.title.toLowerCase());
+  }
+
+  QuizType? _primaryQuizTypeForRecord(StructuredQuizRecord record) {
+    if (record.supportedQuizTypes.isEmpty) {
+      return null;
+    }
+    final sorted = record.supportedQuizTypes.toList(growable: false)
+      ..sort((left, right) {
+        final leftOrder = _quizTypeFilterOrder.indexOf(left);
+        final rightOrder = _quizTypeFilterOrder.indexOf(right);
+        final normalizedLeft = leftOrder >= 0
+            ? leftOrder
+            : _quizTypeFilterOrder.length + QuizType.values.indexOf(left);
+        final normalizedRight = rightOrder >= 0
+            ? rightOrder
+            : _quizTypeFilterOrder.length + QuizType.values.indexOf(right);
+        return normalizedLeft.compareTo(normalizedRight);
+      });
+    return sorted.first;
+  }
+
+  bool _isManualCandidate(SmartQuizCandidate candidate) {
+    return candidate.metadata['manual_preview_item'] == true ||
+        candidate.traceability.metadata['manual_preview_item'] == true ||
+        candidate.traceability.parserType == 'manual';
+  }
+
+  bool _isEditedCandidate(SmartQuizCandidate candidate) {
+    return candidate.metadata['preview_edited'] == true;
+  }
+
+  List<SmartQuizCandidate> _mergeGeneratedCandidatesAfterRecordUpdate(
+    List<SmartQuizCandidate> regenerated,
+  ) {
+    final editedOverrides = <String, SmartQuizCandidate>{};
+    final manualCandidates = <SmartQuizCandidate>[];
+    for (final candidate in _generatedCandidates) {
+      if (_isManualCandidate(candidate)) {
+        manualCandidates.add(candidate);
+        continue;
+      }
+      if (_isEditedCandidate(candidate)) {
+        editedOverrides[candidate.id] = candidate;
+      }
+    }
+
+    final merged = <SmartQuizCandidate>[];
+    final mergedIds = <String>{};
+
+    for (final candidate in regenerated) {
+      if (_suppressedAutoCandidateIds.contains(candidate.id)) {
+        continue;
+      }
+      final override = editedOverrides[candidate.id];
+      final selected = override ?? candidate;
+      if (mergedIds.add(selected.id)) {
+        merged.add(selected);
+      }
+    }
+
+    for (final candidate in editedOverrides.values) {
+      if (_suppressedAutoCandidateIds.contains(candidate.id)) {
+        continue;
+      }
+      if (!_candidateMatchesActivePreview(candidate)) {
+        continue;
+      }
+      if (mergedIds.add(candidate.id)) {
+        merged.add(candidate);
+      }
+    }
+
+    for (final candidate in manualCandidates) {
+      if (mergedIds.add(candidate.id)) {
+        merged.add(candidate);
+      }
+    }
+
+    return merged;
   }
 
   SmartQuizPreview get _currentPreview => _buildPreview();
@@ -238,6 +452,10 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
       .where((item) => item.groupId == groupId && item.isEnabled)
       .toList(growable: false);
 
+  List<StructuredQuizRecord> _recordsForGroup(TopicGroup group) => _records
+      .where((record) => record.isEnabled && _recordBelongsToGroup(record, group))
+      .toList(growable: false);
+
   List<SmartQuizCandidate> _buildGeneratedCandidates(
     SmartQuizPreview preview, {
     bool preferSerializedCandidates = false,
@@ -246,16 +464,22 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
       final raw =
           preview.metadata[QuizGeneratorService.previewCandidateOverrideKey];
       if (raw is List) {
-        final restored = raw
-            .whereType<Map>()
-            .map(
-              (candidate) => SmartQuizCandidate.fromMap(
-                Map<String, Object?>.from(candidate),
-              ),
-            )
-            .toList(growable: false);
-        if (restored.isNotEmpty) {
-          return restored;
+        try {
+          final restored = raw
+              .whereType<Map>()
+              .map(
+                (candidate) => SmartQuizCandidate.fromMap(
+                  Map<String, Object?>.from(candidate),
+                ),
+              )
+              .toList(growable: false);
+          final normalized = _normalizeGeneratedCandidates(restored);
+          if (normalized.isNotEmpty) {
+            return normalized;
+          }
+        } catch (_) {
+          // Fall back to regenerating candidates from the preview when
+          // serialized metadata is stale or malformed.
         }
       }
     }
@@ -270,10 +494,36 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
         preserveSourceWording: true,
         perTypeCap: 24,
       );
-      return result.candidates;
+      return _normalizeGeneratedCandidates(result.candidates);
     } catch (_) {
       return const <SmartQuizCandidate>[];
     }
+  }
+
+  List<SmartQuizCandidate> _normalizeGeneratedCandidates(
+    Iterable<SmartQuizCandidate> candidates,
+  ) {
+    final seenIds = <String>{};
+    final normalized = <SmartQuizCandidate>[];
+
+    for (final candidate in candidates) {
+      final typeId = candidate.questionTypeId.trim();
+      if (typeId.isEmpty) {
+        continue;
+      }
+
+      final candidateId = candidate.id.trim();
+      final dedupeKey = candidateId.isNotEmpty
+          ? candidateId
+          : '${candidate.traceability.parsedItemId}_${typeId}_${candidate.traceability.sourceIndex}_${candidate.question.trim()}';
+      if (!seenIds.add(dedupeKey)) {
+        continue;
+      }
+
+      normalized.add(candidate);
+    }
+
+    return normalized;
   }
 
   List<int> _correctIndicesForCandidate(SmartQuizCandidate candidate) {
@@ -488,12 +738,8 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
     final question = candidate.question.trim();
     switch (type) {
       case QuizType.flashcard:
-        final front =
-            (candidate.answerPayload['flashcard_front'] as String?)?.trim() ??
-            '';
-        final back =
-            (candidate.answerPayload['flashcard_back'] as String?)?.trim() ??
-            '';
+        final front = _safeTextValue(candidate.answerPayload['flashcard_front']);
+        final back = _safeTextValue(candidate.answerPayload['flashcard_back']);
         return front.isEmpty && back.isEmpty && question.isEmpty;
       case QuizType.matching:
         return _matchingPairsForCandidate(candidate).isEmpty &&
@@ -501,10 +747,12 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
       case QuizType.fillInTheBlanks:
         return question.isEmpty &&
             _acceptableAnswersForCandidate(candidate).isEmpty;
+      case QuizType.trueFalse:
+        return question.isEmpty;
       case QuizType.evaluation:
-        final reference =
-            (candidate.answerPayload['reference_answer'] as String?)?.trim() ??
-            '';
+        final reference = _safeTextValue(
+          candidate.answerPayload['reference_answer'],
+        );
         return question.isEmpty && reference.isEmpty;
       default:
         final hasChoice = candidate.options.any(
@@ -579,6 +827,7 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
         _generatedCandidates,
         growable: true,
       )..add(draft);
+      _selectedQuizTypeFilter = selectedType;
     });
 
     await _editGeneratedCandidate(draft);
@@ -626,6 +875,9 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
     }
 
     setState(() {
+      if (!_isManualCandidate(candidate)) {
+        _suppressedAutoCandidateIds.add(candidate.id);
+      }
       _generatedCandidates = _generatedCandidates
           .where((current) => current.id != candidate.id)
           .toList(growable: true);
@@ -650,33 +902,31 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
       text: _acceptableAnswersForCandidate(candidate).join(', '),
     );
     final flashcardFrontController = TextEditingController(
-      text:
-          (candidate.answerPayload['flashcard_front'] as String?)?.trim() ??
-          candidate.question.trim(),
+      text: _safeTextValue(candidate.answerPayload['flashcard_front']).isEmpty
+        ? candidate.question.trim()
+        : _safeTextValue(candidate.answerPayload['flashcard_front']),
     );
     final flashcardBackController = TextEditingController(
-      text:
-          (candidate.answerPayload['flashcard_back'] as String?)?.trim() ??
-          (candidate.correctIndex >= 0 &&
-                  candidate.correctIndex < candidate.options.length
-              ? candidate.options[candidate.correctIndex].trim()
-              : ''),
+      text: _safeTextValue(candidate.answerPayload['flashcard_back']).isEmpty
+        ? (candidate.correctIndex >= 0 &&
+            candidate.correctIndex < candidate.options.length
+          ? candidate.options[candidate.correctIndex].trim()
+          : '')
+        : _safeTextValue(candidate.answerPayload['flashcard_back']),
     );
     final referenceAnswerController = TextEditingController(
-      text:
-          (candidate.answerPayload['reference_answer'] as String?)?.trim() ??
-          (candidate.correctIndex >= 0 &&
-                  candidate.correctIndex < candidate.options.length
-              ? candidate.options[candidate.correctIndex].trim()
-              : ''),
+      text: _safeTextValue(candidate.answerPayload['reference_answer']).isEmpty
+        ? (candidate.correctIndex >= 0 &&
+            candidate.correctIndex < candidate.options.length
+          ? candidate.options[candidate.correctIndex].trim()
+          : '')
+        : _safeTextValue(candidate.answerPayload['reference_answer']),
     );
     final keywordsController = TextEditingController(
-      text:
-          ((candidate.answerPayload['expected_keywords'] as List?) ??
-                  const <Object?>[])
-              .map((value) => '$value'.trim())
-              .where((value) => value.isNotEmpty)
-              .join(', '),
+      text: _safeObjectList(candidate.answerPayload['expected_keywords'])
+        .map((value) => '$value'.trim())
+        .where((value) => value.isNotEmpty)
+        .join(', '),
     );
     final pairControllers = _matchingPairsForCandidate(candidate)
         .map(
@@ -1052,6 +1302,7 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
       _generatedCandidates,
       growable: true,
     );
+    _suppressedAutoCandidateIds.remove(updatedCandidate!.id);
     nextCandidates[index] = updatedCandidate!;
     setState(() => _generatedCandidates = nextCandidates);
   }
@@ -1346,10 +1597,18 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
       case StructuredRecordType.termDefinition:
       case StructuredRecordType.acronymMeaning:
         return Icons.library_books_rounded;
+      case StructuredRecordType.formulaExplanation:
+        return Icons.functions_rounded;
+      case StructuredRecordType.variableMeaning:
+        return Icons.straighten_rounded;
+      case StructuredRecordType.theoremRuleStatement:
+        return Icons.gavel_rounded;
       case StructuredRecordType.questionAnswer:
         return Icons.live_help_rounded;
       case StructuredRecordType.conceptExplanation:
         return Icons.tips_and_updates_rounded;
+      case StructuredRecordType.exampleConcept:
+        return Icons.lightbulb_outline_rounded;
       case StructuredRecordType.categoryItems:
       case StructuredRecordType.processSteps:
         return Icons.folder_open_rounded;
@@ -1377,9 +1636,16 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
       case StructuredRecordType.termDefinition:
       case StructuredRecordType.acronymMeaning:
         return 'Term';
+      case StructuredRecordType.formulaExplanation:
+        return 'Concept';
+      case StructuredRecordType.variableMeaning:
+        return 'Variable';
+      case StructuredRecordType.theoremRuleStatement:
+        return 'Theorem or rule';
       case StructuredRecordType.questionAnswer:
         return 'Question';
       case StructuredRecordType.conceptExplanation:
+      case StructuredRecordType.exampleConcept:
         return 'Concept';
       case StructuredRecordType.categoryItems:
         return 'Category';
@@ -1407,10 +1673,18 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
         return 'Definition';
       case StructuredRecordType.acronymMeaning:
         return 'Meaning';
+      case StructuredRecordType.formulaExplanation:
+        return 'Formula';
+      case StructuredRecordType.variableMeaning:
+        return 'Meaning';
+      case StructuredRecordType.theoremRuleStatement:
+        return 'Statement';
       case StructuredRecordType.questionAnswer:
         return 'Answer';
       case StructuredRecordType.conceptExplanation:
         return 'Explanation';
+      case StructuredRecordType.exampleConcept:
+        return 'Example';
       case StructuredRecordType.functionPurpose:
         return 'Purpose';
       case StructuredRecordType.compareContrast:
@@ -1431,6 +1705,8 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
 
   String _listLabelForRecord(StructuredRecordType type) {
     switch (type) {
+      case StructuredRecordType.formulaExplanation:
+        return 'Explanation';
       case StructuredRecordType.categoryItems:
         return 'Items';
       case StructuredRecordType.processSteps:
@@ -1446,6 +1722,8 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
 
   String _listHintForRecord(StructuredRecordType type) {
     switch (type) {
+      case StructuredRecordType.formulaExplanation:
+        return 'Enter the exact explanation for the formula';
       case StructuredRecordType.categoryItems:
         return 'Enter one item per line';
       case StructuredRecordType.processSteps:
@@ -1459,13 +1737,407 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
     }
   }
 
-  void _toggleGroup(TopicGroup group, bool value) {}
+  bool _candidateMatchesActivePreview(SmartQuizCandidate candidate) {
+    if (_isManualCandidate(candidate)) {
+      return true;
+    }
+    final recordId =
+        '${candidate.metadata['record_id'] ?? candidate.traceability.metadata['record_id'] ?? ''}'
+            .trim();
+    if (recordId.isNotEmpty) {
+      return _records.any(
+        (record) => record.id == recordId && record.isEnabled,
+      );
+    }
+    final parsedItemId = candidate.traceability.parsedItemId.trim();
+    if (parsedItemId.isEmpty) {
+      return false;
+    }
+    return _items.any((item) => item.id == parsedItemId && item.isEnabled);
+  }
 
-  void _editGroup(TopicGroup group) {}
+  bool _recordBelongsToGroup(StructuredQuizRecord record, TopicGroup group) {
+    if (record.groupId == group.id) {
+      return true;
+    }
+    if (record.sourceItemIds.isEmpty || group.itemIds.isEmpty) {
+      return false;
+    }
+    final itemIds = group.itemIds.toSet();
+    return record.sourceItemIds.any(itemIds.contains);
+  }
 
-  void _toggleItem(ParsedContentItem item, bool value) {}
+  bool _isGroupAggregateRecord(StructuredQuizRecord record) =>
+      record.type == StructuredRecordType.categoryItems ||
+      record.type == StructuredRecordType.processSteps ||
+      record.type == StructuredRecordType.matchingPairs;
 
-  void _editItem(ParsedContentItem item) {}
+  void _refreshGeneratedCandidates() {
+    final regenerated = _buildGeneratedCandidates(_currentPreview);
+    _generatedCandidates = _mergeGeneratedCandidatesAfterRecordUpdate(
+      regenerated,
+    );
+  }
+
+  void _toggleGroup(TopicGroup group, bool value) {
+    setState(() {
+      _groups = _groups
+          .map(
+            (current) => current.id == group.id
+                ? current.copyWith(
+                    isConfirmed: value,
+                    metadata: {
+                      ...current.metadata,
+                      'preview_reviewed': true,
+                    },
+                  )
+                : current,
+          )
+          .toList(growable: true);
+      _items = _items
+          .map(
+            (item) => item.groupId == group.id
+                ? item.copyWith(
+                    isEnabled: value,
+                    metadata: {
+                      ...item.metadata,
+                      'group_review_enabled': value,
+                    },
+                  )
+                : item,
+          )
+          .toList(growable: true);
+      _records = _records
+          .map(
+            (record) => _recordBelongsToGroup(record, group)
+                ? record.copyWith(
+                    isEnabled: value,
+                    metadata: {
+                      ...record.metadata,
+                      'group_review_enabled': value,
+                    },
+                  )
+                : record,
+          )
+          .toList(growable: true)
+        ..sort((left, right) => left.sourceIndex.compareTo(right.sourceIndex));
+      _refreshGeneratedCandidates();
+    });
+  }
+
+  Future<void> _editGroup(TopicGroup group) async {
+    final titleController = TextEditingController(text: group.title);
+    String? validationMessage;
+    String? nextTitle;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (context) {
+        final theme = Theme.of(context);
+        final viewInsets = MediaQuery.of(context).viewInsets;
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            return SafeArea(
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(16, 8, 16, 16 + viewInsets.bottom),
+                child: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Rename topic group',
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Update the topic label without changing unrelated records.',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                      const SizedBox(height: 16),
+                      _RecordField(
+                        controller: titleController,
+                        label: 'Topic group',
+                        hint: 'Enter the topic group title',
+                      ),
+                      if (validationMessage != null) ...[
+                        const SizedBox(height: 12),
+                        Text(
+                          validationMessage!,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.error,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 16),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton(
+                              onPressed: () => Navigator.of(context).pop(),
+                              child: const Text('Cancel'),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: FilledButton(
+                              onPressed: () {
+                                final trimmed = titleController.text.trim();
+                                if (trimmed.isEmpty) {
+                                  setSheetState(() {
+                                    validationMessage =
+                                        'Please enter a topic group title.';
+                                  });
+                                  return;
+                                }
+                                nextTitle = trimmed;
+                                Navigator.of(context).pop();
+                              },
+                              child: const Text('Save'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+
+    titleController.dispose();
+
+    if (nextTitle == null || !mounted || nextTitle == group.title) {
+      return;
+    }
+    final resolvedTitle = nextTitle!;
+
+    setState(() {
+      _groups = _groups
+          .map(
+            (current) => current.id == group.id
+                ? current.copyWith(
+                    title: resolvedTitle,
+                    metadata: {
+                      ...current.metadata,
+                      'preview_reviewed': true,
+                    },
+                  )
+                : current,
+          )
+          .toList(growable: true)
+        ..sort((left, right) => left.title.compareTo(right.title));
+      _items = _items
+          .map(
+            (item) => item.groupId == group.id &&
+                    item.type == ParsedContentType.groupedHeading
+                ? item.copyWith(
+                    title: resolvedTitle,
+                    metadata: {
+                      ...item.metadata,
+                      'preview_edited': true,
+                    },
+                  )
+                : item,
+          )
+          .toList(growable: true);
+      _records = _records
+          .map((record) {
+            if (!_isGroupAggregateRecord(record) || record.groupId != group.id) {
+              return record;
+            }
+            return record.copyWith(
+              title: resolvedTitle,
+              fields: {
+                ...record.fields,
+                if (record.type == StructuredRecordType.categoryItems ||
+                    record.type == StructuredRecordType.processSteps)
+                  'category': resolvedTitle,
+                'group_title': resolvedTitle,
+              },
+              metadata: {
+                ...record.metadata,
+                'preview_edited': true,
+              },
+            );
+          })
+          .toList(growable: true)
+        ..sort((left, right) => left.sourceIndex.compareTo(right.sourceIndex));
+      _refreshGeneratedCandidates();
+    });
+  }
+
+  void _toggleItem(ParsedContentItem item, bool value) {
+    setState(() {
+      _items = _items
+          .map(
+            (current) => current.id == item.id
+                ? current.copyWith(
+                    isEnabled: value,
+                    metadata: {
+                      ...current.metadata,
+                      'preview_reviewed': true,
+                    },
+                  )
+                : current,
+          )
+          .toList(growable: true)
+        ..sort((left, right) => left.sourceIndex.compareTo(right.sourceIndex));
+      _records = _records
+          .map(
+            (record) => record.sourceItemIds.length == 1 &&
+                    record.sourceItemIds.contains(item.id)
+                ? record.copyWith(
+                    isEnabled: value,
+                    metadata: {
+                      ...record.metadata,
+                      'preview_reviewed': true,
+                    },
+                  )
+                : record,
+          )
+          .toList(growable: true)
+        ..sort((left, right) => left.sourceIndex.compareTo(right.sourceIndex));
+      _refreshGeneratedCandidates();
+    });
+  }
+
+  Future<void> _editItem(ParsedContentItem item) async {
+    final titleController = TextEditingController(text: item.title);
+    final contentController = TextEditingController(text: item.content);
+    String? validationMessage;
+    ParsedContentItem? updatedItem;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (context) {
+        final theme = Theme.of(context);
+        final viewInsets = MediaQuery.of(context).viewInsets;
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            return SafeArea(
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(16, 8, 16, 16 + viewInsets.bottom),
+                child: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Refine ${item.type.label}',
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Adjust the parsed line before keeping it in the preview.',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                      const SizedBox(height: 16),
+                      if (item.canEditTitle) ...[
+                        _RecordField(
+                          controller: titleController,
+                          label: 'Title',
+                          hint: 'Enter the title',
+                        ),
+                        const SizedBox(height: 12),
+                      ],
+                      if (item.canEditContent)
+                        _RecordField(
+                          controller: contentController,
+                          label: 'Content',
+                          hint: 'Enter the source-based content',
+                          minLines: 3,
+                          maxLines: 6,
+                        ),
+                      if (validationMessage != null) ...[
+                        const SizedBox(height: 12),
+                        Text(
+                          validationMessage!,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.error,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 16),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton(
+                              onPressed: () => Navigator.of(context).pop(),
+                              child: const Text('Cancel'),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: FilledButton(
+                              onPressed: () {
+                                final nextTitle = item.canEditTitle
+                                    ? titleController.text.trim()
+                                    : item.title;
+                                final nextContent = item.canEditContent
+                                    ? contentController.text.trim()
+                                    : item.content;
+                                if ((item.canEditTitle && nextTitle.isEmpty) ||
+                                    (item.canEditContent &&
+                                        nextContent.isEmpty)) {
+                                  setSheetState(() {
+                                    validationMessage =
+                                        'Please complete the editable fields.';
+                                  });
+                                  return;
+                                }
+                                updatedItem = item.copyWith(
+                                  title: nextTitle,
+                                  content: nextContent,
+                                  metadata: {
+                                    ...item.metadata,
+                                    'preview_edited': true,
+                                  },
+                                );
+                                Navigator.of(context).pop();
+                              },
+                              child: const Text('Save'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+
+    titleController.dispose();
+    contentController.dispose();
+
+    final nextItem = updatedItem;
+    if (nextItem == null || !mounted) {
+      return;
+    }
+
+    setState(() {
+      _items = _items
+          .map((current) => current.id == nextItem.id ? nextItem : current)
+          .toList(growable: true)
+        ..sort((left, right) => left.sourceIndex.compareTo(right.sourceIndex));
+      _refreshGeneratedCandidates();
+    });
+  }
 
   Future<void> _removeStructuredRecord(StructuredQuizRecord record) async {
     final confirm = await showDialog<bool>(
@@ -1497,7 +2169,10 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
       _records = _records
           .where((current) => current.id != record.id)
           .toList(growable: true);
-      _generatedCandidates = _buildGeneratedCandidates(_currentPreview);
+      final regenerated = _buildGeneratedCandidates(_currentPreview);
+      _generatedCandidates = _mergeGeneratedCandidatesAfterRecordUpdate(
+        regenerated,
+      );
     });
   }
 
@@ -1506,21 +2181,23 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
     final contentController = TextEditingController(text: record.content);
     final listController = TextEditingController(
       text: switch (record.type) {
+        StructuredRecordType.formulaExplanation =>
+          '${record.fields['explanation'] ?? ''}'.trim(),
         StructuredRecordType.categoryItems ||
         StructuredRecordType.processSteps =>
-          (((record.fields['items'] as List?) ??
-                      (record.fields['steps'] as List?)) ??
-                  const <Object?>[])
+          ((_safeObjectList(record.fields['items']).isNotEmpty
+                      ? _safeObjectList(record.fields['items'])
+                      : _safeObjectList(record.fields['steps'])))
               .map((value) => '$value'.trim())
               .where((value) => value.isNotEmpty)
               .join('\n'),
         StructuredRecordType.promptKeyPoints =>
-          ((record.fields['key_points'] as List?) ?? const <Object?>[])
+          _safeObjectList(record.fields['key_points'])
               .map((value) => '$value'.trim())
               .where((value) => value.isNotEmpty)
               .join('\n'),
         StructuredRecordType.matchingPairs =>
-          ((record.fields['pairs'] as List?) ?? const <Object?>[])
+          _safeObjectList(record.fields['pairs'])
               .whereType<Map>()
               .map(
                 (pair) =>
@@ -1531,7 +2208,7 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
         _ => '',
       },
     );
-    var truthValue = record.fields['truth_value'] as bool? ?? true;
+    var truthValue = _safeBoolValue(record.fields['truth_value'], fallback: true);
     String? validationMessage;
     StructuredQuizRecord? updatedRecord;
 
@@ -1588,6 +2265,8 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
                         StructuredRecordType.termDefinition ||
                         StructuredRecordType.acronymMeaning ||
                         StructuredRecordType.conceptExplanation ||
+                        StructuredRecordType.variableMeaning ||
+                        StructuredRecordType.exampleConcept ||
                         StructuredRecordType.functionPurpose ||
                         StructuredRecordType.compareContrast ||
                         StructuredRecordType.causeEffect => [
@@ -1603,6 +2282,44 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
                             label: _contentLabelForRecord(record.type),
                             hint:
                                 'Enter the ${_contentLabelForRecord(record.type).toLowerCase()}',
+                            minLines: 3,
+                            maxLines: 6,
+                          ),
+                        ],
+                        StructuredRecordType.formulaExplanation => [
+                          _RecordField(
+                            controller: titleController,
+                            label: _titleLabelForRecord(record.type),
+                            hint: 'Enter the concept',
+                          ),
+                          const SizedBox(height: 12),
+                          _RecordField(
+                            controller: contentController,
+                            label: _contentLabelForRecord(record.type),
+                            hint: 'Enter the exact formula',
+                            minLines: 2,
+                            maxLines: 4,
+                          ),
+                          const SizedBox(height: 12),
+                          _RecordField(
+                            controller: listController,
+                            label: _listLabelForRecord(record.type),
+                            hint: _listHintForRecord(record.type),
+                            minLines: 3,
+                            maxLines: 6,
+                          ),
+                        ],
+                        StructuredRecordType.theoremRuleStatement => [
+                          _RecordField(
+                            controller: titleController,
+                            label: _titleLabelForRecord(record.type),
+                            hint: 'Enter the theorem or rule title',
+                          ),
+                          const SizedBox(height: 12),
+                          _RecordField(
+                            controller: contentController,
+                            label: _contentLabelForRecord(record.type),
+                            hint: 'Enter the exact statement',
                             minLines: 3,
                             maxLines: 6,
                           ),
@@ -1767,7 +2484,10 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
             ..sort(
               (left, right) => left.sourceIndex.compareTo(right.sourceIndex),
             );
-      _generatedCandidates = _buildGeneratedCandidates(_currentPreview);
+      final regenerated = _buildGeneratedCandidates(_currentPreview);
+      _generatedCandidates = _mergeGeneratedCandidatesAfterRecordUpdate(
+        regenerated,
+      );
     });
   }
 
@@ -1782,6 +2502,8 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
       case StructuredRecordType.termDefinition:
       case StructuredRecordType.acronymMeaning:
       case StructuredRecordType.conceptExplanation:
+      case StructuredRecordType.variableMeaning:
+      case StructuredRecordType.exampleConcept:
       case StructuredRecordType.functionPurpose:
       case StructuredRecordType.compareContrast:
       case StructuredRecordType.causeEffect:
@@ -1803,12 +2525,60 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
               'concept': title,
               'explanation': content,
             },
+            if (original.type == StructuredRecordType.variableMeaning) ...{
+              'variable': title,
+              'variable_symbol': title,
+              'meaning': content,
+            },
+            if (original.type == StructuredRecordType.exampleConcept) ...{
+              'concept': title,
+              'example': content,
+            },
             if (original.type == StructuredRecordType.functionPurpose ||
                 original.type == StructuredRecordType.compareContrast ||
                 original.type == StructuredRecordType.causeEffect) ...{
               'statement': content,
               'primary_term': title,
             },
+          },
+          metadata: {...original.metadata, 'preview_edited': true},
+        );
+      case StructuredRecordType.formulaExplanation:
+        final explanation = listValue.trim();
+        if (title.isEmpty || content.isEmpty) {
+          return null;
+        }
+        return original.copyWith(
+          title: title,
+          content: content,
+          fields: {
+            ...original.fields,
+            'term': title,
+            'definition': content,
+            'concept': title,
+            'formula': content,
+            'formula_expression': content,
+            'explanation': explanation,
+          },
+          metadata: {
+            ...original.metadata,
+            'preview_edited': true,
+            'exact_mode_recommended': true,
+          },
+        );
+      case StructuredRecordType.theoremRuleStatement:
+        if (title.isEmpty || content.isEmpty) {
+          return null;
+        }
+        return original.copyWith(
+          title: title,
+          content: content,
+          fields: {
+            ...original.fields,
+            'theorem': title,
+            'academic_title': title,
+            'statement': content,
+            'primary_term': title,
           },
           metadata: {...original.metadata, 'preview_edited': true},
         );
@@ -1928,6 +2698,7 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
     final screenWidth = MediaQuery.sizeOf(context).width;
 
     return Scaffold(
+      resizeToAvoidBottomInset: false,
       appBar: AppBar(title: const Text('Smart Quiz Preview')),
       bottomNavigationBar: SafeArea(
         minimum: EdgeInsets.zero,
@@ -1964,6 +2735,8 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
       ),
       body: SafeArea(
         child: SingleChildScrollView(
+          controller: _contentScrollController,
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
           padding: EdgeInsets.zero,
           child: AppPageFrame(
             child: Column(
@@ -1971,13 +2744,91 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
               children: [
                 _buildSummaryCard(theme, scheme, preview),
                 const SizedBox(height: 16),
+                _buildTopicGroupsCard(theme, scheme, preview),
+                const SizedBox(height: 16),
                 _buildStructuredRecordsCard(theme, scheme, preview),
                 const SizedBox(height: 16),
                 _buildGeneratedQuizCard(theme, scheme),
+                const SizedBox(height: 112),
               ],
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildTopicGroupsCard(
+    ThemeData theme,
+    ColorScheme scheme,
+    SmartQuizPreview preview,
+  ) {
+    final confirmedCount = _groups.where((group) => group.isConfirmed).length;
+    final needsReviewCount = _groups.length - confirmedCount;
+    return AppSectionCard(
+      accentColor: scheme.tertiary,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          AppSectionHeader(
+            eyebrow: 'Topic review',
+            title: 'Topic Groups',
+            description:
+                'Confirm section boundaries before final quiz generation.',
+            icon: Icons.topic_rounded,
+            accentColor: scheme.tertiary,
+          ),
+          const SizedBox(height: 16),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              _PreviewStatChip(
+                icon: Icons.topic_rounded,
+                label: 'Detected groups',
+                value: '${_groups.length}',
+              ),
+              _PreviewStatChip(
+                icon: Icons.verified_rounded,
+                label: 'Confirmed',
+                value: '$confirmedCount',
+              ),
+              _PreviewStatChip(
+                icon: Icons.pending_actions_rounded,
+                label: 'Needs review',
+                value: '$needsReviewCount',
+              ),
+              _PreviewStatChip(
+                icon: Icons.find_in_page_rounded,
+                label: 'Uncovered useful',
+                value: '${preview.coverage.uncoveredUsefulCandidateCount}',
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          if (_groups.isEmpty)
+            const _PreviewEmptyCard(
+              icon: Icons.topic_rounded,
+              message:
+                  'No topic groups were detected yet. Structured records are still available for review below.',
+            )
+          else
+            Column(
+              children: _groups
+                  .asMap()
+                  .entries
+                  .map((entry) {
+                    final group = entry.value;
+                    return Padding(
+                      padding: EdgeInsets.only(
+                        bottom: entry.key == _groups.length - 1 ? 0 : 10,
+                      ),
+                      child: _buildGroupCard(theme, scheme, group),
+                    );
+                  })
+                  .toList(growable: false),
+            ),
+        ],
       ),
     );
   }
@@ -1995,6 +2846,7 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           AppSectionHeader(
+            key: const ValueKey<String>('smart-preview-summary-header'),
             eyebrow: 'Smart Quiz Generator',
             title: 'Review structure',
             description: 'Review records first, then confirm the quiz items.',
@@ -2166,6 +3018,63 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
               message:
                   'No ${_quizTypeLabel(_selectedRecordQuizTypeFilter!)} records are available.',
             )
+          else if (_selectedRecordQuizTypeFilter == null)
+            Builder(
+              builder: (context) {
+                final groupedRecords = _recordsGroupedByType;
+                final sections = _availableRecordQuizTypeFilters
+                    .where(
+                      (type) =>
+                          (groupedRecords[type] ??
+                                  const <StructuredQuizRecord>[])
+                              .isNotEmpty,
+                    )
+                    .toList(growable: false);
+                if (sections.isEmpty) {
+                  return Column(
+                    children: _filteredRecords
+                        .asMap()
+                        .entries
+                        .map((entry) {
+                          final record = entry.value;
+                          return Padding(
+                            padding: EdgeInsets.only(
+                              bottom: entry.key == _filteredRecords.length - 1
+                                  ? 0
+                                  : 10,
+                            ),
+                            child: _StructuredRecordCard(
+                              key: ValueKey<String>(
+                                'structured-record-${record.id}',
+                              ),
+                              record: record,
+                              icon: _iconForRecordType(record.type),
+                              onEdit: () => _editStructuredRecord(record),
+                              onDelete: () => _removeStructuredRecord(record),
+                              quizTypeLabelBuilder: _quizTypeLabel,
+                            ),
+                          );
+                        })
+                        .toList(growable: false),
+                  );
+                }
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final type in sections)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 14),
+                        child: _buildRecordTypeSection(
+                          theme,
+                          scheme,
+                          type,
+                          groupedRecords[type]!,
+                        ),
+                      ),
+                  ],
+                );
+              },
+            )
           else
             Column(
               children: _filteredRecords
@@ -2196,7 +3105,57 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
     );
   }
 
+  Widget _buildRecordTypeSection(
+    ThemeData theme,
+    ColorScheme scheme,
+    QuizType type,
+    List<StructuredQuizRecord> records,
+  ) {
+    return Column(
+      key: ValueKey<String>('record-section-${type.id}'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Icon(_iconForQuizType(type), size: 18, color: scheme.primary),
+            const SizedBox(width: 8),
+            Text(
+              '${_quizTypeLabel(type)} (${records.length})',
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Column(
+          children: records
+              .asMap()
+              .entries
+              .map((entry) {
+                final record = entry.value;
+                return Padding(
+                  padding: EdgeInsets.only(
+                    bottom: entry.key == records.length - 1 ? 0 : 10,
+                  ),
+                  child: _StructuredRecordCard(
+                    key: ValueKey<String>('structured-record-${record.id}'),
+                    record: record,
+                    icon: _iconForRecordType(record.type),
+                    onEdit: () => _editStructuredRecord(record),
+                    onDelete: () => _removeStructuredRecord(record),
+                    quizTypeLabelBuilder: _quizTypeLabel,
+                  ),
+                );
+              })
+              .toList(growable: false),
+        ),
+      ],
+    );
+  }
+
   Widget _buildGeneratedQuizCard(ThemeData theme, ColorScheme scheme) {
+    final groupedCandidates = _candidatesGroupedByType;
     return AppSectionCard(
       accentColor: scheme.secondary,
       child: Column(
@@ -2241,7 +3200,13 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
             ],
           ),
           const SizedBox(height: 16),
-          if (_generatedCandidates.isEmpty)
+          if (_generatedCandidates.isEmpty && _selectedQuizTypeFilter != null)
+            _PreviewEmptyCard(
+              icon: _iconForQuizType(_selectedQuizTypeFilter!),
+              message:
+                  'No ${_quizTypeLabel(_selectedQuizTypeFilter!)} items are available from the current structure.',
+            )
+          else if (_generatedCandidates.isEmpty)
             const _PreviewEmptyCard(
               icon: Icons.quiz_rounded,
               message:
@@ -2253,6 +3218,24 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
               icon: _iconForQuizType(_selectedQuizTypeFilter!),
               message:
                   'No ${_quizTypeLabel(_selectedQuizTypeFilter!)} items are available from the current structure.',
+            )
+          else if (_selectedQuizTypeFilter == null)
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final type in _availableQuizTypeFilters)
+                  if ((groupedCandidates[type] ?? const <SmartQuizCandidate>[])
+                      .isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 14),
+                      child: _buildCandidateTypeSection(
+                        theme,
+                        scheme,
+                        type,
+                        groupedCandidates[type]!,
+                      ),
+                    ),
+              ],
             )
           else
             Column(
@@ -2291,6 +3274,59 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
     );
   }
 
+  Widget _buildCandidateTypeSection(
+    ThemeData theme,
+    ColorScheme scheme,
+    QuizType type,
+    List<SmartQuizCandidate> items,
+  ) {
+    return Column(
+      key: ValueKey<String>('candidate-section-${type.id}'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Icon(_iconForQuizType(type), size: 18, color: scheme.primary),
+            const SizedBox(width: 8),
+            Text(
+              '${_quizTypeLabel(type)} (${items.length})',
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Column(
+          children: items
+              .asMap()
+              .entries
+              .map((entry) {
+                final candidate = entry.value;
+                return Padding(
+                  padding: EdgeInsets.only(
+                    bottom: entry.key == items.length - 1 ? 0 : 10,
+                  ),
+                  child: _GeneratedQuizCandidateCard(
+                    key: ValueKey<String>(
+                      'generated-candidate-${candidate.id}',
+                    ),
+                    index: entry.key + 1,
+                    candidate: candidate,
+                    type: type,
+                    typeLabel: _quizTypeLabel(type),
+                    icon: _iconForQuizType(type),
+                    onEdit: () => _editGeneratedCandidate(candidate),
+                    onDelete: () => _removeGeneratedCandidate(candidate),
+                  ),
+                );
+              })
+              .toList(growable: false),
+        ),
+      ],
+    );
+  }
+
   // ignore: unused_element
   Widget _buildGroupCard(
     ThemeData theme,
@@ -2298,10 +3334,17 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
     TopicGroup group,
   ) {
     final groupItems = _itemsForGroup(group.id);
+    final groupRecords = _recordsForGroup(group);
     return Card(
+      key: ValueKey<String>('topic-group-${group.id}'),
       margin: const EdgeInsets.only(bottom: 10),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(_cardRadius),
+        side: BorderSide(
+          color: group.isConfirmed
+              ? scheme.outlineVariant
+              : scheme.tertiary.withValues(alpha: 0.32),
+        ),
       ),
       child: Padding(
         padding: const EdgeInsets.all(14),
@@ -2320,6 +3363,13 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
                   ),
                   const SizedBox(height: 4),
                   Text(
+                    '${groupRecords.length} structured records',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
                     '${groupItems.length} active items • ${_confidenceLabel(group.confidence)}',
                     style: theme.textTheme.bodySmall,
                   ),
@@ -2327,11 +3377,13 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
               ),
             ),
             IconButton(
+              key: ValueKey<String>('group-edit-${group.id}'),
               tooltip: 'Rename group',
               onPressed: () => _editGroup(group),
               icon: const Icon(Icons.edit_outlined),
             ),
             Switch.adaptive(
+              key: ValueKey<String>('group-toggle-${group.id}'),
               value: group.isConfirmed,
               onChanged: (value) => _toggleGroup(group, value),
             ),
@@ -2485,19 +3537,39 @@ class _StructuredRecordCard extends StatelessWidget {
 
   String get _bodyPreview {
     switch (record.type) {
+      case StructuredRecordType.formulaExplanation:
+        final formula =
+            '${record.fields['formula_expression'] ?? record.fields['formula'] ?? record.content}'
+                .trim();
+        final explanation = '${record.fields['explanation'] ?? ''}'.trim();
+        return explanation.isEmpty ? formula : '$formula\n$explanation';
+      case StructuredRecordType.variableMeaning:
+        final meaning =
+            '${record.fields['meaning'] ?? record.fields['definition'] ?? record.content}'
+                .trim();
+        final units = '${record.fields['units'] ?? ''}'.trim();
+        return units.isEmpty ? meaning : '$meaning ($units)';
+      case StructuredRecordType.theoremRuleStatement:
+        return '${record.fields['statement'] ?? record.content}'.trim();
+      case StructuredRecordType.exampleConcept:
+        final example =
+            '${record.fields['example'] ?? record.fields['definition'] ?? record.content}'
+                .trim();
+        return example;
       case StructuredRecordType.categoryItems:
       case StructuredRecordType.processSteps:
+        final explicitItems = _safeObjectList(record.fields['items']);
         final items =
-            (((record.fields['items'] as List?) ??
-                        (record.fields['steps'] as List?)) ??
-                    const <Object?>[])
+            (explicitItems.isNotEmpty
+                    ? explicitItems
+                    : _safeObjectList(record.fields['steps']))
                 .map((value) => '$value'.trim())
                 .where((value) => value.isNotEmpty)
                 .take(4)
                 .toList(growable: false);
         return items.join(', ');
       case StructuredRecordType.matchingPairs:
-        final pairs = ((record.fields['pairs'] as List?) ?? const <Object?>[])
+        final pairs = _safeObjectList(record.fields['pairs'])
             .whereType<Map>()
             .map(
               (pair) =>
@@ -2928,15 +4000,21 @@ class _GeneratedQuizCandidateCard extends StatelessWidget {
         );
         break;
       case QuizType.flashcard:
-        final front =
-            (candidate.answerPayload['flashcard_front'] as String?)?.trim() ??
-            candidate.question.trim();
-        final back =
-            (candidate.answerPayload['flashcard_back'] as String?)?.trim() ??
-            (candidate.correctIndex >= 0 &&
+        final frontPayload = _safeTextValue(
+          candidate.answerPayload['flashcard_front'],
+        );
+        final front = frontPayload.isEmpty
+            ? candidate.question.trim()
+            : frontPayload;
+        final backPayload = _safeTextValue(
+          candidate.answerPayload['flashcard_back'],
+        );
+        final back = backPayload.isEmpty
+            ? (candidate.correctIndex >= 0 &&
                     candidate.correctIndex < candidate.options.length
                 ? candidate.options[candidate.correctIndex].trim()
-                : '');
+                : '')
+            : backPayload;
         body = Row(
           children: [
             Expanded(
@@ -3024,13 +4102,19 @@ class _GeneratedQuizCandidateCard extends StatelessWidget {
         break;
       case QuizType.evaluation:
         final reference =
-            (candidate.answerPayload['reference_answer'] as String?)?.trim() ??
-            (candidate.answerPayload['expected_answer'] as String?)?.trim() ??
-            (candidate.answerPayload['sample_answer'] as String?)?.trim() ??
-            (candidate.correctIndex >= 0 &&
-                    candidate.correctIndex < candidate.options.length
-                ? candidate.options[candidate.correctIndex].trim()
-                : '');
+          _safeTextValue(candidate.answerPayload['reference_answer'])
+            .isNotEmpty
+          ? _safeTextValue(candidate.answerPayload['reference_answer'])
+          : _safeTextValue(candidate.answerPayload['expected_answer'])
+                .isNotEmpty
+          ? _safeTextValue(candidate.answerPayload['expected_answer'])
+          : _safeTextValue(candidate.answerPayload['sample_answer'])
+                .isNotEmpty
+          ? _safeTextValue(candidate.answerPayload['sample_answer'])
+          : (candidate.correctIndex >= 0 &&
+              candidate.correctIndex < candidate.options.length
+            ? candidate.options[candidate.correctIndex].trim()
+            : '');
         body = Container(
           width: double.infinity,
           padding: const EdgeInsets.all(14),

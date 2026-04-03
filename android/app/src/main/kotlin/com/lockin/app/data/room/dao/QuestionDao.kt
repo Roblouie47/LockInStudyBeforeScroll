@@ -71,6 +71,12 @@ interface QuestionDao {
             tracePayload: String?
         ): Int
 
+        @Query("SELECT COUNT(*) FROM Questions WHERE note_id = :noteId")
+        suspend fun countByNoteId(noteId: Int): Int
+
+        @Query("UPDATE Questions SET note_id = :newNoteId WHERE note_id = :oldNoteId")
+        suspend fun reassignNoteId(oldNoteId: Int, newNoteId: Int): Int
+
         @Query("UPDATE Questions SET source_file = :newFileName WHERE source_file = :oldFileName")
         suspend fun renameSourceFile(oldFileName: String, newFileName: String): Int
 }

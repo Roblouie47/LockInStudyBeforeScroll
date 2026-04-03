@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'model/application_category.dart';
@@ -14,6 +15,12 @@ class DeviceApps {
       MethodChannel('g123k/device_apps');
   static const EventChannel _eventChannel =
       EventChannel('g123k/device_apps_events');
+
+  static void _debugLog(Object message) {
+    if (kDebugMode) {
+      debugPrint('$message');
+    }
+  }
 
   /// List installed applications on the device
   /// [includeSystemApps] will also include system apps (or pre-installed) like
@@ -44,9 +51,9 @@ class DeviceApps {
               list.add(Application._(app));
             } catch (e, trace) {
               if (e is AssertionError) {
-                print('[DeviceApps] Unable to add the following app: $app');
+                _debugLog('[DeviceApps] Unable to add the following app: $app');
               } else {
-                print('[DeviceApps] $e $trace');
+                _debugLog('[DeviceApps] $e $trace');
               }
             }
           }
@@ -56,7 +63,7 @@ class DeviceApps {
         return List<Application>.empty();
       }
     } catch (err) {
-      print(err);
+      _debugLog(err);
       return List<Application>.empty();
     }
   }
@@ -84,7 +91,7 @@ class DeviceApps {
         return null;
       }
     } catch (err) {
-      print(err);
+      _debugLog(err);
       return null;
     }
   }

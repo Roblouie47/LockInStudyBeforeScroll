@@ -1,0 +1,1160 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:lockin_study_before_scroll/core/models/quiz_type.dart';
+import 'package:lockin_study_before_scroll/core/services/locked_app_quiz_service.dart';
+import 'package:lockin_study_before_scroll/core/services/sync_queue_service.dart';
+import 'package:lockin_study_before_scroll/features/quiz/presentation/quiz_unlock_screen.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  const nativeChannel = MethodChannel('lockin/native');
+  const packageName = 'com.example.progression.regression';
+  const fullSetPackageName = 'com.example.progression.fullset';
+  const thresholdSeparateFinalPackageName =
+      'com.example.progression.threshold_separate_final';
+  const sevenItemsTwoCorrectPackageName =
+      'com.example.progression.seven_items_two_correct';
+  const sharedPoolPackageA = 'com.example.progression.shared_pool_a';
+  const sharedPoolPackageB = 'com.example.progression.shared_pool_b';
+  const allSourceSharedPackageA = 'com.example.progression.all_source_shared_a';
+  const allSourceSharedPackageB = 'com.example.progression.all_source_shared_b';
+  const sharedNumberingPackageA = 'com.example.progression.shared_numbering_a';
+  const sharedNumberingPackageB = 'com.example.progression.shared_numbering_b';
+  const isolatedSourcePackageA = 'com.example.progression.isolated_source_a';
+  const isolatedSourcePackageB = 'com.example.progression.isolated_source_b';
+
+  setUp(() {
+    final config = LockedAppQuizConfig(
+      requiredCorrectAnswers: 2,
+      relockIntervalMinutes: 5,
+      quizTypeIds: const <String>[
+        'true_false',
+        'identification',
+        'evaluation',
+        'matching',
+      ],
+      sourceFileNames: const <String>['lesson-a'],
+      questionCountByType: const <QuizType, int>{
+        QuizType.trueFalse: 3,
+        QuizType.identification: 5,
+        QuizType.evaluation: 1,
+        QuizType.matching: 1,
+      },
+    );
+
+    final fullSetConfig = LockedAppQuizConfig(
+      requiredCorrectAnswers: 1,
+      relockIntervalMinutes: 5,
+      quizTypeIds: const <String>['true_false'],
+      sourceFileNames: const <String>['lesson-a'],
+      questionCountByType: const <QuizType, int>{QuizType.trueFalse: 2},
+    );
+
+    final thresholdSeparateFinalConfig = LockedAppQuizConfig(
+      requiredCorrectAnswers: 2,
+      relockIntervalMinutes: 5,
+      quizTypeIds: const <String>['true_false'],
+      sourceFileNames: const <String>['lesson-a'],
+      questionCountByType: const <QuizType, int>{QuizType.trueFalse: 3},
+    );
+
+    final sevenItemsTwoCorrectConfig = LockedAppQuizConfig(
+      requiredCorrectAnswers: 2,
+      relockIntervalMinutes: 5,
+      quizTypeIds: const <String>['true_false'],
+      sourceFileNames: const <String>['lesson-a'],
+      questionCountByType: const <QuizType, int>{QuizType.trueFalse: 7},
+    );
+
+    final sharedPoolConfig = LockedAppQuizConfig(
+      requiredCorrectAnswers: 1,
+      relockIntervalMinutes: 5,
+      quizTypeIds: const <String>['true_false'],
+      sourceFileNames: const <String>['lesson-a'],
+      questionCountByType: const <QuizType, int>{QuizType.trueFalse: 2},
+    );
+
+    final isolatedSourceAConfig = LockedAppQuizConfig(
+      requiredCorrectAnswers: 1,
+      relockIntervalMinutes: 5,
+      quizTypeIds: const <String>['true_false'],
+      sourceFileNames: const <String>['lesson-a'],
+      questionCountByType: const <QuizType, int>{QuizType.trueFalse: 3},
+    );
+
+    final isolatedSourceBConfig = LockedAppQuizConfig(
+      requiredCorrectAnswers: 1,
+      relockIntervalMinutes: 5,
+      quizTypeIds: const <String>['true_false'],
+      sourceFileNames: const <String>['lesson-b'],
+      questionCountByType: const <QuizType, int>{QuizType.trueFalse: 3},
+    );
+
+    final allSourceSharedConfig = LockedAppQuizConfig(
+      requiredCorrectAnswers: 1,
+      relockIntervalMinutes: 5,
+      quizTypeIds: const <String>['true_false'],
+      sourceFileNames: const <String>[],
+      questionCountByType: const <QuizType, int>{QuizType.trueFalse: 2},
+    );
+
+    final sharedNumberingConfig = LockedAppQuizConfig(
+      requiredCorrectAnswers: 4,
+      relockIntervalMinutes: 5,
+      quizTypeIds: const <String>['true_false'],
+      sourceFileNames: const <String>['lesson-a'],
+      questionCountByType: const <QuizType, int>{QuizType.trueFalse: 3},
+    );
+
+    SharedPreferences.setMockInitialValues({
+      LockedAppQuizService.configPrefsKey: jsonEncode(<String, Object?>{
+        packageName: config.toMap(),
+        fullSetPackageName: fullSetConfig.toMap(),
+        thresholdSeparateFinalPackageName: thresholdSeparateFinalConfig.toMap(),
+        sevenItemsTwoCorrectPackageName: sevenItemsTwoCorrectConfig.toMap(),
+        sharedPoolPackageA: sharedPoolConfig.toMap(),
+        sharedPoolPackageB: sharedPoolConfig.toMap(),
+        allSourceSharedPackageA: allSourceSharedConfig.toMap(),
+        allSourceSharedPackageB: allSourceSharedConfig.toMap(),
+        sharedNumberingPackageA: sharedNumberingConfig.toMap(),
+        sharedNumberingPackageB: sharedNumberingConfig.toMap(),
+        isolatedSourcePackageA: isolatedSourceAConfig.toMap(),
+        isolatedSourcePackageB: isolatedSourceBConfig.toMap(),
+      }),
+    });
+  });
+
+  tearDown(() async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(nativeChannel, null);
+    SharedPreferences.setMockInitialValues({});
+  });
+
+  testWidgets(
+    'unlock threshold is 2 while configured pool remains 10 and next session continues with remaining items',
+    (tester) async {
+      tester.view.physicalSize = const Size(1080, 2200);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      var temporaryUnlockCalls = 0;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(nativeChannel, (call) async {
+            switch (call.method) {
+              case 'getStudyFiles':
+                return <Map<String, Object?>>[
+                  _studyFileRow(id: 1, name: 'lesson-a'),
+                ];
+              case 'getQuestionsBySourceFile':
+                return _lockedQuestionRows();
+              case 'recordStudyStat':
+              case 'recordStudyAttempt':
+              case 'recordQuizSessionDuration':
+                return null;
+              case 'setTemporaryUnlock':
+                temporaryUnlockCalls += 1;
+                return null;
+              case 'launchAppByPackage':
+              case 'moveTaskToBack':
+                return false;
+              default:
+                return null;
+            }
+          });
+
+      await tester.pumpWidget(
+        const MaterialApp(home: _LockedQuizHost(packageName: packageName)),
+      );
+
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey<String>('open-locked-quiz')));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Question 1/10'), findsOneWidget);
+      expect(find.textContaining('Progress: 0/10'), findsOneWidget);
+
+      final firstTrueButton = find.widgetWithText(FilledButton, 'True').first;
+      await tester.ensureVisible(firstTrueButton);
+      await tester.tap(firstTrueButton);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 700));
+
+      expect(find.textContaining('Question 2/10'), findsOneWidget);
+      expect(find.textContaining('Progress: 1/10'), findsOneWidget);
+
+      final secondTrueButton = find.widgetWithText(FilledButton, 'True').first;
+      await tester.ensureVisible(secondTrueButton);
+      await tester.tap(secondTrueButton);
+      await tester.pump();
+      await tester.pumpAndSettle();
+
+      expect(temporaryUnlockCalls, 1);
+      expect(find.textContaining('Last result: true'), findsOneWidget);
+
+      final savedConfig = await LockedAppQuizService.loadConfig(packageName);
+      expect(savedConfig.requiredCorrectAnswers, 2);
+      expect(savedConfig.totalItemCount, 10);
+      expect(savedConfig.itemCountFor(QuizType.trueFalse), 3);
+      expect(savedConfig.itemCountFor(QuizType.identification), 5);
+      expect(savedConfig.itemCountFor(QuizType.evaluation), 1);
+      expect(savedConfig.itemCountFor(QuizType.matching), 1);
+
+      final progress = await LockedAppQuizService.loadProgress(packageName);
+      expect(progress.masteredQuestionKeys.length, 2);
+
+      await tester.tap(find.byKey(const ValueKey<String>('open-locked-quiz')));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Question 1/8'), findsOneWidget);
+      expect(find.textContaining('Progress: 2/10'), findsOneWidget);
+
+      await tester.pump(const Duration(milliseconds: 3000));
+      await tester.pumpAndSettle();
+
+      await SyncQueueService.instance.clearQueueForTesting();
+    },
+  );
+
+  testWidgets(
+    'shows final full-set score sheet when configured locked pool is fully completed',
+    (tester) async {
+      tester.view.physicalSize = const Size(1080, 2200);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      var temporaryUnlockCalls = 0;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(nativeChannel, (call) async {
+            switch (call.method) {
+              case 'getStudyFiles':
+                return <Map<String, Object?>>[
+                  _studyFileRow(id: 1, name: 'lesson-a'),
+                ];
+              case 'getQuestionsBySourceFile':
+                return _lockedQuestionRows();
+              case 'recordStudyStat':
+              case 'recordStudyAttempt':
+              case 'recordQuizSessionDuration':
+                return null;
+              case 'setTemporaryUnlock':
+                temporaryUnlockCalls += 1;
+                return null;
+              case 'launchAppByPackage':
+              case 'moveTaskToBack':
+                return false;
+              default:
+                return null;
+            }
+          });
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: _LockedQuizHost(packageName: fullSetPackageName),
+        ),
+      );
+
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey<String>('open-locked-quiz')));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Question 1/2'), findsOneWidget);
+
+      final firstTrueButton = find.widgetWithText(FilledButton, 'True').first;
+      await tester.ensureVisible(firstTrueButton);
+      await tester.tap(firstTrueButton);
+      await tester.pump();
+      await tester.pumpAndSettle();
+
+      expect(temporaryUnlockCalls, 1);
+      expect(find.textContaining('Last result: true'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey<String>('open-locked-quiz')));
+      await tester.pumpAndSettle();
+
+      final secondTrueButton = find.widgetWithText(FilledButton, 'True').first;
+      await tester.ensureVisible(secondTrueButton);
+      await tester.tap(secondTrueButton);
+      await tester.pump();
+      await tester.pumpAndSettle();
+
+      expect(find.text('Quiz set completed'), findsOneWidget);
+      expect(find.text('Final score'), findsOneWidget);
+
+      final openAppButton = find.widgetWithText(FilledButton, 'Open App');
+      expect(openAppButton, findsOneWidget);
+      await tester.tap(openAppButton);
+      await tester.pumpAndSettle();
+
+      expect(temporaryUnlockCalls, 2);
+      expect(find.textContaining('Last result: true'), findsOneWidget);
+
+      await tester.pump(const Duration(milliseconds: 3000));
+      await tester.pumpAndSettle();
+
+      await SyncQueueService.instance.clearQueueForTesting();
+    },
+  );
+
+  testWidgets(
+    'Quiz Completed prompt asks for new items and Yes loads unused questions from existing quiz sets',
+    (tester) async {
+      tester.view.physicalSize = const Size(1080, 2200);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      var temporaryUnlockCalls = 0;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(nativeChannel, (call) async {
+            switch (call.method) {
+              case 'getStudyFiles':
+                return <Map<String, Object?>>[
+                  _studyFileRow(id: 1, name: 'lesson-a'),
+                ];
+              case 'getQuestionsBySourceFile':
+                return _lockedQuestionRows();
+              case 'recordStudyStat':
+              case 'recordStudyAttempt':
+              case 'recordQuizSessionDuration':
+                return null;
+              case 'setTemporaryUnlock':
+                temporaryUnlockCalls += 1;
+                return null;
+              case 'launchAppByPackage':
+              case 'moveTaskToBack':
+                return false;
+              default:
+                return null;
+            }
+          });
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: _LockedQuizHost(packageName: fullSetPackageName),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      Future<void> openLockedQuiz() async {
+        await tester.tap(
+          find.byKey(const ValueKey<String>('open-locked-quiz')),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> answerTrueAndExitIfNeeded() async {
+        final trueButton = find.widgetWithText(FilledButton, 'True').first;
+        await tester.ensureVisible(trueButton);
+        await tester.tap(trueButton);
+        await tester.pump();
+        await tester.pumpAndSettle();
+
+        final completionTitle = find.text('Quiz set completed');
+        if (completionTitle.evaluate().isNotEmpty) {
+          final openAppButton = find.widgetWithText(FilledButton, 'Open App');
+          expect(openAppButton, findsOneWidget);
+          await tester.tap(openAppButton);
+          await tester.pumpAndSettle();
+        }
+      }
+
+      await openLockedQuiz();
+      await answerTrueAndExitIfNeeded();
+
+      await openLockedQuiz();
+      await answerTrueAndExitIfNeeded();
+
+      await openLockedQuiz();
+      await answerTrueAndExitIfNeeded();
+
+      await openLockedQuiz();
+
+      expect(find.text('Quiz Completed'), findsOneWidget);
+      expect(find.text('Yes, Get New Quiz Items'), findsOneWidget);
+      expect(find.text('No, Finish'), findsOneWidget);
+
+      final beforeRequest = await LockedAppQuizService.loadProgress(
+        fullSetPackageName,
+      );
+      expect(beforeRequest.requestedNewQuizItems, isFalse);
+
+      await tester.tap(
+        find.widgetWithText(FilledButton, 'Yes, Get New Quiz Items'),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Question 1/'), findsOneWidget);
+      expect(find.textContaining('Progress: 3/10'), findsOneWidget);
+      expect(find.textContaining('Statement 1'), findsNothing);
+      expect(find.textContaining('Statement 2'), findsNothing);
+      expect(find.textContaining('Statement 3'), findsNothing);
+
+      final afterRequest = await LockedAppQuizService.loadProgress(
+        fullSetPackageName,
+      );
+      expect(afterRequest.requestedNewQuizItems, isTrue);
+      expect(afterRequest.newQuizItemsRequestCount, greaterThanOrEqualTo(1));
+
+      expect(temporaryUnlockCalls, greaterThanOrEqualTo(3));
+
+      await tester.pump(const Duration(milliseconds: 3000));
+      await tester.pumpAndSettle();
+
+      await SyncQueueService.instance.clearQueueForTesting();
+    },
+  );
+
+  testWidgets(
+    '7 total items with unlock threshold 2 unlocks early but only completes after all 7 items are exhausted',
+    (tester) async {
+      tester.view.physicalSize = const Size(1080, 2200);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      var temporaryUnlockCalls = 0;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(nativeChannel, (call) async {
+            switch (call.method) {
+              case 'getStudyFiles':
+                return <Map<String, Object?>>[
+                  _studyFileRow(id: 1, name: 'lesson-a'),
+                ];
+              case 'getQuestionsBySourceFile':
+                return _sevenTrueFalseQuestionRows();
+              case 'recordStudyStat':
+              case 'recordStudyAttempt':
+              case 'recordQuizSessionDuration':
+                return null;
+              case 'setTemporaryUnlock':
+                temporaryUnlockCalls += 1;
+                return null;
+              case 'launchAppByPackage':
+              case 'moveTaskToBack':
+                return false;
+              default:
+                return null;
+            }
+          });
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: _LockedQuizHost(packageName: sevenItemsTwoCorrectPackageName),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      Future<void> openLockedQuiz() async {
+        await tester.tap(
+          find.byKey(const ValueKey<String>('open-locked-quiz')),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> answerTrueOnce() async {
+        final trueButton = find.widgetWithText(FilledButton, 'True').first;
+        await tester.ensureVisible(trueButton);
+        await tester.tap(trueButton);
+        await tester.pump();
+        await tester.pumpAndSettle();
+      }
+
+      await openLockedQuiz();
+
+      expect(find.textContaining('Question 1/7'), findsOneWidget);
+      expect(find.textContaining('Progress: 0/7'), findsOneWidget);
+
+      await answerTrueOnce();
+      expect(temporaryUnlockCalls, 0);
+      expect(find.textContaining('Question 2/7'), findsOneWidget);
+      expect(find.textContaining('Progress: 1/7'), findsOneWidget);
+      expect(find.text('Quiz set completed'), findsNothing);
+      expect(find.text('Final score'), findsNothing);
+
+      await answerTrueOnce();
+      expect(temporaryUnlockCalls, 1);
+      expect(find.textContaining('Last result: true'), findsOneWidget);
+      expect(find.text('Quiz set completed'), findsNothing);
+      expect(find.text('Final score'), findsNothing);
+
+      await openLockedQuiz();
+      expect(find.textContaining('Question 1/5'), findsOneWidget);
+      expect(find.textContaining('Progress: 2/7'), findsOneWidget);
+      expect(find.text('Quiz set completed'), findsNothing);
+      expect(find.text('Final score'), findsNothing);
+
+      await answerTrueOnce();
+      await answerTrueOnce();
+      expect(temporaryUnlockCalls, 2);
+      expect(find.textContaining('Last result: true'), findsOneWidget);
+
+      await openLockedQuiz();
+      expect(find.textContaining('Question 1/3'), findsOneWidget);
+      expect(find.textContaining('Progress: 4/7'), findsOneWidget);
+
+      await answerTrueOnce();
+      await answerTrueOnce();
+      expect(temporaryUnlockCalls, 3);
+      expect(find.textContaining('Last result: true'), findsOneWidget);
+
+      await openLockedQuiz();
+      expect(find.textContaining('Question 1/1'), findsOneWidget);
+      expect(find.textContaining('Progress: 6/7'), findsOneWidget);
+
+      await answerTrueOnce();
+      expect(find.text('Quiz set completed'), findsOneWidget);
+      expect(find.text('Final score'), findsOneWidget);
+
+      final openAppButton = find.widgetWithText(FilledButton, 'Open App');
+      expect(openAppButton, findsOneWidget);
+      await tester.tap(openAppButton);
+      await tester.pumpAndSettle();
+
+      expect(temporaryUnlockCalls, 4);
+      expect(find.textContaining('Last result: true'), findsOneWidget);
+
+      await tester.pump(const Duration(milliseconds: 3000));
+      await tester.pumpAndSettle();
+
+      await SyncQueueService.instance.clearQueueForTesting();
+    },
+  );
+
+  testWidgets(
+    'shared locked quiz pool skips previously answered questions across different locked apps',
+    (tester) async {
+      tester.view.physicalSize = const Size(1080, 2200);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(nativeChannel, (call) async {
+            switch (call.method) {
+              case 'getStudyFiles':
+                return <Map<String, Object?>>[
+                  _studyFileRow(id: 1, name: 'lesson-a'),
+                ];
+              case 'getQuestionsBySourceFile':
+                return _lockedQuestionRows();
+              case 'recordStudyStat':
+              case 'recordStudyAttempt':
+              case 'recordQuizSessionDuration':
+                return null;
+              case 'setTemporaryUnlock':
+                return null;
+              case 'launchAppByPackage':
+              case 'moveTaskToBack':
+                return false;
+              default:
+                return null;
+            }
+          });
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: _LockedQuizHost(packageName: sharedPoolPackageA),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey<String>('open-locked-quiz')));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Progress: 0/10'), findsOneWidget);
+      final appAFirstTrue = find.widgetWithText(FilledButton, 'True').first;
+      await tester.ensureVisible(appAFirstTrue);
+      await tester.tap(appAFirstTrue);
+      await tester.pump();
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Last result: true'), findsOneWidget);
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: _LockedQuizHost(packageName: sharedPoolPackageB),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey<String>('open-locked-quiz')));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Progress: 1/10'), findsOneWidget);
+      expect(find.textContaining('Statement 1'), findsNothing);
+      expect(find.textContaining('Question 2/10'), findsOneWidget);
+
+      final appAProgress = await LockedAppQuizService.loadProgress(
+        sharedPoolPackageA,
+      );
+      final appBProgress = await LockedAppQuizService.loadProgress(
+        sharedPoolPackageB,
+      );
+      expect(appAProgress.attemptedQuestionKeys.length, 1);
+      expect(appBProgress.attemptedQuestionKeys, isEmpty);
+
+      await tester.pump(const Duration(milliseconds: 3000));
+      await tester.pumpAndSettle();
+
+      await SyncQueueService.instance.clearQueueForTesting();
+    },
+  );
+
+  testWidgets(
+    'different source-file pools stay independent across locked apps',
+    (tester) async {
+      tester.view.physicalSize = const Size(1080, 2200);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(nativeChannel, (call) async {
+            switch (call.method) {
+              case 'getStudyFiles':
+                return <Map<String, Object?>>[
+                  _studyFileRow(id: 1, name: 'lesson-a'),
+                  _studyFileRow(id: 2, name: 'lesson-b'),
+                ];
+              case 'getQuestionsBySourceFile':
+                final args = Map<String, Object?>.from(
+                  call.arguments as Map<dynamic, dynamic>,
+                );
+                final sourceFile = '${args['sourceFile'] ?? ''}'.trim();
+                if (sourceFile == 'lesson-b') {
+                  return _threeTrueFalseQuestionRowsForSource(
+                    sourceFile: 'lesson-b',
+                    labelPrefix: 'B',
+                  );
+                }
+                return _threeTrueFalseQuestionRowsForSource(
+                  sourceFile: 'lesson-a',
+                  labelPrefix: 'A',
+                );
+              case 'recordStudyStat':
+              case 'recordStudyAttempt':
+              case 'recordQuizSessionDuration':
+              case 'setTemporaryUnlock':
+                return null;
+              case 'launchAppByPackage':
+              case 'moveTaskToBack':
+                return false;
+              default:
+                return null;
+            }
+          });
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: _LockedQuizHost(packageName: isolatedSourcePackageA),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey<String>('open-locked-quiz')));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Progress: 0/3'), findsOneWidget);
+      final appAFirstTrue = find.widgetWithText(FilledButton, 'True').first;
+      await tester.ensureVisible(appAFirstTrue);
+      await tester.tap(appAFirstTrue);
+      await tester.pump();
+      await tester.pumpAndSettle();
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: _LockedQuizHost(packageName: isolatedSourcePackageB),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey<String>('open-locked-quiz')));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Progress: 0/3'), findsOneWidget);
+      expect(find.textContaining('B Statement 1'), findsOneWidget);
+      expect(find.textContaining('A Statement 1'), findsNothing);
+
+      await tester.pump(const Duration(milliseconds: 3000));
+      await tester.pumpAndSettle();
+
+      await SyncQueueService.instance.clearQueueForTesting();
+    },
+  );
+
+  testWidgets('all-source locked apps share the same remaining question pool', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1080, 2200);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(nativeChannel, (call) async {
+          switch (call.method) {
+            case 'getStudyFiles':
+              return <Map<String, Object?>>[
+                _studyFileRow(id: 1, name: 'lesson-a'),
+                _studyFileRow(id: 2, name: 'lesson-b'),
+              ];
+            case 'getQuestionsBySourceFile':
+              final args = Map<String, Object?>.from(
+                call.arguments as Map<dynamic, dynamic>,
+              );
+              final sourceFile = '${args['sourceFile'] ?? ''}'.trim();
+              if (sourceFile == 'lesson-b') {
+                return _threeTrueFalseQuestionRowsForSource(
+                  sourceFile: 'lesson-b',
+                  labelPrefix: 'B',
+                  startId: 101,
+                );
+              }
+              return _threeTrueFalseQuestionRowsForSource(
+                sourceFile: 'lesson-a',
+                labelPrefix: 'A',
+                startId: 1,
+              );
+            case 'recordStudyStat':
+            case 'recordStudyAttempt':
+            case 'recordQuizSessionDuration':
+            case 'setTemporaryUnlock':
+              return null;
+            case 'launchAppByPackage':
+            case 'moveTaskToBack':
+              return false;
+            default:
+              return null;
+          }
+        });
+
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: _LockedQuizHost(packageName: allSourceSharedPackageA),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey<String>('open-locked-quiz')));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Progress: 0/6'), findsOneWidget);
+    final appAFirstTrue = find.widgetWithText(FilledButton, 'True').first;
+    await tester.ensureVisible(appAFirstTrue);
+    await tester.tap(appAFirstTrue);
+    await tester.pump();
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Last result: true'), findsOneWidget);
+
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: _LockedQuizHost(packageName: allSourceSharedPackageB),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey<String>('open-locked-quiz')));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Progress: 1/6'), findsOneWidget);
+    expect(find.textContaining('Question 2/6'), findsOneWidget);
+    expect(find.textContaining('A Statement 1'), findsNothing);
+
+    await tester.pump(const Duration(milliseconds: 3000));
+    await tester.pumpAndSettle();
+
+    await SyncQueueService.instance.clearQueueForTesting();
+  });
+
+  testWidgets(
+    'same-source shared question numbering continues without jumps mid-round',
+    (tester) async {
+      tester.view.physicalSize = const Size(1080, 2200);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(nativeChannel, (call) async {
+            switch (call.method) {
+              case 'getStudyFiles':
+                return <Map<String, Object?>>[
+                  _studyFileRow(id: 1, name: 'lesson-a'),
+                ];
+              case 'getQuestionsBySourceFile':
+                return _lockedQuestionRows();
+              case 'recordStudyStat':
+              case 'recordStudyAttempt':
+              case 'recordQuizSessionDuration':
+              case 'setTemporaryUnlock':
+                return null;
+              case 'launchAppByPackage':
+              case 'moveTaskToBack':
+                return false;
+              default:
+                return null;
+            }
+          });
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: QuizUnlockScreen(
+            key: ValueKey<String>('shared-numbering-app-a'),
+            packageName: sharedNumberingPackageA,
+            enforceAssignedQuiz: true,
+            shuffleQuestions: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final appAFirstTrue = find.widgetWithText(FilledButton, 'True').first;
+      await tester.ensureVisible(appAFirstTrue);
+      await tester.tap(appAFirstTrue);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 700));
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: QuizUnlockScreen(
+            key: ValueKey<String>('shared-numbering-app-b'),
+            packageName: sharedNumberingPackageB,
+            enforceAssignedQuiz: true,
+            shuffleQuestions: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Progress: 1/10'), findsOneWidget);
+      expect(find.textContaining('Question 2/10'), findsOneWidget);
+
+      await tester.pump(const Duration(milliseconds: 3000));
+      await tester.pumpAndSettle();
+
+      await SyncQueueService.instance.clearQueueForTesting();
+    },
+  );
+
+  testWidgets(
+    'final completion sheet appears when remaining round is below unlock threshold',
+    (tester) async {
+      tester.view.physicalSize = const Size(1080, 2200);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      var temporaryUnlockCalls = 0;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(nativeChannel, (call) async {
+            switch (call.method) {
+              case 'getStudyFiles':
+                return <Map<String, Object?>>[
+                  _studyFileRow(id: 1, name: 'lesson-a'),
+                ];
+              case 'getQuestionsBySourceFile':
+                return _lockedQuestionRows();
+              case 'recordStudyStat':
+              case 'recordStudyAttempt':
+              case 'recordQuizSessionDuration':
+                return null;
+              case 'setTemporaryUnlock':
+                temporaryUnlockCalls += 1;
+                return null;
+              case 'launchAppByPackage':
+              case 'moveTaskToBack':
+                return false;
+              default:
+                return null;
+            }
+          });
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: _LockedQuizHost(packageName: thresholdSeparateFinalPackageName),
+        ),
+      );
+
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey<String>('open-locked-quiz')));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Question 1/3'), findsOneWidget);
+      expect(find.textContaining('Progress: 0/10'), findsOneWidget);
+
+      final firstTrueButton = find.widgetWithText(FilledButton, 'True').first;
+      await tester.ensureVisible(firstTrueButton);
+      await tester.tap(firstTrueButton);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 700));
+
+      final secondTrueButton = find.widgetWithText(FilledButton, 'True').first;
+      await tester.ensureVisible(secondTrueButton);
+      await tester.tap(secondTrueButton);
+      await tester.pump();
+      await tester.pumpAndSettle();
+
+      expect(temporaryUnlockCalls, 1);
+      expect(find.textContaining('Last result: true'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey<String>('open-locked-quiz')));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Question 1/1'), findsOneWidget);
+      expect(find.textContaining('Progress: 2/10'), findsOneWidget);
+
+      final finalTrueButton = find.widgetWithText(FilledButton, 'True').first;
+      await tester.ensureVisible(finalTrueButton);
+      await tester.tap(finalTrueButton);
+      await tester.pump();
+      await tester.pumpAndSettle();
+
+      expect(find.text('Quiz set completed'), findsOneWidget);
+      expect(find.text('Final score'), findsOneWidget);
+
+      final openAppButton = find.widgetWithText(FilledButton, 'Open App');
+      expect(openAppButton, findsOneWidget);
+      await tester.tap(openAppButton);
+      await tester.pumpAndSettle();
+
+      expect(temporaryUnlockCalls, 2);
+      expect(find.textContaining('Last result: true'), findsOneWidget);
+
+      await tester.pump(const Duration(milliseconds: 3000));
+      await tester.pumpAndSettle();
+
+      await SyncQueueService.instance.clearQueueForTesting();
+    },
+  );
+}
+
+class _LockedQuizHost extends StatefulWidget {
+  const _LockedQuizHost({required this.packageName});
+
+  final String packageName;
+
+  @override
+  State<_LockedQuizHost> createState() => _LockedQuizHostState();
+}
+
+class _LockedQuizHostState extends State<_LockedQuizHost> {
+  Object? _lastResult;
+
+  Future<void> _openQuiz() async {
+    final result = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => QuizUnlockScreen(
+          packageName: widget.packageName,
+          enforceAssignedQuiz: true,
+          shuffleQuestions: false,
+        ),
+      ),
+    );
+
+    if (!mounted) {
+      return;
+    }
+    setState(() => _lastResult = result);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            FilledButton(
+              key: const ValueKey<String>('open-locked-quiz'),
+              onPressed: _openQuiz,
+              child: const Text('Open locked quiz'),
+            ),
+            const SizedBox(height: 8),
+            Text('Last result: ${_lastResult ?? 'none'}'),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+Map<String, Object?> _studyFileRow({required int id, required String name}) {
+  return <String, Object?>{
+    'id': id,
+    'file_name': name,
+    'file_type': 'text',
+    'extracted_text': 'source text for $name',
+    'created_at': DateTime.utc(2026, 1, 1).toIso8601String(),
+  };
+}
+
+List<Map<String, Object?>> _lockedQuestionRows() {
+  return <Map<String, Object?>>[
+    _questionRow(
+      id: 1,
+      question: 'True or False: Statement 1',
+      questionType: 'true_false',
+      optionA: 'True',
+      optionB: 'False',
+      sourceFile: 'lesson-a',
+      correctIndex: 0,
+    ),
+    _questionRow(
+      id: 2,
+      question: 'True or False: Statement 2',
+      questionType: 'true_false',
+      optionA: 'True',
+      optionB: 'False',
+      sourceFile: 'lesson-a',
+      correctIndex: 0,
+    ),
+    _questionRow(
+      id: 3,
+      question: 'True or False: Statement 3',
+      questionType: 'true_false',
+      optionA: 'True',
+      optionB: 'False',
+      sourceFile: 'lesson-a',
+      correctIndex: 0,
+    ),
+    _questionRow(
+      id: 10,
+      question: 'Identification 1',
+      questionType: 'identification',
+      sourceFile: 'lesson-a',
+      correctIndex: 0,
+    ),
+    _questionRow(
+      id: 11,
+      question: 'Identification 2',
+      questionType: 'identification',
+      sourceFile: 'lesson-a',
+      correctIndex: 0,
+    ),
+    _questionRow(
+      id: 12,
+      question: 'Identification 3',
+      questionType: 'identification',
+      sourceFile: 'lesson-a',
+      correctIndex: 0,
+    ),
+    _questionRow(
+      id: 13,
+      question: 'Identification 4',
+      questionType: 'identification',
+      sourceFile: 'lesson-a',
+      correctIndex: 0,
+    ),
+    _questionRow(
+      id: 14,
+      question: 'Identification 5',
+      questionType: 'identification',
+      sourceFile: 'lesson-a',
+      correctIndex: 0,
+    ),
+    _questionRow(
+      id: 20,
+      question: 'Evaluation 1',
+      questionType: 'evaluation',
+      sourceFile: 'lesson-a',
+      correctIndex: 0,
+    ),
+    _questionRow(
+      id: 30,
+      question: 'Match each pair',
+      questionType: 'matching',
+      sourceFile: 'lesson-a',
+      optionA: '',
+      optionB: '',
+      optionC: '',
+      optionD: '',
+      answerPayload: <String, Object?>{
+        'matching_pairs': <Map<String, String>>[
+          <String, String>{'left': 'Left A', 'right': 'Right A'},
+        ],
+      },
+      correctIndex: 0,
+    ),
+  ];
+}
+
+List<Map<String, Object?>> _sevenTrueFalseQuestionRows() {
+  return List<Map<String, Object?>>.generate(
+    7,
+    (index) => _questionRow(
+      id: 101 + index,
+      question: 'True or False: Session item ${index + 1}',
+      questionType: 'true_false',
+      optionA: 'True',
+      optionB: 'False',
+      sourceFile: 'lesson-a',
+      correctIndex: 0,
+    ),
+    growable: false,
+  );
+}
+
+List<Map<String, Object?>> _threeTrueFalseQuestionRowsForSource({
+  required String sourceFile,
+  required String labelPrefix,
+  int startId = 1,
+}) {
+  return List<Map<String, Object?>>.generate(
+    3,
+    (index) => _questionRow(
+      id: startId + index,
+      question: 'True or False: $labelPrefix Statement ${index + 1}',
+      questionType: 'true_false',
+      optionA: 'True',
+      optionB: 'False',
+      sourceFile: sourceFile,
+      correctIndex: 0,
+    ),
+    growable: false,
+  );
+}
+
+Map<String, Object?> _questionRow({
+  required int id,
+  required String question,
+  required String questionType,
+  required String sourceFile,
+  required int correctIndex,
+  String optionA = 'A',
+  String optionB = 'B',
+  String optionC = 'C',
+  String optionD = 'D',
+  Map<String, Object?>? answerPayload,
+}) {
+  return <String, Object?>{
+    'id': id,
+    'note_id': 1,
+    'question_text': question,
+    'option_a': optionA,
+    'option_b': optionB,
+    'option_c': optionC,
+    'option_d': optionD,
+    'correct_option': correctIndex,
+    'difficulty': 'medium',
+    'source_file': sourceFile,
+    'question_type': questionType,
+    if (answerPayload != null) 'answer_payload': answerPayload,
+  };
+}

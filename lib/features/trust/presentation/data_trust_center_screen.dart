@@ -1,10 +1,7 @@
-import 'dart:io';
-
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../../../core/i18n/app_strings.dart';
-import '../../../core/services/data_portability_service.dart';
+import '../../../core/services/billing_service.dart';
 import '../../../core/services/native_channel_service.dart';
 import '../../../core/services/quiz_action_ad_service.dart';
 import '../../../core/services/theme_mode_service.dart';
@@ -40,8 +37,9 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
         'Without this, lock still works using Usage Access and Overlay on most devices.',
   };
 
-  bool _busy = false;
   Map<String, dynamic> _permissions = const {};
+  BillingSnapshot? _billingSnapshot;
+  bool _billingBusy = false;
   double _previewTextScale = 1.0;
   bool _highContrastPreview = false;
 
@@ -49,6 +47,7 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
   void initState() {
     super.initState();
     _loadPermissions();
+    _loadBilling();
   }
 
   Future<void> _loadPermissions() async {
@@ -59,165 +58,85 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
     setState(() => _permissions = result);
   }
 
-  Future<void> _runBusy(Future<void> Function() action) async {
-    if (_busy) {
-      return;
-    }
-    setState(() => _busy = true);
+  Future<void> _loadBilling({bool refresh = false}) async {
     try {
-      await action();
-    } catch (e) {
+      final snapshot = await BillingService.getSnapshot(
+        refreshIfStale: refresh,
+      );
       if (!mounted) {
         return;
       }
+      setState(() => _billingSnapshot = snapshot);
+    } catch (_) {
+      if (!mounted) {
+        return;
+      }
+      setState(() => _billingSnapshot = null);
+    }
+  }
+
+  Future<void> _buyRemoveAds() async {
+    if (_billingBusy) {
+      return;
+    }
+
+    setState(() => _billingBusy = true);
+    try {
+      final result = await BillingService.purchaseRemoveAds();
+      if (!mounted) {
+        return;
+      }
+      setState(() => _billingSnapshot = result.snapshot);
       ScaffoldMessenger.of(
         context,
-      ).showSnackBar(SnackBar(content: Text('Action failed: $e')));
+      ).showSnackBar(SnackBar(content: Text(result.message)));
+    } catch (_) {
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Could not start the secure purchase flow. Please try again.',
+          ),
+        ),
+      );
     } finally {
       if (mounted) {
-        setState(() => _busy = false);
+        setState(() => _billingBusy = false);
       }
     }
   }
 
-  Future<void> _saveTextToPath({
-    required String suggestedName,
-    required String content,
-  }) async {
-    final outputPath = await FilePicker.platform.saveFile(
-      dialogTitle: 'Save export file',
-      fileName: suggestedName,
-      allowedExtensions: ['json'],
-      type: FileType.custom,
-    );
-
-    if (outputPath == null) {
+  Future<void> _restoreRemoveAds() async {
+    if (_billingBusy) {
       return;
     }
 
-    final file = File(outputPath);
-    await file.writeAsString(content);
-  }
-
-  Future<void> _savePdfToPath({
-    required String suggestedName,
-    required List<int> bytes,
-  }) async {
-    final outputPath = await FilePicker.platform.saveFile(
-      dialogTitle: 'Save PDF report',
-      fileName: suggestedName,
-      allowedExtensions: ['pdf'],
-      type: FileType.custom,
-    );
-
-    if (outputPath == null) {
-      return;
+    setState(() => _billingBusy = true);
+    try {
+      final result = await BillingService.restorePurchase();
+      if (!mounted) {
+        return;
+      }
+      setState(() => _billingSnapshot = result.snapshot);
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(result.message)));
+    } catch (_) {
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Restore failed. Please verify your Play account.'),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _billingBusy = false);
+      }
     }
-
-    final file = File(outputPath);
-    await file.writeAsBytes(bytes, flush: true);
-  }
-
-  Future<void> _exportStatsAndNotes() async {
-    await _runBusy(() async {
-      final bundle = await DataPortabilityService.exportStatsAndNotes();
-      await _saveTextToPath(
-        suggestedName: 'lockin_stats_notes_export.json',
-        content: bundle.json,
-      );
-      if (!mounted) {
-        return;
-      }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Exported ${bundle.notesCount} notes, ${bundle.questionCount} questions, ${bundle.statsDays} day stats.',
-          ),
-        ),
-      );
-    });
-  }
-
-  Future<void> _importStatsAndNotes() async {
-    await _runBusy(() async {
-      final picked = await FilePicker.platform.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: ['json'],
-      );
-      final path = picked?.files.single.path;
-      if (path == null) {
-        return;
-      }
-      final jsonSource = await File(path).readAsString();
-      final notesImported = await DataPortabilityService.importStatsAndNotes(
-        jsonSource,
-      );
-      if (!mounted) {
-        return;
-      }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Imported $notesImported notes and linked quiz questions from backup.',
-          ),
-        ),
-      );
-    });
-  }
-
-  Future<void> _exportQuizPack() async {
-    await _runBusy(() async {
-      final bundle = await DataPortabilityService.exportQuizPack();
-      await _saveTextToPath(
-        suggestedName: 'lockin_quiz_pack.json',
-        content: bundle.json,
-      );
-      if (!mounted) {
-        return;
-      }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Exported ${bundle.questionCount} quiz questions.'),
-        ),
-      );
-    });
-  }
-
-  Future<void> _importQuizPack() async {
-    await _runBusy(() async {
-      final picked = await FilePicker.platform.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: ['json'],
-      );
-      final path = picked?.files.single.path;
-      if (path == null) {
-        return;
-      }
-      final jsonSource = await File(path).readAsString();
-      final imported = await DataPortabilityService.importQuizPack(jsonSource);
-      if (!mounted) {
-        return;
-      }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Imported $imported quiz questions.')),
-      );
-    });
-  }
-
-  Future<void> _exportPdfSummary() async {
-    await _runBusy(() async {
-      final pdfBytes = await DataPortabilityService.buildPdfSummaryReport();
-      await _savePdfToPath(
-        suggestedName: 'lockin_weekly_summary.pdf',
-        bytes: pdfBytes,
-      );
-      if (!mounted) {
-        return;
-      }
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('PDF summary report generated.')),
-      );
-    });
   }
 
   Future<void> _openPermissionSettings(String key) async {
@@ -277,224 +196,265 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
     return SafeArea(
       child: Scaffold(
         appBar: AppBar(title: Text(t.tr('trustCenter'))),
-        body: AbsorbPointer(
-          absorbing: _busy,
-          child: ListView(
-            padding: EdgeInsets.zero,
-            children: [
-              AppPageFrame(
-                padding: EdgeInsets.fromLTRB(
-                  AppLayoutTokens.pageHorizontalPaddingForWidth(screenWidth),
-                  AppLayoutTokens.pageVerticalPaddingForWidth(screenWidth),
-                  AppLayoutTokens.pageHorizontalPaddingForWidth(screenWidth),
-                  AppLayoutTokens.pageVerticalPaddingForWidth(screenWidth) + 4,
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (_busy)
-                      const Padding(
-                        padding: EdgeInsets.only(bottom: 12),
-                        child: LinearProgressIndicator(),
-                      ),
-                    _buildSectionCard(
-                      context,
-                      title: 'Appearance',
-                      subtitle: 'Choose the look you want across the app.',
-                      child: SwitchListTile.adaptive(
-                        contentPadding: EdgeInsets.zero,
-                        value: themeModeService.isDarkMode,
-                        onChanged: (value) {
-                          themeModeService.setDarkMode(value);
-                        },
-                        title: const Text('Dark mode'),
-                        subtitle: const Text(
-                          'Use a darker theme across the app.',
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    _buildSectionCard(
-                      context,
-                      title: 'Export & Portability',
-                      subtitle: 'Export backups, quiz packs, and PDF reports.',
-                      child: Column(
-                        children: [
-                          _actionButton(
-                            icon: Icons.upload_file_rounded,
-                            label: 'Export stats and notes (JSON)',
-                            onPressed: _exportStatsAndNotes,
-                          ),
-                          _actionButton(
-                            icon: Icons.download_rounded,
-                            label: 'Import notes backup (JSON)',
-                            onPressed: _importStatsAndNotes,
-                          ),
-                          _actionButton(
-                            icon: Icons.library_books_rounded,
-                            label: 'Export quiz pack (JSON)',
-                            onPressed: _exportQuizPack,
-                          ),
-                          _actionButton(
-                            icon: Icons.playlist_add_check_circle_rounded,
-                            label: 'Import quiz pack (JSON)',
-                            onPressed: _importQuizPack,
-                          ),
-                          _actionButton(
-                            icon: Icons.picture_as_pdf_rounded,
-                            label: 'Export optional PDF summary',
-                            onPressed: _exportPdfSummary,
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    _buildSectionCard(
-                      context,
-                      title: 'Privacy, Legal, and Support',
-                      subtitle: 'Clear disclosures with no hidden policies.',
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Privacy policy and data disclosure',
-                            style: theme.textTheme.titleSmall,
-                          ),
-                          const SizedBox(height: 4),
-                          const Text(
-                            'LockIn stores notes, quizzes, locked apps, and stats on your device. Study content is not uploaded.',
-                          ),
-                          const SizedBox(height: 10),
-                          Text(
-                            'Terms and monetization',
-                            style: theme.textTheme.titleSmall,
-                          ),
-                          const SizedBox(height: 4),
-                          const Text(
-                            'Create Quiz and Generate Quiz use 30-second rewarded ads when available. If one fails, LockIn shows a fallback.',
-                          ),
-                          const SizedBox(height: 10),
-                          Text(
-                            'Ad behavior and fallback',
-                            style: theme.textTheme.titleSmall,
-                          ),
-                          const SizedBox(height: 4),
-                          const Text(
-                            'Ads only appear when you start Create Quiz or Generate Quiz. Closing a 30-second ad early stops the action. If an ad fails, you can retry or use the fallback.',
-                          ),
-                          const SizedBox(height: 10),
-                          Text(
-                            'Support channel',
-                            style: theme.textTheme.titleSmall,
-                          ),
-                          const SizedBox(height: 4),
-                          Text('Email: ${QuizActionAdService.supportEmail}'),
-                          Text(QuizActionAdService.supportResponseSla),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    _buildSectionCard(
-                      context,
-                      title: 'Why this permission?',
-                      subtitle:
-                          'What each permission does and what happens if it is off.',
-                      child: Column(
-                        children: [
-                          _permissionRow(
-                            title: 'Usage Access',
-                            keyName: 'usageStats',
-                            status: _permissions['usageStats'] == true,
-                            why:
-                                'Detects the foreground app so lock rules trigger at the right time.',
-                            ifDenied: 'Lock triggers may miss launches.',
-                          ),
-                          _permissionRow(
-                            title: 'Display over other apps',
-                            keyName: 'overlay',
-                            status: _permissions['overlay'] == true,
-                            why:
-                                'Shows the quiz gate on top of distracting apps.',
-                            ifDenied:
-                                'The lock screen cannot be shown immediately.',
-                          ),
-                          _permissionRow(
-                            title: 'Accessibility Service',
-                            keyName: 'accessibility',
-                            status: _permissions['accessibility'] == true,
-                            why:
-                                'Backup detection for devices where usage events are delayed.',
-                            ifDenied: 'Reliability drops on some devices.',
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    _buildSectionCard(
-                      context,
-                      title: 'Accessibility and Localization',
-                      subtitle:
-                          'Preview text size, contrast, labels, and tap targets.',
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Text size preview (${_previewTextScale.toStringAsFixed(1)}x)',
-                            style: theme.textTheme.titleSmall,
-                          ),
-                          Slider(
-                            value: _previewTextScale,
-                            min: 1.0,
-                            max: 1.8,
-                            divisions: 8,
-                            label: '${(_previewTextScale * 100).round()}%',
-                            onChanged: (value) =>
-                                setState(() => _previewTextScale = value),
-                          ),
-                          SwitchListTile(
-                            value: _highContrastPreview,
-                            onChanged: (value) =>
-                                setState(() => _highContrastPreview = value),
-                            title: const Text('High contrast preview'),
-                          ),
-                          const SizedBox(height: 8),
-                          MediaQuery(
-                            data: MediaQuery.of(context).copyWith(
-                              textScaler: TextScaler.linear(_previewTextScale),
-                            ),
-                            child: Container(
-                              width: double.infinity,
-                              padding: const EdgeInsets.all(12),
-                              decoration: BoxDecoration(
-                                color: _highContrastPreview
-                                    ? Colors.black
-                                    : theme.colorScheme.surfaceContainerHighest,
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              child: Text(
-                                'Accessibility preview text for labels, contrast, and readability.',
-                                style: theme.textTheme.bodyLarge?.copyWith(
-                                  color: _highContrastPreview
-                                      ? Colors.white
-                                      : null,
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                          const Text(
-                            'Localization: key surfaces are provided in English.',
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
+        body: ListView(
+          padding: EdgeInsets.zero,
+          children: [
+            AppPageFrame(
+              padding: EdgeInsets.fromLTRB(
+                AppLayoutTokens.pageHorizontalPaddingForWidth(screenWidth),
+                AppLayoutTokens.pageVerticalPaddingForWidth(screenWidth),
+                AppLayoutTokens.pageHorizontalPaddingForWidth(screenWidth),
+                AppLayoutTokens.pageVerticalPaddingForWidth(screenWidth) + 4,
               ),
-            ],
-          ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _buildSectionCard(
+                    context,
+                    title: 'Appearance',
+                    subtitle: 'Choose the look you want across the app.',
+                    child: SwitchListTile.adaptive(
+                      contentPadding: EdgeInsets.zero,
+                      value: themeModeService.isDarkMode,
+                      onChanged: (value) {
+                        themeModeService.setDarkMode(value);
+                      },
+                      title: const Text('Dark mode'),
+                      subtitle: const Text(
+                        'Use a darker theme across the app.',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  _buildSectionCard(
+                    context,
+                    title: 'Privacy, Legal, and Support',
+                    subtitle: 'Clear disclosures with no hidden policies.',
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Privacy policy and data disclosure',
+                          style: theme.textTheme.titleSmall,
+                        ),
+                        const SizedBox(height: 4),
+                        const Text(
+                          'LockIn stores notes, quizzes, locked apps, and stats on your device. Study content is not uploaded.',
+                        ),
+                        const SizedBox(height: 10),
+                        Text(
+                          'Terms and monetization',
+                          style: theme.textTheme.titleSmall,
+                        ),
+                        const SizedBox(height: 4),
+                        const Text(
+                          'Create Quiz and Generate Quiz require a completed 30-second rewarded ad for non-premium users.',
+                        ),
+                        const SizedBox(height: 10),
+                        Text(
+                          'Ad behavior and blocking',
+                          style: theme.textTheme.titleSmall,
+                        ),
+                        const SizedBox(height: 4),
+                        const Text(
+                          'Ads only appear when you start Create Quiz or Generate Quiz. Closing a 30-second ad early stops the action. If an ad cannot load, the action is blocked until the ad is available or Remove Ads is active.',
+                        ),
+                        const SizedBox(height: 10),
+                        Text(
+                          'Support channel',
+                          style: theme.textTheme.titleSmall,
+                        ),
+                        const SizedBox(height: 4),
+                        Text('Email: ${QuizActionAdService.supportEmail}'),
+                        Text(QuizActionAdService.supportResponseSla),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  _buildSectionCard(
+                    context,
+                    title: 'Remove Ads (Google Play)',
+                    subtitle:
+                        'One-time purchase at PHP 99 to skip quiz-action rewarded ads.',
+                    child: _buildRemoveAdsSection(context),
+                  ),
+                  const SizedBox(height: 12),
+                  _buildSectionCard(
+                    context,
+                    title: 'Why this permission?',
+                    subtitle:
+                        'What each permission does and what happens if it is off.',
+                    child: Column(
+                      children: [
+                        _permissionRow(
+                          title: 'Usage Access',
+                          keyName: 'usageStats',
+                          status: _permissions['usageStats'] == true,
+                          why:
+                              'Detects the foreground app so lock rules trigger at the right time.',
+                          ifDenied: 'Lock triggers may miss launches.',
+                        ),
+                        _permissionRow(
+                          title: 'Display over other apps',
+                          keyName: 'overlay',
+                          status: _permissions['overlay'] == true,
+                          why:
+                              'Shows the quiz gate on top of distracting apps.',
+                          ifDenied:
+                              'The lock screen cannot be shown immediately.',
+                        ),
+                        _permissionRow(
+                          title: 'Accessibility Service',
+                          keyName: 'accessibility',
+                          status: _permissions['accessibility'] == true,
+                          why:
+                              'Backup detection for devices where usage events are delayed.',
+                          ifDenied: 'Reliability drops on some devices.',
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  _buildSectionCard(
+                    context,
+                    title: 'Accessibility and Localization',
+                    subtitle:
+                        'Preview text size, contrast, labels, and tap targets.',
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Text size preview (${_previewTextScale.toStringAsFixed(1)}x)',
+                          style: theme.textTheme.titleSmall,
+                        ),
+                        Slider(
+                          value: _previewTextScale,
+                          min: 1.0,
+                          max: 1.8,
+                          divisions: 8,
+                          label: '${(_previewTextScale * 100).round()}%',
+                          onChanged: (value) =>
+                              setState(() => _previewTextScale = value),
+                        ),
+                        SwitchListTile(
+                          value: _highContrastPreview,
+                          onChanged: (value) =>
+                              setState(() => _highContrastPreview = value),
+                          title: const Text('High contrast preview'),
+                        ),
+                        const SizedBox(height: 8),
+                        MediaQuery(
+                          data: MediaQuery.of(context).copyWith(
+                            textScaler: TextScaler.linear(_previewTextScale),
+                          ),
+                          child: Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: _highContrastPreview
+                                  ? Colors.black
+                                  : theme.colorScheme.surfaceContainerHighest,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Text(
+                              'Accessibility preview text for labels, contrast, and readability.',
+                              style: theme.textTheme.bodyLarge?.copyWith(
+                                color: _highContrastPreview
+                                    ? Colors.white
+                                    : null,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        const Text(
+                          'Localization: key surfaces are provided in English.',
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
+    );
+  }
+
+  Widget _buildRemoveAdsSection(BuildContext context) {
+    final snapshot = _billingSnapshot;
+    final theme = Theme.of(context);
+
+    if (snapshot == null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Checking secure billing status...'),
+          const SizedBox(height: 10),
+          OutlinedButton.icon(
+            onPressed: _billingBusy ? null : () => _loadBilling(refresh: true),
+            icon: const Icon(Icons.refresh_rounded),
+            label: const Text('Refresh billing status'),
+          ),
+        ],
+      );
+    }
+
+    final isActive = snapshot.adFreeActive;
+    final priceLabel = snapshot.priceLabel ?? 'PHP 99.00';
+    final statusLabel = isActive ? 'Active' : 'Not active';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            Chip(label: Text('Status: $statusLabel')),
+            Chip(label: Text('Price: $priceLabel')),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Text(snapshot.statusMessage),
+        if (snapshot.lastVerifiedAt != null) ...[
+          const SizedBox(height: 8),
+          Text(
+            'Last verified: ${snapshot.lastVerifiedAt!.toLocal().toString().split('.').first}',
+            style: theme.textTheme.bodySmall,
+          ),
+        ],
+        const SizedBox(height: 10),
+        AppAdaptiveButtonGroup(
+          children: [
+            FilledButton.icon(
+              onPressed: (_billingBusy || isActive) ? null : _buyRemoveAds,
+              icon: const Icon(Icons.workspace_premium_rounded),
+              label: Text(
+                _billingBusy
+                    ? 'Processing...'
+                    : (isActive
+                          ? 'Remove Ads active'
+                          : 'Buy Remove Ads ($priceLabel)'),
+              ),
+            ),
+            OutlinedButton.icon(
+              onPressed: _billingBusy ? null : _restoreRemoveAds,
+              icon: const Icon(Icons.restore_rounded),
+              label: const Text('Restore purchase'),
+            ),
+            TextButton.icon(
+              onPressed: _billingBusy ? null : () => _loadBilling(refresh: true),
+              icon: const Icon(Icons.refresh_rounded),
+              label: const Text('Refresh status'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Text('Support: ${BillingService.supportEmail()}'),
+        Text(BillingService.supportResponseSla()),
+      ],
     );
   }
 
@@ -517,39 +477,6 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
             const SizedBox(height: 12),
             child,
           ],
-        ),
-      ),
-    );
-  }
-
-  Widget _actionButton({
-    required IconData icon,
-    required String label,
-    required VoidCallback onPressed,
-  }) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Semantics(
-        button: true,
-        label: label,
-        child: SizedBox(
-          width: double.infinity,
-          child: FilledButton(
-            onPressed: onPressed,
-            child: Row(
-              children: [
-                Icon(icon),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    label,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ),
-          ),
         ),
       ),
     );

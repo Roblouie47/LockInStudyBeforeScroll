@@ -6,6 +6,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:lockin_study_before_scroll/core/models/quiz_type.dart';
 import 'package:lockin_study_before_scroll/core/services/note_to_quiz_service.dart';
+import 'package:lockin_study_before_scroll/core/services/quiz_generator_service.dart';
+import 'package:lockin_study_before_scroll/core/smart_quiz/smart_quiz_models.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -73,6 +75,103 @@ Receiver - person who gets the message
       isTrue,
     );
   });
+
+  test(
+    'uses reviewed preview candidate overrides during final generation',
+    () async {
+      final insertedQuestions = <Map<String, Object?>>[];
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'insertNote':
+                return 707;
+              case 'getNotes':
+                return <Map<String, Object?>>[];
+              case 'insertQuestions':
+                final args = Map<String, Object?>.from(
+                  call.arguments as Map<Object?, Object?>,
+                );
+                final questions =
+                    ((args['questions'] as List?) ?? const <Object?>[])
+                        .whereType<Map>()
+                        .map((item) => Map<String, Object?>.from(item))
+                        .toList(growable: false);
+                insertedQuestions.addAll(questions);
+                return null;
+              default:
+                return null;
+            }
+          });
+
+      const rawText = '''
+Communication improves teamwork.
+Feedback helps the speaker adjust the message.
+Noise disrupts message delivery.
+''';
+      const editedQuestion = 'Feedback helps the speaker adjust the message.';
+
+      final previewGenerator = QuizGeneratorService();
+      final basePreview = previewGenerator.buildPreviewSync(
+        noteText: rawText,
+        targetCount: 4,
+        quizTypes: {QuizType.trueFalse},
+        difficulty: 'exact',
+        preserveSourceWording: true,
+      );
+      final reviewedPreview = basePreview.copyWith(
+        metadata: {
+          ...basePreview.metadata,
+          QuizGeneratorService.previewCandidateOverrideKey: [
+            SmartQuizCandidate(
+              id: 'edited-preview-candidate',
+              question: editedQuestion,
+              options: const <String>['True', 'False'],
+              correctIndex: 0,
+              difficulty: 'exact',
+              questionTypeId: QuizType.trueFalse.id,
+              confidence: 0.95,
+              traceability: const QuizSourceTraceModel(
+                sourceRaw: editedQuestion,
+                parsedItemId: 'manual-preview-item-1',
+                sourceIndex: 1,
+                parserType: 'manual',
+                confidenceScore: 0.95,
+                metadata: <String, Object?>{'manual_preview_item': true},
+              ),
+              metadata: const <String, Object?>{
+                'preview_edited': true,
+                'manual_preview_item': true,
+              },
+            ).toMap(),
+          ],
+          'preview_reviewed': true,
+        },
+      );
+
+      final result = await NoteToQuizService().createQuestionsAndSaveWithConfig(
+        config: QuizGenerationConfig(
+          title: 'Reviewed Preview Quiz',
+          rawNoteText: rawText,
+          difficulty: 'exact',
+          exactMode: true,
+          quizTypes: const {QuizType.trueFalse},
+          questionCountByType: const {QuizType.trueFalse: 1},
+          preparedPreview: reviewedPreview,
+        ),
+      );
+
+      expect(result.questionCount, greaterThan(0));
+      expect(insertedQuestions, isNotEmpty);
+      expect(
+        insertedQuestions.any(
+          (question) =>
+              ('${question['question_text'] ?? ''}').trim() == editedQuestion,
+        ),
+        isTrue,
+      );
+    },
+  );
 
   test(
     'replaces source questions and preserves explicit source file mapping',

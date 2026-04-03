@@ -23,6 +23,9 @@ dependencies:
   http: ^1.2.2
   google_mobile_ads: ^7.0.0
   share_plus: ^10.1.4
+  in_app_purchase: ^3.2.0
+  flutter_secure_storage: ^9.2.2
+  cryptography: ^2.7.0
 
 dev_dependencies:
   flutter_test:
@@ -31,3 +34,20 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - "total quiz answered/"
+    - "Locked apps/"
+    - "combos/"
+    - "time on quiz/"
+    - "created quiz/"
+    - "Wrong answers/"
+    - "Milestone and mastery/"
+    - "Correct answers/"
+    - "Multiple response/"
+    - "matching/"
+    - "Flashcard/"
+    - "Evaluation/"
+    - "Multiple choice/"
+    - "Fill in the blanks/"
+    - "true or false/"
+    - "Identification/"

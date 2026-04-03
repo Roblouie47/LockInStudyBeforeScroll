@@ -1,9 +1,111 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
+
 import '../models/models.dart';
 import '../models/quiz_type.dart';
 import 'smart_quiz_models.dart';
 import 'smart_quiz_preview_cache_service.dart';
+
+String _canonicalFormulaExpressionValue(String value) {
+  final trimmed = value.trim();
+  if (trimmed.isEmpty) {
+    return '';
+  }
+  return (_extractEmbeddedFormulaExpression(trimmed) ?? trimmed).trim();
+}
+
+String? _extractEmbeddedFormulaExpression(String text) {
+  final cleaned = text.trim();
+  if (cleaned.isEmpty) {
+    return null;
+  }
+  final patterns = <RegExp>[
+    RegExp(
+      r'^(?:the\s+)?formula\s+for\s+.{2,80}?\s+(?:is|can be written as|is given by)\s+(.+)$',
+      caseSensitive: false,
+    ),
+    RegExp(
+      r'^.{2,80}?\s+(?:formula|equation|expression)\s*[:\-]\s*(.+)$',
+      caseSensitive: false,
+    ),
+    RegExp(
+      r'^.{2,80}?\s+(?:is calculated by|can be calculated by|is calculated using|is given by|can be found using)\s+(.+)$',
+      caseSensitive: false,
+    ),
+  ];
+  for (final pattern in patterns) {
+    final match = pattern.firstMatch(cleaned);
+    if (match == null) {
+      continue;
+    }
+    final candidate = (match.group(1) ?? '').trim();
+    if (_looksLikeCanonicalFormulaShape(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+bool _looksLikeCanonicalFormulaShape(String text) {
+  final cleaned = text.trim();
+  if (cleaned.length < 3 || cleaned.endsWith('?')) {
+    return false;
+  }
+  final hasEquals = cleaned.contains('=');
+  final hasFunction = RegExp(
+    r'\b(?:sin|cos|tan|log|ln|sqrt)\b',
+    caseSensitive: false,
+  ).hasMatch(cleaned);
+  final hasMathOperator =
+      RegExp(r'[+*/^()]').hasMatch(cleaned) ||
+      RegExp('[\\u00B1\\u221A]').hasMatch(cleaned);
+  if (!(hasEquals || hasFunction || hasMathOperator)) {
+    return false;
+  }
+  return RegExp(r'[A-Za-z]').hasMatch(cleaned) &&
+      (RegExp(r'\d').hasMatch(cleaned) || hasEquals || hasFunction);
+}
+
+bool _looksLikeExplanatoryTextShape(String text) {
+  final cleaned = text.trim();
+  if (cleaned.length < 6) {
+    return false;
+  }
+  final words = cleaned
+      .split(RegExp(r'\s+'))
+      .where((value) => value.trim().isNotEmpty)
+      .toList(growable: false);
+  if (words.length < 3) {
+    return false;
+  }
+  if (RegExp(
+    r'^(?:process of|act of|study of|movement of|response to|use of|function of|purpose of|role of|type of|kind of|ability to|way of|method of|series of|group of|set of|means to|used to)\b',
+    caseSensitive: false,
+  ).hasMatch(cleaned)) {
+    return true;
+  }
+  final functionWordCount = RegExp(
+    r'\b(?:the|a|an|to|of|for|with|by|in|on|at|from|into|through|between|during|because|when|where|which|that|who|as|and|or)\b',
+    caseSensitive: false,
+  ).allMatches(cleaned).length;
+  final verbLikeCount = RegExp(
+    r'\b(?:is|are|was|were|be|being|means|refers|contains|includes|helps|allows|enables|causes|results|leads|uses|functions|serves|consists|creates|turns|carries|stores|produces|moves|surrounds|affects|disrupts|connects|forwards|gets|shares|interprets|responds|communicated|carried|surrounding|turning|sharing|using|called|known|defined)\b',
+    caseSensitive: false,
+  ).allMatches(cleaned).length;
+  final participleCount = RegExp(
+    r'\b[A-Za-z]{4,}(?:ing|ed)\b',
+    caseSensitive: false,
+  ).allMatches(cleaned).length;
+  final clauseSignalCount = RegExp(
+    r'[,:;.]|\b(?:because|therefore|thus|for example|such as|including|whereas|unlike)\b',
+    caseSensitive: false,
+  ).allMatches(cleaned).length;
+  return (functionWordCount >= 2 &&
+          (verbLikeCount >= 1 || participleCount >= 1)) ||
+      (functionWordCount >= 1 && clauseSignalCount >= 1 && words.length >= 4) ||
+      (participleCount >= 1 && words.length >= 3);
+}
 
 class SmartQuizGenerationConfig {
   const SmartQuizGenerationConfig({
@@ -28,11 +130,13 @@ class SmartQuizGenerationConfig {
 }
 
 class SmartQuizEngine {
-  static const String _fingerprintVersion = 'smart-quiz-v4';
+  static const String _fingerprintVersion = 'smart-quiz-v5';
 
   SmartQuizEngine()
     : _normalizer = const _TextNormalizer(),
       _parser = const _ContentParser(),
+      _ownershipResolver = const _SectionOwnershipResolver(),
+      _secondaryPass = const _SecondaryContentPass(),
       _grouper = const _ContextGrouper(),
       _recordBuilder = const _StructuredRecordBuilder(),
       _coverageAnalyzer = const _CoverageAnalyzer(),
@@ -41,6 +145,8 @@ class SmartQuizEngine {
 
   final _TextNormalizer _normalizer;
   final _ContentParser _parser;
+  final _SectionOwnershipResolver _ownershipResolver;
+  final _SecondaryContentPass _secondaryPass;
   final _ContextGrouper _grouper;
   final _StructuredRecordBuilder _recordBuilder;
   final _CoverageAnalyzer _coverageAnalyzer;
@@ -55,7 +161,10 @@ class SmartQuizEngine {
     bool preserveSourceWording = false,
     bool forceRefresh = false,
   }) async {
-    final fingerprint = _fingerprint(sourceText);
+    final fingerprint = _fingerprint(
+      sourceText,
+      preserveSourceWording: preserveSourceWording,
+    );
     if (!forceRefresh) {
       final cached = await SmartQuizPreviewCacheService.read(fingerprint);
       if (cached != null && cached.records.isNotEmpty) {
@@ -76,13 +185,31 @@ class SmartQuizEngine {
       }
     }
 
-    final preview = buildPreviewSync(
-      sourceText: sourceText,
-      quizTypes: quizTypes,
-      targetCount: targetCount,
-      difficulty: difficulty,
-      preserveSourceWording: preserveSourceWording,
-    );
+    SmartQuizPreview preview;
+    try {
+      final rawPreview =
+          await compute<Map<String, Object?>, Map<String, Object?>>(
+            _buildPreviewOnWorker,
+            <String, Object?>{
+              'source_text': sourceText,
+              'quiz_type_ids': quizTypes
+                  .map((type) => type.id)
+                  .toList(growable: false),
+              'target_count': targetCount,
+              'difficulty': difficulty,
+              'preserve_source_wording': preserveSourceWording,
+            },
+          );
+      preview = SmartQuizPreview.fromMap(rawPreview);
+    } catch (_) {
+      preview = buildPreviewSync(
+        sourceText: sourceText,
+        quizTypes: quizTypes,
+        targetCount: targetCount,
+        difficulty: difficulty,
+        preserveSourceWording: preserveSourceWording,
+      );
+    }
     await SmartQuizPreviewCacheService.write(preview);
     return preview;
   }
@@ -94,14 +221,32 @@ class SmartQuizEngine {
     required String difficulty,
     bool preserveSourceWording = false,
   }) {
-    final fingerprint = _fingerprint(sourceText);
+    final fingerprint = _fingerprint(
+      sourceText,
+      preserveSourceWording: preserveSourceWording,
+    );
 
     final normalized = _normalizer.normalize(
       sourceText,
       preserveSourceWording: preserveSourceWording,
     );
     final parsed = _parser.parse(normalized.lines);
-    final grouped = _grouper.group(items: parsed, lines: normalized.lines);
+    final ownershipResolved = _ownershipResolver.resolve(
+      lines: normalized.lines,
+      items: parsed,
+    );
+    final recovered = _secondaryPass.recover(
+      lines: normalized.lines,
+      items: ownershipResolved,
+    );
+    final preparedItems = _dedupeParsedItems(<ParsedContentItem>[
+      ...ownershipResolved,
+      ...recovered,
+    ]);
+    final grouped = _grouper.group(
+      items: preparedItems,
+      lines: normalized.lines,
+    );
     final records = _recordBuilder.build(
       items: grouped.items,
       groups: grouped.groups,
@@ -138,6 +283,9 @@ class SmartQuizEngine {
         'grouped_line_count': coverage.groupedLineCount,
         'skipped_line_count': coverage.skippedLineCount,
         'low_confidence_line_count': coverage.lowConfidenceLineCount,
+        'record_type_counts': coverage.recordTypeCounts,
+        'uncovered_useful_candidate_count':
+            coverage.uncoveredUsefulCandidateCount,
       },
     );
     return preview;
@@ -206,18 +354,36 @@ class SmartQuizEngine {
         config: config,
         profile: profile,
       );
+      final fallbackValidation = fallback == null
+          ? const SmartQuizValidationResult(
+              isValid: false,
+              errors: <String>['Candidate generation returned no safe output.'],
+            )
+          : _validator.validate(
+              fallback,
+              existing: candidates,
+              profile: profile,
+            );
       final fallbackMatchesRequestedType =
           fallback?.questionTypeId == requestedType.id;
       final allowCrossTypeFallback = config.perTypeTargetCounts.isEmpty;
+      final allowSafeAlternateFallback =
+          fallback != null &&
+          !fallbackMatchesRequestedType &&
+          fallback.metadata['exact_fallback'] == true &&
+          (requestedType == QuizType.identification ||
+              requestedType == QuizType.multipleChoice);
       if (fallback != null &&
-          (fallbackMatchesRequestedType || allowCrossTypeFallback) &&
-          _validator
-              .validate(fallback, existing: candidates, profile: profile)
-              .isValid) {
+          (fallbackMatchesRequestedType ||
+              allowCrossTypeFallback ||
+              allowSafeAlternateFallback) &&
+          fallbackValidation.isValid) {
         candidates.add(fallback);
         usedFallbackCount += 1;
         warnings.add(
-          '$context fell back to exact recall for source line ${source.sourceIndex + 1}.',
+          allowSafeAlternateFallback
+              ? '$context switched to a safe exact-mode ${fallback.questionTypeId} item for source line ${source.sourceIndex + 1}.'
+              : '$context fell back to exact recall for source line ${source.sourceIndex + 1}.',
         );
         return;
       }
@@ -225,14 +391,7 @@ class SmartQuizEngine {
       warnings.addAll(validation.errors);
     }
 
-    final orderedItems = activeItems.toList()
-      ..sort((left, right) {
-        final confidence = right.confidence.compareTo(left.confidence);
-        if (confidence != 0) {
-          return confidence;
-        }
-        return left.sourceIndex.compareTo(right.sourceIndex);
-      });
+    final orderedItems = _prioritizeItemsForGeneration(activeItems);
 
     for (final type in _questionTypeOrder(typeTargets.keys.toList())) {
       final target = typeTargets[type] ?? 0;
@@ -346,6 +505,12 @@ class SmartQuizEngine {
 
     final ranked = candidates.toList()
       ..sort((left, right) {
+        final priority = _candidateRankingPriority(
+          right,
+        ).compareTo(_candidateRankingPriority(left));
+        if (priority != 0) {
+          return priority;
+        }
         final confidence = right.confidence.compareTo(left.confidence);
         if (confidence != 0) {
           return confidence;
@@ -488,6 +653,26 @@ class SmartQuizEngine {
     if (term.isEmpty || definition.isEmpty) {
       return null;
     }
+    if (_isFormulaRecordItem(item)) {
+      return _buildFormulaCandidate(
+        item: item,
+        group: group,
+        questionType: questionType,
+        config: config,
+        distractorBuilder: distractorBuilder,
+      );
+    }
+    if (_isVariableMeaningRecordItem(item)) {
+      return _buildVariableMeaningCandidate(
+        item: item,
+        group: group,
+        questionType: questionType,
+        config: config,
+        distractorBuilder: distractorBuilder,
+      );
+    }
+    final allowPhraseVariation =
+        profile.allowPhraseVariation && !_isSubjectSensitiveItem(item);
 
     switch (questionType) {
       case QuizType.fillInTheBlanks:
@@ -523,10 +708,10 @@ class SmartQuizEngine {
           return null;
         }
         final prompt = config.difficulty == 'hard'
-            ? 'Identify the term described by this meaning: ${_phraseVariation.apply(definition, item.confidence, item.id, enabled: profile.allowPhraseVariation)}'
+            ? 'Identify the term described by this meaning: ${_phraseVariation.apply(definition, item.confidence, item.id, enabled: allowPhraseVariation)}'
             : config.difficulty == 'medium'
-            ? 'Which term refers to: ${_phraseVariation.apply(definition, item.confidence, item.id, enabled: profile.allowPhraseVariation)}'
-            : 'Which term means: ${_phraseVariation.apply(definition, item.confidence, item.id, enabled: profile.allowPhraseVariation)}';
+            ? 'Which term refers to: ${_phraseVariation.apply(definition, item.confidence, item.id, enabled: allowPhraseVariation)}'
+            : 'Which term means: ${_phraseVariation.apply(definition, item.confidence, item.id, enabled: allowPhraseVariation)}';
         return _candidate(
           item: item,
           question: prompt,
@@ -551,7 +736,7 @@ class SmartQuizEngine {
           return _candidate(
             item: item,
             question:
-                'Which concept matches this meaning: ${_phraseVariation.apply(definition, item.confidence, item.id, enabled: profile.allowPhraseVariation)}',
+                'Which concept matches this meaning: ${_phraseVariation.apply(definition, item.confidence, item.id, enabled: allowPhraseVariation)}',
             options: options,
             answer: term,
             difficulty: config.difficulty,
@@ -653,6 +838,197 @@ class SmartQuizEngine {
       case QuizType.matching:
         return null;
     }
+  }
+
+  SmartQuizCandidate? _buildFormulaCandidate({
+    required ParsedContentItem item,
+    required TopicGroup? group,
+    required QuizType questionType,
+    required SmartQuizGenerationConfig config,
+    required _DistractorBuilder distractorBuilder,
+  }) {
+    final concept = ((item.metadata['term'] as String?) ?? item.title).trim();
+    final formula = _canonicalFormulaExpressionValue(
+      ((item.metadata['formula_expression'] as String?) ??
+              (item.metadata['definition'] as String?) ??
+              item.content)
+          .trim(),
+    );
+    if (concept.isEmpty || formula.isEmpty) {
+      return null;
+    }
+
+    switch (questionType) {
+      case QuizType.fillInTheBlanks:
+        final blankSource = 'The formula for "$concept" is _____.';
+        return _candidate(
+          item: item,
+          question: 'Fill in the blank: $blankSource',
+          options: <String>[formula],
+          answer: formula,
+          difficulty: config.difficulty,
+          questionTypeId: questionType.id,
+          confidence: item.confidence.clamp(0.0, 1.0),
+          answerPayload: _typedBlankPayload(
+            answers: _formulaAnswerVariants(formula),
+            blankSource: blankSource,
+          ),
+          metadata: {'strategy': 'formula_fill_blank', 'exact_mode': true},
+        );
+      case QuizType.identification:
+        final options = distractorBuilder.buildTermOptions(
+          answer: concept,
+          source: item,
+          group: group,
+          difficulty: config.difficulty,
+        );
+        if (options.length < 4) {
+          return null;
+        }
+        return _candidate(
+          item: item,
+          question: 'Which concept matches this formula: $formula',
+          options: options,
+          answer: concept,
+          difficulty: config.difficulty,
+          questionTypeId: questionType.id,
+          confidence: _candidateConfidence(item, options),
+          metadata: {'strategy': 'formula_identification', 'exact_mode': true},
+        );
+      case QuizType.multipleChoice:
+        final options = distractorBuilder.buildDefinitionOptions(
+          answer: formula,
+          source: item,
+          group: group,
+          difficulty: config.difficulty,
+        );
+        if (options.length < 4) {
+          return null;
+        }
+        return _candidate(
+          item: item,
+          question: 'What is the formula for "$concept"?',
+          options: options,
+          answer: formula,
+          difficulty: config.difficulty,
+          questionTypeId: questionType.id,
+          confidence: _candidateConfidence(item, options),
+          metadata: {'strategy': 'formula_mcq', 'exact_mode': true},
+        );
+      case QuizType.flashcard:
+      case QuizType.evaluation:
+      case QuizType.trueFalse:
+      case QuizType.multipleResponse:
+      case QuizType.matching:
+        return null;
+    }
+  }
+
+  SmartQuizCandidate? _buildVariableMeaningCandidate({
+    required ParsedContentItem item,
+    required TopicGroup? group,
+    required QuizType questionType,
+    required SmartQuizGenerationConfig config,
+    required _DistractorBuilder distractorBuilder,
+  }) {
+    final symbol =
+        ((item.metadata['variable_symbol'] as String?) ??
+                (item.metadata['term'] as String?) ??
+                item.title)
+            .trim();
+    final meaning =
+        ((item.metadata['definition'] as String?) ??
+                (item.metadata['meaning'] as String?) ??
+                item.content)
+            .trim();
+    final formulaContext =
+        ((item.metadata['formula_context'] as String?) ??
+                (item.metadata['heading'] as String?) ??
+                '')
+            .trim();
+    if (symbol.isEmpty || meaning.isEmpty) {
+      return null;
+    }
+
+    switch (questionType) {
+      case QuizType.fillInTheBlanks:
+        final blankSource = formulaContext.isEmpty
+            ? '$symbol represents _____.'
+            : 'In "$formulaContext", $symbol represents _____.';
+        return _candidate(
+          item: item,
+          question: 'Fill in the blank: $blankSource',
+          options: <String>[meaning],
+          answer: meaning,
+          difficulty: config.difficulty,
+          questionTypeId: questionType.id,
+          confidence: item.confidence.clamp(0.0, 1.0),
+          answerPayload: _typedBlankPayload(
+            answers: [meaning],
+            blankSource: blankSource,
+          ),
+          metadata: {
+            'strategy': 'variable_meaning_fill_blank',
+            'formula_context': formulaContext,
+            'exact_mode': true,
+          },
+        );
+      case QuizType.identification:
+        final options = distractorBuilder.buildDefinitionOptions(
+          answer: meaning,
+          source: item,
+          group: group,
+          difficulty: config.difficulty,
+        );
+        if (options.length < 4) {
+          return null;
+        }
+        return _candidate(
+          item: item,
+          question: formulaContext.isEmpty
+              ? 'What does "$symbol" represent?'
+              : 'In "$formulaContext", what does "$symbol" represent?',
+          options: options,
+          answer: meaning,
+          difficulty: config.difficulty,
+          questionTypeId: questionType.id,
+          confidence: _candidateConfidence(item, options),
+          metadata: {
+            'strategy': 'variable_meaning_identification',
+            'formula_context': formulaContext,
+            'exact_mode': true,
+          },
+        );
+      case QuizType.matching:
+      case QuizType.multipleChoice:
+      case QuizType.flashcard:
+      case QuizType.evaluation:
+      case QuizType.trueFalse:
+      case QuizType.multipleResponse:
+        return null;
+    }
+  }
+
+  bool _isFormulaRecordItem(ParsedContentItem item) =>
+      item.metadata['record_type'] ==
+          StructuredRecordType.formulaExplanation.id ||
+      (item.metadata['formula_expression'] as String?)?.trim().isNotEmpty ==
+          true;
+
+  bool _isVariableMeaningRecordItem(ParsedContentItem item) =>
+      item.metadata['record_type'] == StructuredRecordType.variableMeaning.id ||
+      item.metadata['variable_meaning'] == true;
+
+  bool _isSubjectSensitiveItem(ParsedContentItem item) =>
+      item.metadata['exact_mode_recommended'] == true ||
+      ((item.metadata['subject_domain'] as String?) ?? '').trim() !=
+          'general' ||
+      ((item.metadata['units'] as String?) ?? '').trim().isNotEmpty;
+
+  List<String> _formulaAnswerVariants(String formula) {
+    final normalized = formula.trim();
+    final compact = normalized.replaceAll(RegExp(r'\s+'), '');
+    return <String>{normalized, compact}.toList(growable: false);
   }
 
   SmartQuizCandidate? _buildGroupedItemCandidate({
@@ -1843,10 +2219,11 @@ class SmartQuizEngine {
         return _buildFlashcardFallbackCandidate(item: item, config: config);
       case QuizType.identification:
       case QuizType.multipleChoice:
-        return _buildExactRecallFallbackCandidate(
+        return _buildAlternateExactFallbackCandidate(
           item: item,
-          requestedType: requestedType,
           config: config,
+          profile: profile,
+          requestedType: requestedType,
         );
       case QuizType.evaluation:
         return _buildEvaluationFallbackCandidate(item: item, config: config);
@@ -1865,11 +2242,7 @@ class SmartQuizEngine {
     if (item.raw.trim().isEmpty) {
       return null;
     }
-    final answer =
-        ((item.metadata['term'] as String?) ??
-                item.title.split(RegExp(r'\s+')).firstOrNull() ??
-                _firstMeaningfulToken(item.raw))
-            .trim();
+    final answer = _safeExactAnswerForItem(item);
     if (answer.isEmpty) {
       return null;
     }
@@ -1897,9 +2270,7 @@ class SmartQuizEngine {
     required ParsedContentItem item,
     required SmartQuizGenerationConfig config,
   }) {
-    final front = item.title.trim().isNotEmpty
-        ? item.title.trim()
-        : _firstMeaningfulToken(item.raw);
+    final front = item.title.trim();
     final back = item.displayContent.trim().isNotEmpty
         ? item.displayContent.trim()
         : item.raw.trim();
@@ -1924,7 +2295,55 @@ class SmartQuizEngine {
         'flashcard_back': flashcardBack,
         'flashcard_mode': 'exact_fallback',
       },
-      metadata: {'strategy': 'flashcard_fallback'},
+      metadata: {'strategy': 'flashcard_fallback', 'exact_fallback': true},
+    );
+  }
+
+  SmartQuizCandidate? _buildAlternateExactFallbackCandidate({
+    required ParsedContentItem item,
+    required SmartQuizGenerationConfig config,
+    required _EngineProfile profile,
+    required QuizType requestedType,
+  }) {
+    final exactFallback = _buildExactFallbackCandidate(
+      item: item,
+      config: config,
+      profile: profile,
+    );
+    if (exactFallback != null) {
+      return exactFallback.copyWith(
+        metadata: <String, Object?>{
+          ...exactFallback.metadata,
+          'exact_fallback': true,
+          'fallback_requested_type': requestedType.id,
+        },
+        traceability: exactFallback.traceability.copyWith(
+          metadata: <String, Object?>{
+            ...exactFallback.traceability.metadata,
+            'exact_fallback': true,
+            'fallback_requested_type': requestedType.id,
+          },
+        ),
+      );
+    }
+    final flashcardFallback = _buildFlashcardFallbackCandidate(
+      item: item,
+      config: config,
+    );
+    if (flashcardFallback == null) {
+      return null;
+    }
+    return flashcardFallback.copyWith(
+      metadata: <String, Object?>{
+        ...flashcardFallback.metadata,
+        'fallback_requested_type': requestedType.id,
+      },
+      traceability: flashcardFallback.traceability.copyWith(
+        metadata: <String, Object?>{
+          ...flashcardFallback.traceability.metadata,
+          'fallback_requested_type': requestedType.id,
+        },
+      ),
     );
   }
 
@@ -1932,9 +2351,7 @@ class SmartQuizEngine {
     required ParsedContentItem item,
     required SmartQuizGenerationConfig config,
   }) {
-    final front = item.title.trim().isNotEmpty
-        ? item.title.trim()
-        : _firstMeaningfulToken(item.raw);
+    final front = item.title.trim();
     final reference = item.displayContent.trim().isNotEmpty
         ? item.displayContent.trim()
         : item.raw.trim();
@@ -1959,38 +2376,15 @@ class SmartQuizEngine {
     );
   }
 
-  SmartQuizCandidate? _buildExactRecallFallbackCandidate({
-    required ParsedContentItem item,
-    required QuizType requestedType,
-    required SmartQuizGenerationConfig config,
-  }) {
-    final answer =
-        ((item.metadata['term'] as String?) ?? _firstMeaningfulToken(item.raw))
-            .trim();
-    if (answer.isEmpty) {
-      return null;
-    }
-    final options = _fallbackOptions(answer, item);
-    if (options.length < 4) {
-      return null;
-    }
-    final prompt = switch (requestedType) {
-      QuizType.multipleChoice =>
-        'Which option matches this exact source line: ${item.raw}',
-      QuizType.identification =>
-        'Identify the exact term from this source line: ${item.raw}',
-      _ => 'Identify the exact term from this source line: ${item.raw}',
-    };
-    return _candidate(
-      item: item,
-      question: prompt,
-      options: options,
-      answer: answer,
-      difficulty: config.difficulty,
-      questionTypeId: requestedType.id,
-      confidence: (item.confidence - 0.1).clamp(0.0, 1.0),
-      metadata: {'strategy': 'exact_recall_fallback'},
-    );
+  String _safeExactAnswerForItem(ParsedContentItem item) {
+    return [
+          (item.metadata['term'] as String?) ?? '',
+          (item.metadata['variable_symbol'] as String?) ?? '',
+          (item.metadata['primary_term'] as String?) ?? '',
+          item.title,
+        ]
+        .map((value) => value.trim())
+        .firstWhere((value) => value.isNotEmpty, orElse: () => '');
   }
 
   SmartQuizCandidate? _candidate({
@@ -2012,6 +2406,49 @@ class SmartQuizEngine {
         'record_type': item.metadata['record_type'],
       if (item.metadata['record_group_id'] != null)
         'record_group_id': item.metadata['record_group_id'],
+      if (item.metadata['record_supported_quiz_type_ids'] != null)
+        'record_supported_quiz_type_ids':
+            item.metadata['record_supported_quiz_type_ids'],
+      if (item.metadata['record_topic_id'] != null)
+        'record_topic_id': item.metadata['record_topic_id'],
+      if (item.metadata['record_section_id'] != null)
+        'record_section_id': item.metadata['record_section_id'],
+      if (item.metadata['subject_domain'] != null)
+        'subject_domain': item.metadata['subject_domain'],
+      if (item.metadata['exact_mode_recommended'] != null)
+        'exact_mode_recommended': item.metadata['exact_mode_recommended'],
+      if (item.metadata['heading'] != null) 'heading': item.metadata['heading'],
+      if (item.metadata['group_kind'] != null)
+        'group_kind': item.metadata['group_kind'],
+      if (item.metadata['items'] != null) 'items': item.metadata['items'],
+      if (item.metadata['steps'] != null) 'steps': item.metadata['steps'],
+      if (item.metadata['pairs'] != null) 'pairs': item.metadata['pairs'],
+      if (item.metadata['question'] != null)
+        'question': item.metadata['question'],
+      if (item.metadata['answer'] != null) 'answer': item.metadata['answer'],
+      if (item.metadata['key_points'] != null)
+        'key_points': item.metadata['key_points'],
+      if (item.metadata['left'] != null) 'left': item.metadata['left'],
+      if (item.metadata['right'] != null) 'right': item.metadata['right'],
+      if (item.metadata['variable_symbol'] != null)
+        'variable_symbol': item.metadata['variable_symbol'],
+      if (item.metadata['formula_context'] != null)
+        'formula_context': item.metadata['formula_context'],
+      'title': item.title,
+      'content': item.content,
+      if (item.metadata['term'] != null) 'term': item.metadata['term'],
+      if (item.metadata['definition'] != null)
+        'definition': item.metadata['definition'],
+      if (item.metadata['meaning'] != null) 'meaning': item.metadata['meaning'],
+      if (item.metadata['primary_term'] != null)
+        'primary_term': item.metadata['primary_term'],
+      if (item.metadata['formula_expression'] != null)
+        'formula_expression': item.metadata['formula_expression'],
+      if (item.metadata['formula'] != null) 'formula': item.metadata['formula'],
+      if (item.metadata['example'] != null) 'example': item.metadata['example'],
+      if (item.metadata['concept'] != null) 'concept': item.metadata['concept'],
+      if (item.metadata['statement'] != null)
+        'statement': item.metadata['statement'],
     };
     final mergedMetadata = <String, Object?>{
       ...recordTraceMetadata,
@@ -2138,26 +2575,6 @@ class SmartQuizEngine {
         .take(6)
         .toList(growable: false);
     return keywords;
-  }
-
-  List<String> _fallbackOptions(String answer, ParsedContentItem item) {
-    final values = <String>{
-      answer,
-      ...item.raw
-          .split(RegExp(r'[^A-Za-z0-9+]'))
-          .map((value) => value.trim())
-          .where((value) => value.length >= 3),
-    }.toList(growable: false);
-    if (values.length >= 4) {
-      return values.take(4).toList(growable: false);
-    }
-    final extras = [
-      'concept',
-      'meaning',
-      'detail',
-      'example',
-    ].where((value) => !values.contains(value)).take(4 - values.length);
-    return [...values, ...extras];
   }
 
   List<String> _flashcardSupportOptions({
@@ -2500,12 +2917,12 @@ class SmartQuizEngine {
     const order = [
       QuizType.fillInTheBlanks,
       QuizType.identification,
+      QuizType.matching,
+      QuizType.multipleResponse,
       QuizType.multipleChoice,
       QuizType.evaluation,
-      QuizType.matching,
       QuizType.trueFalse,
       QuizType.flashcard,
-      QuizType.multipleResponse,
     ];
     return order.where(input.contains).toList(growable: false);
   }
@@ -2516,6 +2933,10 @@ class SmartQuizEngine {
   }) {
     final selected = <SmartQuizCandidate>[];
     final usedKeys = <String>{};
+    final totalTarget = targets.values.fold<int>(
+      0,
+      (sum, value) => sum + value,
+    );
     for (final type in _questionTypeOrder(targets.keys.toList())) {
       final target = targets[type] ?? 0;
       if (target <= 0) {
@@ -2534,6 +2955,22 @@ class SmartQuizEngine {
         }
         selected.add(candidate);
       }
+    }
+    if (selected.length >= totalTarget) {
+      return selected;
+    }
+    final fallbackCandidates = ranked.where(
+      (candidate) => candidate.metadata['exact_fallback'] == true,
+    );
+    for (final candidate in fallbackCandidates) {
+      if (selected.length >= totalTarget) {
+        break;
+      }
+      final key = _smartQuizCandidateUniquenessKey(candidate);
+      if (!usedKeys.add(key)) {
+        continue;
+      }
+      selected.add(candidate);
     }
     return selected;
   }
@@ -2676,6 +3113,198 @@ class SmartQuizEngine {
     return total / items.length;
   }
 
+  List<ParsedContentItem> _dedupeParsedItems(List<ParsedContentItem> items) {
+    final byKey = <String, ParsedContentItem>{};
+    for (final item in items) {
+      final key = _parsedItemUniquenessKey(item);
+      final existing = byKey[key];
+      if (existing == null) {
+        byKey[key] = item;
+        continue;
+      }
+      final preferred = item.confidence >= existing.confidence
+          ? item
+          : existing;
+      byKey[key] = preferred.copyWith(
+        confidence: math.max(item.confidence, existing.confidence),
+        metadata: <String, Object?>{...existing.metadata, ...item.metadata},
+      );
+    }
+    return byKey.values.toList(growable: false)..sort((left, right) {
+      final bySource = left.sourceIndex.compareTo(right.sourceIndex);
+      if (bySource != 0) {
+        return bySource;
+      }
+      final leftRank = left.type == ParsedContentType.groupedHeading ? -1 : 0;
+      final rightRank = right.type == ParsedContentType.groupedHeading ? -1 : 0;
+      final byRank = leftRank.compareTo(rightRank);
+      if (byRank != 0) {
+        return byRank;
+      }
+      final leftInlineIndex =
+          (left.metadata['inline_member_index'] as num?)?.toInt() ??
+          (left.metadata['sequence_index'] as num?)?.toInt() ??
+          1 << 20;
+      final rightInlineIndex =
+          (right.metadata['inline_member_index'] as num?)?.toInt() ??
+          (right.metadata['sequence_index'] as num?)?.toInt() ??
+          1 << 20;
+      final byInlineIndex = leftInlineIndex.compareTo(rightInlineIndex);
+      if (byInlineIndex != 0) {
+        return byInlineIndex;
+      }
+      final byType = left.type.id.compareTo(right.type.id);
+      if (byType != 0) {
+        return byType;
+      }
+      return left.displayTitle.compareTo(right.displayTitle);
+    });
+  }
+
+  String _parsedItemUniquenessKey(ParsedContentItem item) {
+    final normalizedTitle = item.displayTitle
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
+        .trim();
+    final normalizedContent = item.displayContent
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9=+\-*/^ ]+'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    final heading = '${item.metadata['heading'] ?? ''}'.trim().toLowerCase();
+    return '${item.type.id}|${item.sourceIndex}|$heading|$normalizedTitle|$normalizedContent';
+  }
+
+  List<ParsedContentItem> _prioritizeItemsForGeneration(
+    List<ParsedContentItem> items,
+  ) {
+    final buckets = <String, List<ParsedContentItem>>{};
+    final sectionOrder = <String, int>{};
+    for (final item in items) {
+      final sectionKey =
+          '${item.metadata['record_section_id'] ?? item.metadata['heading'] ?? item.groupId ?? 'ungrouped'}'
+              .trim();
+      sectionOrder.putIfAbsent(sectionKey, () => item.sourceIndex);
+      buckets.putIfAbsent(sectionKey, () => <ParsedContentItem>[]).add(item);
+    }
+    final orderedSections = buckets.keys.toList(growable: false)
+      ..sort((left, right) {
+        final leftScore = _sectionGenerationPriority(
+          buckets[left] ?? const <ParsedContentItem>[],
+        );
+        final rightScore = _sectionGenerationPriority(
+          buckets[right] ?? const <ParsedContentItem>[],
+        );
+        final byScore = rightScore.compareTo(leftScore);
+        if (byScore != 0) {
+          return byScore;
+        }
+        return (sectionOrder[left] ?? 0).compareTo(sectionOrder[right] ?? 0);
+      });
+    for (final bucket in buckets.values) {
+      bucket.sort((left, right) {
+        final byPriority = _generationPriorityForItem(
+          right,
+        ).compareTo(_generationPriorityForItem(left));
+        if (byPriority != 0) {
+          return byPriority;
+        }
+        final byConfidence = right.confidence.compareTo(left.confidence);
+        if (byConfidence != 0) {
+          return byConfidence;
+        }
+        return left.sourceIndex.compareTo(right.sourceIndex);
+      });
+    }
+    final remaining = {
+      for (final entry in buckets.entries)
+        entry.key: entry.value.toList(growable: true),
+    };
+    final ordered = <ParsedContentItem>[];
+    var added = true;
+    while (added) {
+      added = false;
+      for (final sectionKey in orderedSections) {
+        final bucket = remaining[sectionKey];
+        if (bucket == null || bucket.isEmpty) {
+          continue;
+        }
+        ordered.add(bucket.removeAt(0));
+        added = true;
+      }
+    }
+    return ordered;
+  }
+
+  double _sectionGenerationPriority(List<ParsedContentItem> items) {
+    if (items.isEmpty) {
+      return 0.0;
+    }
+    final total = items.fold<double>(
+      0.0,
+      (sum, item) => sum + _generationPriorityForItem(item) + item.confidence,
+    );
+    return total / items.length;
+  }
+
+  int _generationPriorityForItem(ParsedContentItem item) {
+    final recordType = '${item.metadata['record_type'] ?? ''}'.trim();
+    final groupKind = '${item.metadata['group_kind'] ?? ''}'.trim();
+    if (recordType == StructuredRecordType.formulaExplanation.id) {
+      return 10;
+    }
+    if (recordType == StructuredRecordType.variableMeaning.id) {
+      return 9;
+    }
+    if (recordType == StructuredRecordType.processSteps.id ||
+        groupKind == 'process_sequence' ||
+        item.metadata['sequence_signal'] == true) {
+      return 8;
+    }
+    if (item.isStructuredDefinition) {
+      return 7;
+    }
+    switch (item.type) {
+      case ParsedContentType.questionAnswer:
+        return 6;
+      case ParsedContentType.exampleBased:
+        return 5;
+      case ParsedContentType.compareContrast:
+      case ParsedContentType.factualStatement:
+        return 4;
+      case ParsedContentType.groupedItem:
+      case ParsedContentType.enumerationItem:
+        return 3;
+      case ParsedContentType.groupedHeading:
+        return 2;
+      case ParsedContentType.bulletTermDefinition:
+      case ParsedContentType.termDefinition:
+        return 7;
+      case ParsedContentType.unknown:
+        return 0;
+    }
+  }
+
+  int _candidateRankingPriority(SmartQuizCandidate candidate) {
+    final quizType = QuizTypeX.fromId(candidate.questionTypeId);
+    switch (quizType) {
+      case QuizType.matching:
+        return 3;
+      case QuizType.multipleResponse:
+        return 2;
+      case QuizType.fillInTheBlanks:
+        return candidate.metadata['exact_fallback'] == true ? 0 : 1;
+      case QuizType.flashcard:
+        return candidate.metadata['exact_fallback'] == true ? 0 : 1;
+      case QuizType.multipleChoice:
+      case QuizType.identification:
+      case QuizType.trueFalse:
+      case QuizType.evaluation:
+      case null:
+        return 0;
+    }
+  }
+
   int _seedFrom(String input) {
     var hash = 17;
     for (final unit in input.codeUnits) {
@@ -2684,9 +3313,28 @@ class SmartQuizEngine {
     return hash;
   }
 
-  String _fingerprint(String input) => _seedFrom(
-    '$_fingerprintVersion:${input.trim()}',
+  String _fingerprint(
+    String input, {
+    required bool preserveSourceWording,
+  }) => _seedFrom(
+    '$_fingerprintVersion:${preserveSourceWording ? 'exact' : 'normalized'}:${input.trim()}',
   ).toRadixString(16).padLeft(8, '0');
+}
+
+Map<String, Object?> _buildPreviewOnWorker(Map<String, Object?> request) {
+  final quizTypeIds = ((request['quiz_type_ids'] as List?) ?? const <Object?>[])
+      .map((value) => QuizTypeX.fromId('$value'))
+      .whereType<QuizType>()
+      .toSet();
+  final preview = SmartQuizEngine().buildPreviewSync(
+    sourceText: (request['source_text'] as String?) ?? '',
+    quizTypes: quizTypeIds.isEmpty ? allQuizTypes() : quizTypeIds,
+    targetCount: (request['target_count'] as num?)?.toInt() ?? 12,
+    difficulty: (request['difficulty'] as String?) ?? 'medium',
+    preserveSourceWording:
+        (request['preserve_source_wording'] as bool?) ?? false,
+  );
+  return preview.toMap();
 }
 
 class _EngineProfile {
@@ -2754,6 +3402,8 @@ class _StructuredRecordBuilder {
       switch (record.type) {
         case StructuredRecordType.termDefinition:
         case StructuredRecordType.acronymMeaning:
+        case StructuredRecordType.formulaExplanation:
+        case StructuredRecordType.variableMeaning:
           items.add(_materializeDefinitionRecord(record));
           break;
         case StructuredRecordType.conceptExplanation:
@@ -2762,6 +3412,12 @@ class _StructuredRecordBuilder {
                 ? _materializeConceptExampleRecord(record)
                 : _materializeDefinitionRecord(record),
           );
+          break;
+        case StructuredRecordType.exampleConcept:
+          items.add(_materializeConceptExampleRecord(record));
+          break;
+        case StructuredRecordType.theoremRuleStatement:
+          items.add(_materializeStatementRecord(record));
           break;
         case StructuredRecordType.functionPurpose:
           items.add(
@@ -2841,6 +3497,149 @@ class _StructuredRecordBuilder {
     return records;
   }
 
+  StructuredRecordType _recordTypeForDefinitionItem({
+    required ParsedContentItem item,
+    required String term,
+    required String definition,
+  }) {
+    final definitionPattern =
+        ((item.metadata['definition_pattern'] as String?) ?? '').trim();
+    final relationshipKind =
+        ((item.metadata['relationship_kind'] as String?) ?? 'general_fact')
+            .trim();
+    final theoremFlag = item.metadata['theorem_rule_statement'] == true;
+    if (_isVariableMeaningItem(item)) {
+      return StructuredRecordType.variableMeaning;
+    }
+    if (_isFormulaItem(item)) {
+      return StructuredRecordType.formulaExplanation;
+    }
+    if (theoremFlag || _looksLikeTheoremRuleText('$term $definition')) {
+      return StructuredRecordType.theoremRuleStatement;
+    }
+    if (_looksLikeAcronymToken(term) ||
+        definitionPattern.contains('acronym') ||
+        (_looksLikeAcronymToken(definition) &&
+            !_looksLikeExplanationBody(term))) {
+      return StructuredRecordType.acronymMeaning;
+    }
+    if (relationshipKind == 'function_purpose') {
+      return StructuredRecordType.functionPurpose;
+    }
+    if (((item.metadata['multi_line'] as bool?) ?? false) &&
+        definition.split(RegExp(r'\s+')).length >= 9) {
+      return StructuredRecordType.conceptExplanation;
+    }
+    final definitionWordCount = definition
+        .split(RegExp(r'\s+'))
+        .where((value) => value.trim().isNotEmpty)
+        .length;
+    if ((item.raw.contains('\n') ||
+            item.metadata['heading_definition_relation'] == true) &&
+        definitionWordCount >= 8 &&
+        _looksLikeExplanatoryDefinition(definition)) {
+      return StructuredRecordType.conceptExplanation;
+    }
+    return StructuredRecordType.termDefinition;
+  }
+
+  bool _isFormulaItem(ParsedContentItem item) {
+    final expression = ((item.metadata['formula_expression'] as String?) ?? '')
+        .trim();
+    final relationshipKind =
+        ((item.metadata['relationship_kind'] as String?) ?? '').trim();
+    return expression.isNotEmpty || relationshipKind == 'formula_explanation';
+  }
+
+  bool _isVariableMeaningItem(ParsedContentItem item) {
+    return item.metadata['variable_meaning'] == true ||
+        ((item.metadata['variable_symbol'] as String?) ?? '').trim().isNotEmpty;
+  }
+
+  bool _looksLikeTheoremRuleText(String text) {
+    return RegExp(
+      r'\b(?:theorem|law|principle|property|rule)\b',
+      caseSensitive: false,
+    ).hasMatch(text);
+  }
+
+  bool _looksLikeFormulaExpression(String text) {
+    final cleaned = text.trim();
+    if (cleaned.length < 3) {
+      return false;
+    }
+    if (_looksLikeUnitAnnotatedMeaning(cleaned)) {
+      return false;
+    }
+    final hasEquals = cleaned.contains('=');
+    final hasFunction = RegExp(
+      r'\b(?:sin|cos|tan|log|ln|sqrt)\b',
+      caseSensitive: false,
+    ).hasMatch(cleaned);
+    final hasMathOperator =
+        RegExp(r'[+*/^()]').hasMatch(cleaned) ||
+        RegExp('[\\u00B1\\u221A]').hasMatch(cleaned);
+    final hasMinusExpression = RegExp(
+      r'\b(?:\d+|[A-Za-z])\s*-\s*(?:\d+|[A-Za-z])\b',
+    ).hasMatch(cleaned);
+    if (!(hasEquals || hasFunction || hasMathOperator || hasMinusExpression)) {
+      return false;
+    }
+    final operatorCount =
+        RegExp(r'[=+*/^()]').allMatches(cleaned).length +
+        RegExp('[\\u00B1\\u221A]').allMatches(cleaned).length +
+        (hasMinusExpression ? 1 : 0);
+    final variableLikeCount =
+        RegExp(r'[A-Za-z]').allMatches(cleaned).length +
+        RegExp(r'\d').allMatches(cleaned).length;
+    final variableTokenCount = RegExp(
+      r'\b[A-Za-z](?:_[A-Za-z0-9]+)?\b',
+    ).allMatches(cleaned).length;
+    final wordCount = cleaned
+        .split(RegExp(r'\s+'))
+        .where((value) => value.trim().isNotEmpty)
+        .length;
+    final longWordCount = RegExp(
+      r'\b[A-Za-z]{4,}\b',
+    ).allMatches(cleaned).length;
+    if (!hasEquals && !hasFunction && !hasMathOperator && longWordCount > 0) {
+      return false;
+    }
+    return operatorCount >= 1 &&
+        variableLikeCount >= 3 &&
+        (hasEquals || hasFunction || variableTokenCount >= 2) &&
+        wordCount <= 20;
+  }
+
+  bool _looksLikeUnitAnnotatedMeaning(String text) {
+    final cleaned = text.trim();
+    if (cleaned.isEmpty || cleaned.contains('=')) {
+      return false;
+    }
+    final match = RegExp(r'^(.*?)\s*\(([^()]+)\)\s*$').firstMatch(cleaned);
+    if (match == null) {
+      return false;
+    }
+    final prefix = (match.group(1) ?? '').trim();
+    final units = (match.group(2) ?? '')
+        .replaceAll('\u00B7', '/')
+        .replaceAll('*', '/')
+        .trim();
+    if (!RegExp(r'\b[A-Za-z]{4,}\b').hasMatch(prefix)) {
+      return false;
+    }
+    if (RegExp(r'[=+^]').hasMatch(prefix)) {
+      return false;
+    }
+    return RegExp(
+      r'^[A-Za-z%][A-Za-z0-9%]*(?:\s*/\s*[A-Za-z%][A-Za-z0-9%]*)*(?:\s*\^\s*-?\d+)?(?:\s*/\s*[A-Za-z%][A-Za-z0-9%]*(?:\s*\^\s*-?\d+)?)*$',
+    ).hasMatch(units);
+  }
+
+  bool _isVariableSymbol(String value) {
+    return RegExp(r'^[A-Za-z][A-Za-z0-9_^]{0,10}$').hasMatch(value.trim());
+  }
+
   StructuredQuizRecord? _recordFromItem(ParsedContentItem item) {
     final commonMetadata = _itemCommonMetadata(item);
     final sourceEndIndex = _itemSourceEndIndex(item);
@@ -2859,21 +3658,36 @@ class _StructuredRecordBuilder {
                 .trim();
         final definitionPattern =
             ((item.metadata['definition_pattern'] as String?) ?? '').trim();
+        final formulaExpression =
+            ((item.metadata['formula_expression'] as String?) ?? '').trim();
+        final canonicalFormulaExpression = _canonicalFormulaExpressionValue(
+          formulaExpression.isEmpty ? definition : formulaExpression,
+        );
+        final subjectDomain =
+            ((item.metadata['subject_domain'] as String?) ?? '').trim();
+        final theoremTitle =
+            ((item.metadata['academic_title'] as String?) ?? '').trim();
+        final formulaContext =
+            ((item.metadata['formula_context'] as String?) ?? '').trim();
+        final variableSymbol =
+            ((item.metadata['variable_symbol'] as String?) ?? term).trim();
         if (term.isEmpty || definition.isEmpty) {
           return null;
         }
-        final recordType =
-            _looksLikeAcronymToken(term) ||
-                definitionPattern.contains('acronym') ||
-                (_looksLikeAcronymToken(definition) &&
-                    !_looksLikeExplanationBody(term))
-            ? StructuredRecordType.acronymMeaning
-            : relationshipKind == 'function_purpose'
-            ? StructuredRecordType.functionPurpose
-            : ((item.metadata['multi_line'] as bool?) ?? false) &&
-                  definition.split(RegExp(r'\s+')).length >= 9
-            ? StructuredRecordType.conceptExplanation
-            : StructuredRecordType.termDefinition;
+        final recordType = _recordTypeForDefinitionItem(
+          item: item,
+          term: term,
+          definition: definition,
+        );
+        final baseFields = <String, Object?>{
+          'term': term,
+          'definition': definition,
+          if (relationshipKind.isNotEmpty)
+            'relationship_kind': relationshipKind,
+          if (definitionPattern.isNotEmpty)
+            'definition_pattern': definitionPattern,
+          if (subjectDomain.isNotEmpty) 'subject_domain': subjectDomain,
+        };
         return StructuredQuizRecord(
           id: 'record-${item.id}',
           sourceRaw: item.raw,
@@ -2889,8 +3703,7 @@ class _StructuredRecordBuilder {
           coverageTags: coverageTags,
           sourceItemIds: <String>[item.id],
           fields: <String, Object?>{
-            'term': term,
-            'definition': definition,
+            ...baseFields,
             if (recordType == StructuredRecordType.acronymMeaning) ...{
               'acronym': term,
               'meaning': definition,
@@ -2899,10 +3712,27 @@ class _StructuredRecordBuilder {
               'concept': term,
               'explanation': definition,
             },
-            if (relationshipKind.isNotEmpty)
-              'relationship_kind': relationshipKind,
-            if (definitionPattern.isNotEmpty)
-              'definition_pattern': definitionPattern,
+            if (recordType == StructuredRecordType.formulaExplanation) ...{
+              'concept': term,
+              'formula': canonicalFormulaExpression,
+              'formula_expression': canonicalFormulaExpression,
+              'explanation':
+                  ((item.metadata['formula_explanation'] as String?) ?? '')
+                      .trim(),
+            },
+            if (recordType == StructuredRecordType.variableMeaning) ...{
+              'variable': variableSymbol,
+              'variable_symbol': variableSymbol,
+              'meaning': definition,
+              'formula_context': formulaContext,
+              if (item.metadata['units'] != null)
+                'units': item.metadata['units'],
+            },
+            if (recordType == StructuredRecordType.theoremRuleStatement) ...{
+              'theorem': theoremTitle.isEmpty ? term : theoremTitle,
+              'statement': definition,
+              'academic_title': theoremTitle.isEmpty ? term : theoremTitle,
+            },
           },
           metadata: commonMetadata,
         );
@@ -2944,9 +3774,9 @@ class _StructuredRecordBuilder {
           sourceRaw: item.raw,
           sourceIndex: item.sourceIndex,
           sourceEndIndex: sourceEndIndex,
-          type: StructuredRecordType.conceptExplanation,
+          type: StructuredRecordType.exampleConcept,
           title: concept,
-          content: '$example is an example of $concept.',
+          content: example,
           confidence: item.confidence,
           topicId: topicId,
           sectionId: sectionId,
@@ -2956,7 +3786,7 @@ class _StructuredRecordBuilder {
           fields: <String, Object?>{
             'concept': concept,
             'example': example,
-            'explanation': '$example is an example of $concept.',
+            'definition': example,
           },
           metadata: commonMetadata,
         );
@@ -2971,6 +3801,8 @@ class _StructuredRecordBuilder {
         }
         final recordType = item.type == ParsedContentType.compareContrast
             ? StructuredRecordType.compareContrast
+            : (item.metadata['theorem_rule_statement'] as bool? ?? false)
+            ? StructuredRecordType.theoremRuleStatement
             : relationshipKind == 'cause_effect'
             ? StructuredRecordType.causeEffect
             : relationshipKind == 'function_purpose'
@@ -2997,6 +3829,10 @@ class _StructuredRecordBuilder {
                 ((item.metadata['primary_term'] as String?) ?? item.title)
                     .trim(),
             'relationship_kind': relationshipKind,
+            if (recordType == StructuredRecordType.theoremRuleStatement)
+              'theorem':
+                  ((item.metadata['academic_title'] as String?) ?? item.title)
+                      .trim(),
             if (item.metadata['left'] != null) 'left': item.metadata['left'],
             if (item.metadata['right'] != null) 'right': item.metadata['right'],
           },
@@ -3056,6 +3892,9 @@ class _StructuredRecordBuilder {
         final term = ((item.metadata['term'] as String?) ?? item.title).trim();
         final definition =
             ((item.metadata['definition'] as String?) ?? item.content).trim();
+        if (_isFormulaItem(item) || _isVariableMeaningItem(item)) {
+          return null;
+        }
         if (term.isEmpty || definition.split(RegExp(r'\s+')).length < 4) {
           return null;
         }
@@ -3123,37 +3962,7 @@ class _StructuredRecordBuilder {
           },
         );
       case ParsedContentType.exampleBased:
-        final concept = ((item.metadata['concept'] as String?) ?? item.title)
-            .trim();
-        final example = ((item.metadata['example'] as String?) ?? item.content)
-            .trim();
-        if (concept.isEmpty || example.isEmpty) {
-          return null;
-        }
-        return StructuredQuizRecord(
-          id: 'record-${item.id}-prompt',
-          sourceRaw: item.raw,
-          sourceIndex: item.sourceIndex,
-          sourceEndIndex: sourceEndIndex,
-          type: StructuredRecordType.promptKeyPoints,
-          title: 'Explain why "$example" fits "$concept"',
-          content: '$example is an example of $concept.',
-          confidence: (item.confidence - 0.05).clamp(0.0, 1.0),
-          topicId: topicId,
-          sectionId: sectionId,
-          groupId: item.groupId,
-          coverageTags: coverageTags,
-          sourceItemIds: <String>[item.id],
-          fields: <String, Object?>{
-            'prompt': 'Explain why "$example" is an example of "$concept".',
-            'reference_answer': '$example is an example of $concept.',
-            'key_points': _keywordListFromText('$concept $example', limit: 6),
-          },
-          metadata: <String, Object?>{
-            'source_parser_type': item.type.id,
-            'relationship_kind': 'example',
-          },
-        );
+        return null;
       case ParsedContentType.groupedHeading:
       case ParsedContentType.groupedItem:
       case ParsedContentType.enumerationItem:
@@ -3229,6 +4038,16 @@ class _StructuredRecordBuilder {
       'block_id': item.metadata['block_id'],
       'definition_pattern': item.metadata['definition_pattern'],
       'line_span_end': item.metadata['line_span_end'],
+      'subject_domain': item.metadata['subject_domain'],
+      'academic_title': item.metadata['academic_title'],
+      'formula_expression': item.metadata['formula_expression'],
+      'formula_explanation': item.metadata['formula_explanation'],
+      'formula_context': item.metadata['formula_context'],
+      'variable_symbol': item.metadata['variable_symbol'],
+      'variable_meaning': item.metadata['variable_meaning'],
+      'units': item.metadata['units'],
+      'theorem_rule_statement': item.metadata['theorem_rule_statement'],
+      'exact_mode_recommended': item.metadata['exact_mode_recommended'],
     };
   }
 
@@ -3295,6 +4114,9 @@ class _StructuredRecordBuilder {
         '${item.metadata['definition_pattern']}',
       if (item.metadata['relationship_kind'] is String)
         '${item.metadata['relationship_kind']}',
+      if (item.metadata['subject_domain'] is String)
+        '${item.metadata['subject_domain']}',
+      if (item.metadata['exact_mode_recommended'] == true) 'exact_mode',
       ...extra,
     };
     return tags.where((tag) => tag.trim().isNotEmpty).toList(growable: false);
@@ -3319,6 +4141,17 @@ class _StructuredRecordBuilder {
     }
     final groupKind = '${group.metadata['group_kind'] ?? 'category_items'}'
         .trim();
+    final allVariableMeanings =
+        sourceItems.isNotEmpty &&
+        sourceItems.every(
+          (item) =>
+              item.metadata['variable_meaning'] == true ||
+              item.metadata['record_type'] ==
+                  StructuredRecordType.variableMeaning.id,
+        );
+    if (allVariableMeanings) {
+      return null;
+    }
     final sourceIndex = sourceItems.isEmpty
         ? 0
         : sourceItems
@@ -3505,6 +4338,8 @@ class _StructuredRecordBuilder {
         return term.isNotEmpty &&
             definition.isNotEmpty &&
             term.toLowerCase() != definition.toLowerCase() &&
+            !_looksLikeFormulaExpression(definition) &&
+            !_looksLikeTheoremRuleText('$term $definition') &&
             (record.type != StructuredRecordType.conceptExplanation ||
                 definition.split(RegExp(r'\s+')).length >= 5) &&
             (record.type != StructuredRecordType.functionPurpose ||
@@ -3515,12 +4350,51 @@ class _StructuredRecordBuilder {
                 '${record.fields['relationship_kind'] ?? record.metadata['relationship_kind'] ?? ''}'
                         .trim() ==
                     'function_purpose');
+      case StructuredRecordType.formulaExplanation:
+        final concept =
+            '${record.fields['concept'] ?? record.fields['term'] ?? record.title}'
+                .trim();
+        final formula = _canonicalFormulaExpressionValue(
+          '${record.fields['formula_expression'] ?? record.fields['formula'] ?? record.content}'
+              .trim(),
+        );
+        return concept.isNotEmpty &&
+            formula.isNotEmpty &&
+            _looksLikeFormulaExpression(formula);
+      case StructuredRecordType.variableMeaning:
+        final symbol =
+            '${record.fields['variable_symbol'] ?? record.fields['variable'] ?? record.title}'
+                .trim();
+        final meaning =
+            '${record.fields['meaning'] ?? record.fields['definition'] ?? record.content}'
+                .trim();
+        return _isVariableSymbol(symbol) &&
+            meaning.isNotEmpty &&
+            !_looksLikeFormulaExpression(meaning) &&
+            symbol.toLowerCase() != meaning.toLowerCase();
+      case StructuredRecordType.theoremRuleStatement:
+        final theorem =
+            '${record.fields['theorem'] ?? record.fields['academic_title'] ?? record.title}'
+                .trim();
+        final statement = '${record.fields['statement'] ?? record.content}'
+            .trim();
+        return theorem.isNotEmpty &&
+            statement.isNotEmpty &&
+            _looksLikeTheoremRuleText('$theorem $statement');
       case StructuredRecordType.questionAnswer:
         final question = '${record.fields['question'] ?? record.title}'.trim();
         final answer = '${record.fields['answer'] ?? record.content}'.trim();
         return question.isNotEmpty &&
             answer.isNotEmpty &&
             question.toLowerCase() != answer.toLowerCase();
+      case StructuredRecordType.exampleConcept:
+        final concept = '${record.fields['concept'] ?? record.title}'.trim();
+        final example =
+            '${record.fields['example'] ?? record.fields['definition'] ?? record.content}'
+                .trim();
+        return concept.isNotEmpty &&
+            example.isNotEmpty &&
+            concept.toLowerCase() != example.toLowerCase();
       case StructuredRecordType.categoryItems:
       case StructuredRecordType.processSteps:
         final items = _stringListField(record.fields['items'])
@@ -3604,10 +4478,27 @@ class _StructuredRecordBuilder {
   }
 
   ParsedContentItem _materializeDefinitionRecord(StructuredQuizRecord record) {
-    final term = '${record.fields['term'] ?? record.title}'.trim();
-    final definition =
+    final term = switch (record.type) {
+      StructuredRecordType.formulaExplanation =>
+        '${record.fields['concept'] ?? record.fields['term'] ?? record.title}'
+            .trim(),
+      StructuredRecordType.variableMeaning =>
+        '${record.fields['variable_symbol'] ?? record.fields['variable'] ?? record.title}'
+            .trim(),
+      _ => '${record.fields['term'] ?? record.title}'.trim(),
+    };
+    final definition = switch (record.type) {
+      StructuredRecordType.formulaExplanation => _canonicalFormulaExpressionValue(
+        '${record.fields['formula_expression'] ?? record.fields['formula'] ?? record.content}'
+            .trim(),
+      ),
+      StructuredRecordType.variableMeaning =>
+        '${record.fields['meaning'] ?? record.fields['definition'] ?? record.content}'
+            .trim(),
+      _ =>
         '${record.fields['definition'] ?? record.fields['meaning'] ?? record.fields['explanation'] ?? record.content}'
-            .trim();
+            .trim(),
+    };
     return ParsedContentItem(
       id: 'record-item-${record.id}',
       type: ParsedContentType.termDefinition,
@@ -3625,6 +4516,19 @@ class _StructuredRecordBuilder {
           'relationship_kind':
               record.fields['relationship_kind'] ??
               record.metadata['relationship_kind'],
+          if (record.type == StructuredRecordType.formulaExplanation) ...{
+            'formula_expression':
+                record.fields['formula_expression'] ?? record.fields['formula'],
+            'formula_explanation': record.fields['explanation'],
+            'exact_mode_recommended': true,
+          },
+          if (record.type == StructuredRecordType.variableMeaning) ...{
+            'variable_symbol':
+                record.fields['variable_symbol'] ?? record.fields['variable'],
+            'variable_meaning': true,
+            'formula_context': record.fields['formula_context'],
+            'units': record.fields['units'],
+          },
         },
       ),
     );
@@ -3685,6 +4589,10 @@ class _StructuredRecordBuilder {
     final statement = '${record.fields['statement'] ?? record.content}'.trim();
     final relationshipKind =
         '${record.fields['relationship_kind'] ?? 'general_fact'}'.trim();
+    final title = record.type == StructuredRecordType.theoremRuleStatement
+        ? '${record.fields['theorem'] ?? record.fields['academic_title'] ?? record.title}'
+              .trim()
+        : '${record.fields['primary_term'] ?? record.title}'.trim();
     return ParsedContentItem(
       id: 'record-item-${record.id}',
       type:
@@ -3692,7 +4600,7 @@ class _StructuredRecordBuilder {
               relationshipKind == 'compare_contrast'
           ? ParsedContentType.compareContrast
           : ParsedContentType.factualStatement,
-      title: '${record.fields['primary_term'] ?? record.title}'.trim(),
+      title: title,
       content: statement,
       raw: record.sourceRaw,
       groupId: record.groupId,
@@ -3701,9 +4609,10 @@ class _StructuredRecordBuilder {
       metadata: _recordItemMetadata(
         record,
         extra: <String, Object?>{
-          'primary_term': '${record.fields['primary_term'] ?? record.title}'
-              .trim(),
+          'primary_term': title,
           'relationship_kind': relationshipKind,
+          if (record.type == StructuredRecordType.theoremRuleStatement)
+            'theorem_rule_statement': true,
           if (record.fields['left'] != null) 'left': record.fields['left'],
           if (record.fields['right'] != null) 'right': record.fields['right'],
         },
@@ -3890,12 +4799,23 @@ class _StructuredRecordBuilder {
   bool _looksLikeAcronymToken(String text) =>
       RegExp(r'^[A-Z][A-Z0-9&]{1,15}$').hasMatch(text.trim());
 
+  bool _looksLikeExplanatoryDefinition(String text) {
+    final cleaned = text.trim();
+    if (cleaned.length < 6 ||
+        cleaned.endsWith(':') ||
+        cleaned.contains('?') ||
+        RegExp(r'[@#%]{2,}|[\\/]{2,}').hasMatch(cleaned)) {
+      return false;
+    }
+    return RegExp(
+          r'^(?:it\s+)?(?:is|are|means|refers to|is defined as|can be defined as|known as|called|can be described as|can be understood as|consists of|includes|contains|uses|definition of|the definition of|meaning of|the meaning of|formula for|the formula for|equation for|the equation for|expression for|the expression for|process of|the process of|act of|the act of|study of|the study of|movement of|the movement of|response to|the response to|use of|the use of|function of|the function of|purpose of|the purpose of|role of|the role of|an example of|example of|a type of|type of|a kind of|kind of|characterized by|is characterized by|is composed of|is made up of|used for|is used for|responsible for|is responsible for|serves as|functions as|helps|allows|enables)\b',
+          caseSensitive: false,
+        ).hasMatch(cleaned) ||
+        _looksLikeExplanatoryTextShape(cleaned);
+  }
+
   bool _looksLikeExplanationBody(String text) =>
-      text
-          .split(RegExp(r'\s+'))
-          .where((part) => part.trim().isNotEmpty)
-          .length >=
-      4;
+      _looksLikeExplanatoryTextShape(text);
 
   List<String> _stringListField(Object? raw) {
     if (raw is! List) {
@@ -4066,12 +4986,16 @@ class _CoverageAnalyzer {
       ..sort((left, right) => left.lineIndex.compareTo(right.lineIndex));
     final topicBuckets = <String, _CoverageTopicAccumulator>{};
     final skipReasons = <String, int>{};
+    final uncoveredUsefulCandidates = <StructuredCoverageEntry>[];
     for (final entry in orderedEntries) {
       if (entry.status == StructuredCoverageStatus.skipped ||
           entry.status == StructuredCoverageStatus.lowConfidence) {
         final reason = (entry.reason ?? _defaultSkipReason(entry.text)).trim();
         if (reason.isNotEmpty) {
           skipReasons[reason] = (skipReasons[reason] ?? 0) + 1;
+        }
+        if (_looksUsefulButUncovered(entry.text)) {
+          uncoveredUsefulCandidates.add(entry);
         }
       }
       final topicKey = entry.topicId ?? entry.sectionId ?? 'ungrouped';
@@ -4093,6 +5017,11 @@ class _CoverageAnalyzer {
               .toList(growable: false)
             ..sort((left, right) => left.label.compareTo(right.label)),
       skipReasons: skipReasons,
+      recordTypeCounts: <String, int>{
+        for (final type in StructuredRecordType.values)
+          type.id: records.where((record) => record.type == type).length,
+      },
+      uncoveredUsefulCandidates: uncoveredUsefulCandidates,
     );
   }
 
@@ -4139,6 +5068,22 @@ class _CoverageAnalyzer {
       return 'Short fragment with limited context.';
     }
     return 'No validated structured relationship detected yet.';
+  }
+
+  bool _looksUsefulButUncovered(String text) {
+    final cleaned = text.trim();
+    if (cleaned.length < 6) {
+      return false;
+    }
+    return RegExp(
+          r'\b(is|are|means|refers to|is defined as|can be defined as|is called|stands for|the meaning of|the definition of|causes|because|therefore|thus|as a result|is used for|used for|function of|purpose of|role of|for example|for instance|such as|including|steps in|stages of|process of|formula|equation|theorem|law|principle|property)\b',
+          caseSensitive: false,
+        ).hasMatch(cleaned) ||
+        RegExp(r'[A-Za-z]\s*=\s*[A-Za-z0-9(]').hasMatch(cleaned) ||
+        RegExp(
+          r'^(?:where\s+)?[A-Za-z][A-Za-z0-9_^]{0,10}\s+(?:is|represents|means|refers to|denotes|stands for)\b',
+          caseSensitive: false,
+        ).hasMatch(cleaned);
   }
 
   String? _topicIdFromMetadata(Map<String, Object?> metadata) {
@@ -4269,6 +5214,42 @@ class _DefinitionPatternMatch {
   final Map<String, Object?> metadata;
 }
 
+class _FormulaPatternMatch {
+  const _FormulaPatternMatch({
+    required this.concept,
+    required this.formula,
+    required this.pattern,
+    required this.baseConfidence,
+    this.explanation,
+    this.metadata = const <String, Object?>{},
+  });
+
+  final String concept;
+  final String formula;
+  final String pattern;
+  final double baseConfidence;
+  final String? explanation;
+  final Map<String, Object?> metadata;
+}
+
+class _VariableMeaningMatch {
+  const _VariableMeaningMatch({
+    required this.symbol,
+    required this.meaning,
+    required this.pattern,
+    required this.baseConfidence,
+    this.units,
+    this.metadata = const <String, Object?>{},
+  });
+
+  final String symbol;
+  final String meaning;
+  final String pattern;
+  final double baseConfidence;
+  final String? units;
+  final Map<String, Object?> metadata;
+}
+
 class _NormalizedLine {
   const _NormalizedLine({
     required this.index,
@@ -4278,6 +5259,7 @@ class _NormalizedLine {
     required this.isBlank,
     required this.isBullet,
     required this.isNumbered,
+    required this.indentLevel,
     required this.mergedLineCount,
   });
 
@@ -4288,6 +5270,7 @@ class _NormalizedLine {
   final bool isBlank;
   final bool isBullet;
   final bool isNumbered;
+  final int indentLevel;
   final int mergedLineCount;
 }
 
@@ -4317,13 +5300,13 @@ class _TextNormalizer {
   );
 
   static const Map<String, String> _artifactReplacements = {
-    'â€¢': '\u2022',
-    'â€“': '\u2013',
-    'â€”': '\u2014',
-    'â€˜': "'",
-    'â€™': "'",
-    'â€œ': '"',
-    'â€': '"',
+    'Ã¢â‚¬Â¢': '\u2022',
+    'Ã¢â‚¬â€œ': '\u2013',
+    'Ã¢â‚¬â€': '\u2014',
+    'Ã¢â‚¬Ëœ': "'",
+    'Ã¢â‚¬â„¢': "'",
+    'Ã¢â‚¬Å“': '"',
+    'Ã¢â‚¬Â': '"',
   };
 
   _NormalizationResult normalize(
@@ -4339,6 +5322,8 @@ class _TextNormalizer {
     final rawLines = normalized.split('\n');
     final mergedLines = <_MergedRawLine>[];
     _MergedRawLine? pending;
+    String? previousNonBlankLine;
+    var previousWasBlank = true;
     void flushPending() {
       if (pending == null) {
         return;
@@ -4349,9 +5334,13 @@ class _TextNormalizer {
 
     for (var index = 0; index < rawLines.length; index++) {
       final rawLine = rawLines[index];
+      final normalizedLine = _normalizeLineArtifacts(
+        rawLine,
+        preserveSourceWording: preserveSourceWording,
+      );
       final compact = preserveSourceWording
-          ? rawLine.replaceAll(RegExp(r'[ ]{2,}'), ' ').trimRight()
-          : rawLine.replaceAll(RegExp(r'\s+'), ' ').trimRight();
+          ? normalizedLine.replaceAll(RegExp(r'[ ]{2,}'), ' ').trimRight()
+          : normalizedLine.replaceAll(RegExp(r'\s+'), ' ').trimRight();
       final text = compact.trim();
       final isBlank = text.isEmpty;
       final isBullet = _bulletLeaderPattern.hasMatch(rawLine);
@@ -4359,6 +5348,7 @@ class _TextNormalizer {
 
       if (isBlank) {
         flushPending();
+        previousWasBlank = true;
         mergedLines.add(
           _MergedRawLine(
             index: index,
@@ -4372,6 +5362,15 @@ class _TextNormalizer {
         );
         continue;
       }
+
+      final normalizedDuplicateKey = text.toLowerCase();
+      if (!previousWasBlank &&
+          previousNonBlankLine == normalizedDuplicateKey &&
+          !isNumbered) {
+        continue;
+      }
+      previousWasBlank = false;
+      previousNonBlankLine = normalizedDuplicateKey;
 
       if (pending != null &&
           _shouldMergeWithPrevious(
@@ -4427,6 +5426,7 @@ class _TextNormalizer {
           isBlank: isBlank,
           isBullet: merged.isBullet,
           isNumbered: merged.isNumbered,
+          indentLevel: _indentLevelForRaw(merged.raw),
           mergedLineCount: merged.mergedLineCount,
         ),
       );
@@ -4465,6 +5465,70 @@ class _TextNormalizer {
     return repaired;
   }
 
+  String _normalizeLineArtifacts(
+    String input, {
+    required bool preserveSourceWording,
+  }) {
+    var normalized = input.replaceAll('\u2212', '-');
+    normalized = _normalizeBullets(normalized);
+    normalized = _normalizeDashes(normalized);
+    if (!preserveSourceWording || !_looksLikeFormulaCarrier(normalized)) {
+      normalized = _normalizeFormulaSpacing(normalized);
+    }
+    normalized = _normalizePunctuation(normalized);
+    normalized = _repairSafeSplitWords(normalized);
+    return normalized.trimRight();
+  }
+
+  String _normalizeBullets(String input) {
+    if (_bulletLeaderPattern.hasMatch(input)) {
+      final stripped = input.replaceFirst(_bulletLeaderPattern, '').trimLeft();
+      return stripped.isEmpty ? '' : '- $stripped';
+    }
+    return input;
+  }
+
+  String _normalizeDashes(String input) {
+    return input.replaceAll('\u2013', '-').replaceAll('\u2014', '-');
+  }
+
+  String _normalizeFormulaSpacing(String input) {
+    var normalized = input;
+    normalized = normalized.replaceAllMapped(
+      RegExp(r'(?<=[A-Za-z0-9\)])=(?=[A-Za-z0-9\(])'),
+      (_) => ' = ',
+    );
+    if (normalized.contains('=')) {
+      normalized = normalized.replaceAllMapped(
+        RegExp(r'(?<=[A-Za-z0-9\)])([+\-^])(?=[A-Za-z0-9\(])'),
+        (match) => ' ${match.group(1)} ',
+      );
+      normalized = normalized.replaceAllMapped(
+        RegExp(r'(?<=[A-Za-z0-9\)])([*/])(?=[A-Za-z0-9\(])'),
+        (match) => ' ${match.group(1)} ',
+      );
+    }
+    return normalized.replaceAll(RegExp(r'[ ]{2,}'), ' ');
+  }
+
+  String _normalizePunctuation(String input) {
+    return input
+        .replaceAll(RegExp(r'\s+([,.;:?!])'), r'$1')
+        .replaceAll(RegExp(r'([,:;])(?=\S)'), r'$1 ');
+  }
+
+  String _repairSafeSplitWords(String input) {
+    return input.replaceAllMapped(
+      RegExp(r'\b([A-Za-z]{3,})-\s+([a-z]{2,})\b'),
+      (match) => '${match.group(1)}${match.group(2)}',
+    );
+  }
+
+  int _indentLevelForRaw(String rawLine) {
+    final leading = RegExp(r'^\s*').firstMatch(rawLine)?.group(0) ?? '';
+    return leading.replaceAll('\t', '  ').length;
+  }
+
   bool _shouldMergeWithPrevious({
     required _MergedRawLine previous,
     required String currentText,
@@ -4482,12 +5546,25 @@ class _TextNormalizer {
     if (_looksLikeStandaloneHeading(currentText)) {
       return false;
     }
+    if (_shouldPreserveAcademicBoundary(
+      previous: previous,
+      currentText: currentText,
+    )) {
+      return false;
+    }
     if (_looksLikeStandaloneConcept(previous.text) &&
         _looksLikeDefinitionBodyStart(currentText)) {
       return false;
     }
     if (RegExp(r'[.!?;:]$').hasMatch(previous.text)) {
       return false;
+    }
+    final currentIndent = _indentLevelForRaw(currentRaw);
+    final previousIndent = _indentLevelForRaw(previous.raw);
+    if (currentIndent > previousIndent &&
+        !_startsWithListMarker(currentRaw) &&
+        !_looksLikeStandaloneHeading(currentText)) {
+      return true;
     }
     final startsLowercaseOrConnector =
         RegExp(r'^[a-z\(]').hasMatch(currentText) ||
@@ -4510,6 +5587,18 @@ class _TextNormalizer {
       return true;
     }
     return false;
+  }
+
+  bool _shouldPreserveAcademicBoundary({
+    required _MergedRawLine previous,
+    required String currentText,
+  }) {
+    if (_looksLikeStandaloneAcademicLine(currentText)) {
+      return true;
+    }
+    return _looksLikeFormulaCarrier(previous.text) &&
+        (_looksLikeVariableMeaningLine(currentText) ||
+            _looksLikeFormulaSupportLine(currentText));
   }
 
   bool _looksLikeStructuredContinuation({
@@ -4563,10 +5652,88 @@ class _TextNormalizer {
       return false;
     }
     return RegExp(
-          r'^(?:it\s+)?(?:is|are|means|refers to|is defined as|known as|called|consists of|includes|contains|uses|the process of|the act of|the study of|the movement of|the response to|the use of|the function of|the purpose of|the role of|an example of|a type of|for example|such as|including|like|helps|allows|enables|used for|is used for|responsible for|is responsible for)\b',
+          r'^(?:it\s+)?(?:is|are|means|refers to|is defined as|known as|called|consists of|includes|contains|uses|definition of|the definition of|meaning of|the meaning of|formula for|the formula for|equation for|the equation for|expression for|the expression for|process of|the process of|act of|the act of|study of|the study of|movement of|the movement of|response to|the response to|use of|the use of|function of|the function of|purpose of|the purpose of|role of|the role of|an example of|example of|a type of|type of|for example|such as|including|like|helps|allows|enables|used for|is used for|responsible for|is responsible for)\b',
           caseSensitive: false,
         ).hasMatch(cleaned) ||
-        RegExp(r'^[a-z]').hasMatch(cleaned);
+        _looksLikeExplanatoryTextShape(cleaned);
+  }
+
+  bool _looksLikeStandaloneAcademicLine(String text) {
+    return _looksLikeFormulaLeadLine(text) ||
+        _looksLikeFormulaCarrier(text) ||
+        _looksLikeVariableMeaningLine(text) ||
+        _looksLikeOrderedStepLine(text);
+  }
+
+  bool _looksLikeFormulaLeadLine(String text) {
+    final cleaned = text.trim();
+    if (cleaned.isEmpty) {
+      return false;
+    }
+    return RegExp(
+          r'^(?:the\s+)?(?:formula|equation|expression)\s+for\b',
+          caseSensitive: false,
+        ).hasMatch(cleaned) ||
+        RegExp(
+          r'^.{2,80}\b(?:formula|equation|expression)\s*[:\-]',
+          caseSensitive: false,
+        ).hasMatch(cleaned) ||
+        RegExp(
+          r'^(?:solve for|to determine|to calculate|substitute|simplify|evaluate|derive|prove)\b',
+          caseSensitive: false,
+        ).hasMatch(cleaned);
+  }
+
+  bool _looksLikeFormulaCarrier(String text) {
+    final cleaned = text.trim();
+    if (cleaned.length < 3 || cleaned.endsWith('?')) {
+      return false;
+    }
+    final hasFormulaLead = RegExp(
+      r'\b(?:formula|equation|expression)\b',
+      caseSensitive: false,
+    ).hasMatch(cleaned);
+    final hasEquals = cleaned.contains('=');
+    final hasMathOperator =
+        RegExp(r'[+*/^()]').hasMatch(cleaned) ||
+        RegExp('[\\u00B1\\u221A]').hasMatch(cleaned);
+    final hasVariableLike = RegExp(r'[A-Za-z]').hasMatch(cleaned);
+    final hasDigits = RegExp(r'\d').hasMatch(cleaned);
+    if (!(hasFormulaLead || hasEquals || hasMathOperator)) {
+      return false;
+    }
+    return (hasFormulaLead && (hasEquals || hasMathOperator)) ||
+        (hasEquals && hasVariableLike && (hasDigits || hasMathOperator)) ||
+        (hasMathOperator && hasVariableLike && hasDigits);
+  }
+
+  bool _looksLikeVariableMeaningLine(String text) {
+    final cleaned = text.trim();
+    if (cleaned.isEmpty) {
+      return false;
+    }
+    return RegExp(
+      r'^(?:where\s+)?[A-Za-z][A-Za-z0-9_^]{0,10}\s+(?:is|represents|means|refers to|denotes|stands for)\s+.+$',
+      caseSensitive: false,
+    ).hasMatch(cleaned);
+  }
+
+  bool _looksLikeFormulaSupportLine(String text) {
+    final cleaned = text.trim();
+    if (cleaned.length < 6) {
+      return false;
+    }
+    return RegExp(
+      r'^(?:where|because|therefore|thus|as a result|to determine|to calculate|substitute|simplify|evaluate|derive|prove)\b',
+      caseSensitive: false,
+    ).hasMatch(cleaned);
+  }
+
+  bool _looksLikeOrderedStepLine(String text) {
+    return RegExp(
+      r'^(?:step\s+\d+|first|second|third|fourth|fifth|next|then|finally)\b',
+      caseSensitive: false,
+    ).hasMatch(text.trim());
   }
 
   bool _looksLikeStandaloneHeading(String text) {
@@ -4670,6 +5837,11 @@ class _ContentParser {
     'belongs to',
     'is categorized as',
     'is classified as',
+    'is composed of',
+    'is made up of',
+    'is characterized by',
+    'serves as',
+    'functions as',
     'stands for',
   ];
   static final List<String> _categoryLeadKeywords = [
@@ -4688,6 +5860,33 @@ class _ContentParser {
     'advantages',
     'disadvantages',
   ];
+  static const List<String> _scienceAcademicKeywords = [
+    'atom',
+    'cell',
+    'coefficient',
+    'compound',
+    'conclusion',
+    'constant',
+    'element',
+    'energy',
+    'equation',
+    'exponent',
+    'expression',
+    'force',
+    'graph',
+    'hypothesis',
+    'law',
+    'mass',
+    'principle',
+    'property',
+    'proportion',
+    'ratio',
+    'reaction',
+    'theorem',
+    'variable',
+    'velocity',
+    'acceleration',
+  ];
   static const String _quoteCharsPattern = "[\"'\\u201c\\u201d\\u2018\\u2019]";
 
   List<ParsedContentItem> parse(List<_NormalizedLine> lines) {
@@ -4703,8 +5902,22 @@ class _ContentParser {
         continue;
       }
 
+      final academicBlock = _parseAcademicBlock(
+        lines: lines,
+        lineListIndex: index,
+        currentHeading: currentHeading,
+        currentGroupId: currentGroupId,
+      );
+      if (academicBlock != null) {
+        items.addAll(academicBlock.items);
+        index += academicBlock.consumedLineCount - 1;
+        continue;
+      }
+
       final next = _nextMeaningfulLine(lines, index + 1);
       final adjacent = _parseAdjacentPair(
+        lines: lines,
+        lineListIndex: index,
         line: line,
         next: next,
         currentHeading: currentHeading,
@@ -4726,6 +5939,7 @@ class _ContentParser {
         continue;
       }
       if (_isHeadingCandidate(line.text, next)) {
+        final previousHeading = currentHeading;
         currentHeading = _stripTrailingSeparator(line.text);
         currentGroupId = 'group-${line.index}';
         items.add(
@@ -4741,6 +5955,11 @@ class _ContentParser {
             metadata: <String, Object?>{
               'heading_title': currentHeading,
               'block_id': line.blockIndex,
+              if (previousHeading != null &&
+                  previousHeading.trim().isNotEmpty &&
+                  previousHeading.trim().toLowerCase() !=
+                      currentHeading.toLowerCase())
+                'parent_heading': previousHeading,
             },
           ),
         );
@@ -4761,6 +5980,8 @@ class _ContentParser {
   }
 
   _ParseOutcome? _parseAdjacentPair({
+    required List<_NormalizedLine> lines,
+    required int lineListIndex,
     required _NormalizedLine line,
     required _NormalizedLine? next,
     required String? currentHeading,
@@ -4783,6 +6004,15 @@ class _ContentParser {
         )
         .trim();
     if (questionLead != null && answerLead.isNotEmpty) {
+      final answerLines = _collectSupportingBlockLines(
+        lines: lines,
+        lineListIndex: lineListIndex + 1,
+      );
+      final combinedAnswer = answerLines
+          .map((entry) => entry.text.trim())
+          .where((value) => value.isNotEmpty)
+          .join(' ')
+          .trim();
       final title = questionLead
           .replaceAll(
             RegExp(
@@ -4794,31 +6024,33 @@ class _ContentParser {
           .replaceAll('?', '')
           .trim();
       return _ParseOutcome(
-        consumedLineCount: 2,
+        consumedLineCount: 1 + answerLines.length,
         items: [
           ParsedContentItem(
             id: 'parsed-${line.index}',
             type: ParsedContentType.questionAnswer,
             title: title,
-            content: answerLead,
-            raw: '${line.text}\n${next.text}',
+            content: combinedAnswer,
+            raw:
+                '${line.text}\n${answerLines.map((entry) => entry.text).join('\n')}',
             groupId: currentGroupId,
             sourceIndex: line.index,
             confidence: _scoreQuality(
-              '${line.text} ${next.text}',
+              '${line.text} $combinedAnswer',
               base: 0.92,
               line: line,
             ),
             metadata: <String, Object?>{
               'term': title,
-              'definition': answerLead,
+              'definition': combinedAnswer,
               'question': questionLead,
-              'answer': answerLead,
+              'answer': combinedAnswer,
               'heading': currentHeading,
               'block_id': line.blockIndex,
-              'multi_line': true,
-              'line_span_end': next.index,
+              'multi_line': answerLines.length > 1,
+              'line_span_end': answerLines.last.index,
               'qa_prefix': true,
+              'subject_domain': _subjectDomainForText(combinedAnswer),
             },
           ),
         ],
@@ -4830,6 +6062,15 @@ class _ContentParser {
         !next.isNumbered &&
         !next.text.endsWith('?') &&
         next.text.length >= 3) {
+      final answerLines = _collectSupportingBlockLines(
+        lines: lines,
+        lineListIndex: lineListIndex + 1,
+      );
+      final combinedAnswer = answerLines
+          .map((entry) => entry.text.trim())
+          .where((value) => value.isNotEmpty)
+          .join(' ')
+          .trim();
       final title = question
           .replaceAll(
             RegExp(r'^(?:what|define)\s+is\s+', caseSensitive: false),
@@ -4838,30 +6079,32 @@ class _ContentParser {
           .replaceAll('?', '')
           .trim();
       return _ParseOutcome(
-        consumedLineCount: 2,
+        consumedLineCount: 1 + answerLines.length,
         items: [
           ParsedContentItem(
             id: 'parsed-${line.index}',
             type: ParsedContentType.questionAnswer,
             title: title,
-            content: next.text.trim(),
-            raw: '${line.text}\n${next.text}',
+            content: combinedAnswer,
+            raw:
+                '${line.text}\n${answerLines.map((entry) => entry.text).join('\n')}',
             groupId: currentGroupId,
             sourceIndex: line.index,
             confidence: _scoreQuality(
-              '${line.text} ${next.text}',
+              '${line.text} $combinedAnswer',
               base: 0.91,
               line: line,
             ),
             metadata: <String, Object?>{
               'term': title,
-              'definition': next.text.trim(),
+              'definition': combinedAnswer,
               'question': question,
-              'answer': next.text.trim(),
+              'answer': combinedAnswer,
               'heading': currentHeading,
               'block_id': line.blockIndex,
-              'multi_line': true,
-              'line_span_end': next.index,
+              'multi_line': answerLines.length > 1,
+              'line_span_end': answerLines.last.index,
+              'subject_domain': _subjectDomainForText(combinedAnswer),
             },
           ),
         ],
@@ -4874,29 +6117,42 @@ class _ContentParser {
       followUp: next.text,
     );
     if (adjacentExample != null) {
+      final exampleLines = _collectSupportingBlockLines(
+        lines: lines,
+        lineListIndex: lineListIndex + 1,
+      );
+      final combinedExample = exampleLines
+          .map((entry) => entry.text.trim())
+          .where((value) => value.isNotEmpty)
+          .join(' ')
+          .trim();
       return _ParseOutcome(
-        consumedLineCount: 2,
+        consumedLineCount: 1 + exampleLines.length,
         items: [
           ParsedContentItem(
             id: 'parsed-${line.index}',
             type: ParsedContentType.exampleBased,
             title: concept,
-            content: adjacentExample,
-            raw: '${line.text}\n${next.text}',
+            content: combinedExample,
+            raw:
+                '${line.text}\n${exampleLines.map((entry) => entry.text).join('\n')}',
             groupId: currentGroupId,
             sourceIndex: line.index,
             confidence: _scoreQuality(
-              '${line.text} ${next.text}',
+              '${line.text} $combinedExample',
               base: 0.86,
               line: line,
             ),
             metadata: <String, Object?>{
               'concept': concept,
-              'example': adjacentExample,
+              'example': combinedExample,
               'heading': currentHeading,
               'block_id': line.blockIndex,
-              'multi_line': true,
-              'line_span_end': next.index,
+              'multi_line': exampleLines.length > 1,
+              'line_span_end': exampleLines.last.index,
+              'subject_domain': _subjectDomainForText(
+                '$concept $combinedExample',
+              ),
             },
           ),
         ],
@@ -4917,8 +6173,17 @@ class _ContentParser {
         !_looksLikeDefinitionLeadOnly(next.text)) {
       return null;
     }
+    final definitionLines = _collectSupportingBlockLines(
+      lines: lines,
+      lineListIndex: lineListIndex + 1,
+    );
+    final combinedDefinition = definitionLines
+        .map((entry) => entry.text.trim())
+        .where((value) => value.isNotEmpty)
+        .join(' ')
+        .trim();
     return _ParseOutcome(
-      consumedLineCount: 2,
+      consumedLineCount: 1 + definitionLines.length,
       items: [
         ParsedContentItem(
           id: 'parsed-${line.index}',
@@ -4926,28 +6191,673 @@ class _ContentParser {
               ? ParsedContentType.bulletTermDefinition
               : ParsedContentType.termDefinition,
           title: concept,
-          content: next.text.trim(),
-          raw: '${line.text}\n${next.text}',
+          content: combinedDefinition,
+          raw:
+              '${line.text}\n${definitionLines.map((entry) => entry.text).join('\n')}',
           groupId: currentGroupId,
           sourceIndex: line.index,
           confidence: _scoreQuality(
-            '$concept ${next.text}',
+            '$concept $combinedDefinition',
             base: line.isBullet || line.isNumbered ? 0.9 : 0.87,
             line: line,
           ),
           metadata: <String, Object?>{
             'term': concept,
-            'definition': next.text.trim(),
+            'definition': combinedDefinition,
             'heading': currentHeading,
             'block_id': line.blockIndex,
             'definition_pattern': 'adjacent_line_definition',
-            'relationship_kind': _relationshipKind(next.text),
-            'multi_line': true,
-            'line_span_end': next.index,
+            'heading_definition_relation': _looksLikeStandaloneHeading(
+              line.text.trim(),
+            ),
+            'relationship_kind': _relationshipKind(combinedDefinition),
+            'multi_line': definitionLines.length > 1,
+            'line_span_end': definitionLines.last.index,
+            'subject_domain': _subjectDomainForText(
+              '$concept $combinedDefinition',
+            ),
           },
         ),
       ],
     );
+  }
+
+  _ParseOutcome? _parseAcademicBlock({
+    required List<_NormalizedLine> lines,
+    required int lineListIndex,
+    required String? currentHeading,
+    required String? currentGroupId,
+  }) {
+    final line = lines[lineListIndex];
+    if (line.isBlank) {
+      return null;
+    }
+    final next = _nextMeaningfulLine(lines, lineListIndex + 1);
+
+    if (next != null &&
+        next.blockIndex == line.blockIndex &&
+        !_looksLikeBrokenFragment(line.text) &&
+        _looksLikeStandaloneHeading(_stripTrailingSeparator(line.text)) &&
+        _extractFormulaPattern(
+              next.text,
+              fallbackConcept: _stripTrailingSeparator(line.text),
+            ) !=
+            null) {
+      final headingTitle = _stripTrailingSeparator(line.text);
+      final match = _extractFormulaPattern(
+        next.text,
+        fallbackConcept: headingTitle,
+      );
+      if (match != null) {
+        return _buildFormulaOutcome(
+          lines: lines,
+          lineListIndex: lineListIndex,
+          sourceLine: line,
+          formulaLine: next,
+          currentHeading: currentHeading,
+          currentGroupId: currentGroupId,
+          concept: match.concept,
+          formula: match.formula,
+          pattern: match.pattern,
+          baseConfidence: match.baseConfidence,
+          explanation: match.explanation,
+          metadata: <String, Object?>{
+            ...match.metadata,
+            'parent_heading': currentHeading,
+            'heading': headingTitle,
+            'heading_title': headingTitle,
+          },
+          consumedLeadingLines: 2,
+        );
+      }
+    }
+
+    final formulaMatch = _extractFormulaPattern(
+      line.text,
+      fallbackConcept: currentHeading,
+    );
+    if (formulaMatch != null) {
+      return _buildFormulaOutcome(
+        lines: lines,
+        lineListIndex: lineListIndex,
+        sourceLine: line,
+        formulaLine: line,
+        currentHeading: currentHeading,
+        currentGroupId: currentGroupId,
+        concept: formulaMatch.concept,
+        formula: formulaMatch.formula,
+        pattern: formulaMatch.pattern,
+        baseConfidence: formulaMatch.baseConfidence,
+        explanation: formulaMatch.explanation,
+        metadata: formulaMatch.metadata,
+        consumedLeadingLines: 1,
+      );
+    }
+
+    return null;
+  }
+
+  _ParseOutcome _buildFormulaOutcome({
+    required List<_NormalizedLine> lines,
+    required int lineListIndex,
+    required _NormalizedLine sourceLine,
+    required _NormalizedLine formulaLine,
+    required String? currentHeading,
+    required String? currentGroupId,
+    required String concept,
+    required String formula,
+    required String pattern,
+    required double baseConfidence,
+    required Map<String, Object?> metadata,
+    required int consumedLeadingLines,
+    String? explanation,
+  }) {
+    final normalizedConcept = concept.trim();
+    final rawFormula = formula.trim();
+    final normalizedFormula =
+        (_extractTrailingFormulaExpression(rawFormula) ?? rawFormula).trim();
+    final formulaSupport = <String>[
+      if (explanation != null && explanation.trim().isNotEmpty)
+        explanation.trim(),
+    ];
+    final items = <ParsedContentItem>[];
+    var consumedLineCount = consumedLeadingLines;
+    var lineSpanEnd = formulaLine.index;
+
+    for (
+      var lookAhead = lineListIndex + consumedLeadingLines;
+      lookAhead < lines.length;
+      lookAhead++
+    ) {
+      final candidate = lines[lookAhead];
+      if (candidate.isBlank || candidate.blockIndex != formulaLine.blockIndex) {
+        break;
+      }
+      final variableMatches = _extractVariableMeaningMatches(candidate.text);
+      if (variableMatches.isNotEmpty) {
+        for (final variableMatch in variableMatches) {
+          final meaning = variableMatch.meaning.trim();
+          if (meaning.isEmpty) {
+            continue;
+          }
+          items.add(
+            ParsedContentItem(
+              id: 'parsed-${candidate.index}-${variableMatch.symbol}',
+              type: ParsedContentType.termDefinition,
+              title: variableMatch.symbol,
+              content: meaning,
+              raw: candidate.text,
+              groupId: currentGroupId,
+              sourceIndex: candidate.index,
+              confidence: _scoreQuality(
+                candidate.text,
+                base: variableMatch.baseConfidence,
+                line: candidate,
+              ),
+              metadata: <String, Object?>{
+                'term': variableMatch.symbol,
+                'definition': meaning,
+                'heading': currentHeading ?? normalizedConcept,
+                'block_id': candidate.blockIndex,
+                'definition_pattern': variableMatch.pattern,
+                'relationship_kind': 'variable_meaning',
+                'variable_symbol': variableMatch.symbol,
+                'variable_meaning': true,
+                'formula_context': normalizedConcept,
+                'line_span_end': candidate.index,
+                'subject_domain': _subjectDomainForText(
+                  '$normalizedConcept ${candidate.text}',
+                ),
+                if (variableMatch.units != null &&
+                    variableMatch.units!.trim().isNotEmpty)
+                  'units': variableMatch.units!.trim(),
+                ...variableMatch.metadata,
+              },
+            ),
+          );
+        }
+        consumedLineCount += 1;
+        lineSpanEnd = candidate.index;
+        continue;
+      }
+      if (_looksLikeSupportingExplanation(candidate.text)) {
+        formulaSupport.add(candidate.text.trim());
+        consumedLineCount += 1;
+        lineSpanEnd = candidate.index;
+        continue;
+      }
+      break;
+    }
+
+    final supportingExplanation = formulaSupport.join(' ').trim();
+    items.insert(
+      0,
+      ParsedContentItem(
+        id: 'parsed-${sourceLine.index}-formula',
+        type: ParsedContentType.termDefinition,
+        title: normalizedConcept,
+        content: normalizedFormula,
+        raw: lines
+            .sublist(lineListIndex, lineListIndex + consumedLineCount)
+            .map((entry) => entry.text)
+            .join('\n'),
+        groupId: currentGroupId,
+        sourceIndex: sourceLine.index,
+        confidence: _scoreQuality(
+          '$normalizedConcept $normalizedFormula $supportingExplanation'.trim(),
+          base: baseConfidence,
+          line: formulaLine,
+        ),
+        metadata: <String, Object?>{
+          'term': normalizedConcept,
+          'definition': normalizedFormula,
+          'heading': currentHeading,
+          'block_id': formulaLine.blockIndex,
+          'definition_pattern': pattern,
+          'relationship_kind': 'formula_explanation',
+          'formula_expression': normalizedFormula,
+          if (rawFormula != normalizedFormula)
+            'formula_source_sentence': rawFormula,
+          'formula_explanation': supportingExplanation,
+          'multi_line': consumedLineCount > 1,
+          'line_span_end': lineSpanEnd,
+          'subject_domain': _subjectDomainForText(
+            '$normalizedConcept $normalizedFormula $supportingExplanation',
+          ),
+          'exact_mode_recommended': true,
+          if (items.isNotEmpty)
+            'formula_variable_symbols': items
+                .map(
+                  (entry) =>
+                      '${entry.metadata['variable_symbol'] ?? entry.title}',
+                )
+                .where((value) => value.trim().isNotEmpty)
+                .toList(growable: false),
+          ...metadata,
+        },
+      ),
+    );
+
+    return _ParseOutcome(items: items, consumedLineCount: consumedLineCount);
+  }
+
+  List<_NormalizedLine> _collectSupportingBlockLines({
+    required List<_NormalizedLine> lines,
+    required int lineListIndex,
+  }) {
+    if (lineListIndex >= lines.length) {
+      return const <_NormalizedLine>[];
+    }
+    final first = lines[lineListIndex];
+    if (first.isBlank) {
+      return const <_NormalizedLine>[];
+    }
+    final collected = <_NormalizedLine>[first];
+    for (var index = lineListIndex + 1; index < lines.length; index++) {
+      final candidate = lines[index];
+      if (candidate.isBlank || candidate.blockIndex != first.blockIndex) {
+        break;
+      }
+      if (candidate.isBullet ||
+          candidate.isNumbered ||
+          _looksLikeFormulaExpression(candidate.text) ||
+          _extractVariableMeaningMatches(candidate.text).isNotEmpty) {
+        break;
+      }
+      final nextMeaningful = _nextMeaningfulLine(lines, index + 1);
+      if (_isHeadingCandidate(candidate.text, nextMeaningful) ||
+          !_looksLikeSupportingExplanation(candidate.text)) {
+        break;
+      }
+      collected.add(candidate);
+    }
+    return collected;
+  }
+
+  bool _looksLikeSupportingExplanation(String text) {
+    final cleaned = text.trim();
+    if (cleaned.length < 8 ||
+        cleaned.endsWith('?') ||
+        _looksLikeBrokenFragment(cleaned)) {
+      return false;
+    }
+    return RegExp(
+          r'^(?:where|because|therefore|thus|as a result|to determine|to calculate|substitute|simplify|evaluate|derive|prove|first|second|next|then|finally|it|they|this|these|those|the)\b',
+          caseSensitive: false,
+        ).hasMatch(cleaned) ||
+        _looksLikeDefinitionBody(cleaned);
+  }
+
+  _FormulaPatternMatch? _extractFormulaPattern(
+    String text, {
+    String? fallbackConcept,
+  }) {
+    final stripped = _stripListLeader(text).trim();
+    if (stripped.isEmpty) {
+      return null;
+    }
+
+    final explicitPatterns =
+        <
+          ({
+            RegExp expression,
+            String pattern,
+            double confidence,
+            int conceptGroup,
+            int formulaGroup,
+            int? explanationGroup,
+          })
+        >[
+          (
+            expression: RegExp(
+              r'^(?:the\s+)?formula\s+for\s+(.{2,80}?)\s+(?:is|can be written as|is given by)\s+(.+)$',
+              caseSensitive: false,
+            ),
+            pattern: 'formula_for',
+            confidence: 0.94,
+            conceptGroup: 1,
+            formulaGroup: 2,
+            explanationGroup: null,
+          ),
+          (
+            expression: RegExp(
+              r'^(.{2,80}?)\s+(?:formula|equation|expression)\s*[:\-]\s*(.+)$',
+              caseSensitive: false,
+            ),
+            pattern: 'named_formula',
+            confidence: 0.92,
+            conceptGroup: 1,
+            formulaGroup: 2,
+            explanationGroup: null,
+          ),
+          (
+            expression: RegExp(
+              r'^(.{2,80}?)\s+(?:is calculated by|can be calculated by|is calculated using|is given by|can be found using)\s+(.+)$',
+              caseSensitive: false,
+            ),
+            pattern: 'calculated_by',
+            confidence: 0.9,
+            conceptGroup: 1,
+            formulaGroup: 2,
+            explanationGroup: null,
+          ),
+          (
+            expression: RegExp(
+              r'^(.{2,80}?)\s*[:\-]\s*(.+)$',
+              caseSensitive: false,
+            ),
+            pattern: 'formula_separator',
+            confidence: 0.88,
+            conceptGroup: 1,
+            formulaGroup: 2,
+            explanationGroup: null,
+          ),
+        ];
+
+    for (final pattern in explicitPatterns) {
+      final match = pattern.expression.firstMatch(stripped);
+      if (match == null) {
+        continue;
+      }
+      final concept = (match.group(pattern.conceptGroup) ?? '').trim();
+      final formula = (match.group(pattern.formulaGroup) ?? '').trim();
+      if (concept.isEmpty || !_looksLikeFormulaExpression(formula)) {
+        continue;
+      }
+      return _FormulaPatternMatch(
+        concept: concept,
+        formula: formula,
+        pattern: pattern.pattern,
+        baseConfidence: pattern.confidence,
+        explanation: pattern.explanationGroup == null
+            ? null
+            : match.group(pattern.explanationGroup!)?.trim(),
+        metadata: <String, Object?>{
+          'academic_type': 'formula',
+          'subject_domain': _subjectDomainForText('$concept $formula'),
+        },
+      );
+    }
+
+    final fallback = fallbackConcept?.trim() ?? '';
+    final extractedTrailingFormula = _extractTrailingFormulaExpression(
+      stripped,
+    );
+    if (extractedTrailingFormula != null) {
+      final fallbackContext = fallback.isNotEmpty
+          ? fallback
+          : _extractFormulaLeadConcept(stripped);
+      if (fallbackContext.isNotEmpty) {
+        return _FormulaPatternMatch(
+          concept: fallbackContext,
+          formula: extractedTrailingFormula,
+          pattern: fallback.isNotEmpty
+              ? 'formula_under_heading'
+              : 'formula_lead_sentence',
+          baseConfidence: fallback.isNotEmpty ? 0.92 : 0.89,
+          metadata: <String, Object?>{
+            'academic_type': 'formula',
+            'subject_domain': _subjectDomainForText(
+              '$fallbackContext $extractedTrailingFormula',
+            ),
+          },
+        );
+      }
+    }
+
+    if (fallback.isNotEmpty && _looksLikeFormulaExpression(stripped)) {
+      return _FormulaPatternMatch(
+        concept: fallback,
+        formula: stripped,
+        pattern: 'formula_under_heading',
+        baseConfidence: 0.91,
+        metadata: <String, Object?>{
+          'academic_type': 'formula',
+          'subject_domain': _subjectDomainForText('$fallback $stripped'),
+        },
+      );
+    }
+
+    return null;
+  }
+
+  String _extractFormulaLeadConcept(String text) {
+    final cleaned = _stripListLeader(text).trim();
+    if (cleaned.isEmpty) {
+      return '';
+    }
+    final explicitLead = RegExp(
+      r'^(?:the\s+)?formula\s+for\s+(.{2,80}?)\s+(?:is|can be written as|is given by)\s+.+$',
+      caseSensitive: false,
+    ).firstMatch(cleaned);
+    if (explicitLead != null) {
+      return (explicitLead.group(1) ?? '').trim();
+    }
+    final namedLead = RegExp(
+      r'^(.{2,80}?)\s+(?:formula|equation|expression)\s*[:\-]\s*.+$',
+      caseSensitive: false,
+    ).firstMatch(cleaned);
+    if (namedLead != null) {
+      return (namedLead.group(1) ?? '').trim();
+    }
+    final calculatedLead = RegExp(
+      r'^(.{2,80}?)\s+(?:is calculated by|can be calculated by|is calculated using|is given by|can be found using)\s+.+$',
+      caseSensitive: false,
+    ).firstMatch(cleaned);
+    if (calculatedLead != null) {
+      return (calculatedLead.group(1) ?? '').trim();
+    }
+    return '';
+  }
+
+  String? _extractTrailingFormulaExpression(String text) {
+    final cleaned = _stripListLeader(text).trim();
+    if (cleaned.isEmpty) {
+      return null;
+    }
+    final patterns = <RegExp>[
+      RegExp(
+        r'^(?:the\s+)?formula\s+for\s+.{2,80}?\s+(?:is|can be written as|is given by)\s+(.+)$',
+        caseSensitive: false,
+      ),
+      RegExp(
+        r'^.{2,80}?\s+(?:formula|equation|expression)\s*[:\-]\s*(.+)$',
+        caseSensitive: false,
+      ),
+      RegExp(
+        r'^.{2,80}?\s+(?:is calculated by|can be calculated by|is calculated using|is given by|can be found using)\s+(.+)$',
+        caseSensitive: false,
+      ),
+    ];
+    for (final pattern in patterns) {
+      final match = pattern.firstMatch(cleaned);
+      if (match == null) {
+        continue;
+      }
+      final candidate = (match.group(1) ?? '').trim();
+      if (_looksLikeFormulaExpression(candidate)) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
+  List<_VariableMeaningMatch> _extractVariableMeaningMatches(String text) {
+    final stripped = text.trim();
+    if (stripped.isEmpty) {
+      return const <_VariableMeaningMatch>[];
+    }
+    final working = stripped.replaceFirst(
+      RegExp(r'^where\s+', caseSensitive: false),
+      '',
+    );
+    final chunks = working
+        .replaceAll(RegExp(r'\s+and\s+', caseSensitive: false), ', ')
+        .split(RegExp(r'\s*[,;]\s*'))
+        .map((value) => value.trim())
+        .where((value) => value.isNotEmpty)
+        .toList(growable: false);
+
+    final matches = <_VariableMeaningMatch>[];
+    for (final chunk in chunks) {
+      final match = RegExp(
+        r'^([A-Za-z][A-Za-z0-9_^]{0,10})\s+(?:is|represents|means|refers to|denotes|stands for)\s+(.+)$',
+        caseSensitive: false,
+      ).firstMatch(chunk);
+      if (match == null) {
+        continue;
+      }
+      final symbol = (match.group(1) ?? '').trim();
+      final meaning = (match.group(2) ?? '').trim();
+      if (symbol.isEmpty ||
+          meaning.isEmpty ||
+          !_isVariableSymbol(symbol) ||
+          _looksLikeBrokenFragment(meaning)) {
+        continue;
+      }
+      matches.add(
+        _VariableMeaningMatch(
+          symbol: symbol,
+          meaning: meaning,
+          pattern: 'variable_meaning',
+          baseConfidence: 0.92,
+          units: _extractUnits(meaning),
+          metadata: <String, Object?>{
+            'academic_type': 'variable',
+            'subject_domain': _subjectDomainForText('$symbol $meaning'),
+          },
+        ),
+      );
+    }
+    return matches;
+  }
+
+  bool _looksLikeFormulaExpression(String text) {
+    final cleaned = text.trim();
+    if (cleaned.length < 3 || cleaned.endsWith('?')) {
+      return false;
+    }
+    if (_looksLikeUnitAnnotatedMeaning(cleaned)) {
+      return false;
+    }
+    final hasEquals = cleaned.contains('=');
+    final hasFunction = RegExp(
+      r'\b(?:sin|cos|tan|log|ln|sqrt)\b',
+      caseSensitive: false,
+    ).hasMatch(cleaned);
+    final hasMathOperator =
+        RegExp(r'[+*/^()]').hasMatch(cleaned) ||
+        RegExp('[\\u00B1\\u221A]').hasMatch(cleaned);
+    final hasMinusExpression = RegExp(
+      r'\b(?:\d+|[A-Za-z])\s*-\s*(?:\d+|[A-Za-z])\b',
+    ).hasMatch(cleaned);
+    if (!(hasEquals || hasFunction || hasMathOperator || hasMinusExpression)) {
+      return false;
+    }
+    final operatorCount =
+        RegExp(r'[=+*/^()]').allMatches(cleaned).length +
+        RegExp('[\\u00B1\\u221A]').allMatches(cleaned).length +
+        (hasMinusExpression ? 1 : 0);
+    final variableLikeCount =
+        RegExp(r'[A-Za-z]').allMatches(cleaned).length +
+        RegExp(r'\d').allMatches(cleaned).length;
+    final variableTokenCount = RegExp(
+      r'\b[A-Za-z](?:_[A-Za-z0-9]+)?\b',
+    ).allMatches(cleaned).length;
+    final wordCount = cleaned
+        .split(RegExp(r'\s+'))
+        .where((value) => value.trim().isNotEmpty)
+        .length;
+    final longWordCount = RegExp(
+      r'\b[A-Za-z]{4,}\b',
+    ).allMatches(cleaned).length;
+    if (!hasEquals && !hasFunction && !hasMathOperator && longWordCount > 0) {
+      return false;
+    }
+    return operatorCount >= 1 &&
+        variableLikeCount >= 3 &&
+        (hasEquals || hasFunction || variableTokenCount >= 2) &&
+        wordCount <= 20 &&
+        !_looksLikeBrokenFragment(cleaned);
+  }
+
+  bool _looksLikeUnitAnnotatedMeaning(String text) {
+    final cleaned = text.trim();
+    if (cleaned.isEmpty || cleaned.contains('=')) {
+      return false;
+    }
+    final match = RegExp(r'^(.*?)\s*\(([^()]+)\)\s*$').firstMatch(cleaned);
+    if (match == null) {
+      return false;
+    }
+    final prefix = (match.group(1) ?? '').trim();
+    final units = (match.group(2) ?? '')
+        .replaceAll('\u00B7', '/')
+        .replaceAll('*', '/')
+        .trim();
+    if (!RegExp(r'\b[A-Za-z]{4,}\b').hasMatch(prefix)) {
+      return false;
+    }
+    if (RegExp(r'[=+^]').hasMatch(prefix)) {
+      return false;
+    }
+    return RegExp(
+      r'^[A-Za-z%][A-Za-z0-9%]*(?:\s*/\s*[A-Za-z%][A-Za-z0-9%]*)*(?:\s*\^\s*-?\d+)?(?:\s*/\s*[A-Za-z%][A-Za-z0-9%]*(?:\s*\^\s*-?\d+)?)*$',
+    ).hasMatch(units);
+  }
+
+  bool _isVariableSymbol(String value) {
+    final cleaned = value.trim();
+    return RegExp(r'^[A-Za-z][A-Za-z0-9_^]{0,10}$').hasMatch(cleaned) &&
+        cleaned.length <= 6;
+  }
+
+  String _subjectDomainForText(String text) {
+    final normalized = text.toLowerCase();
+    if (_looksLikeFormulaExpression(text) ||
+        _extractVariableMeaningMatches(text).isNotEmpty ||
+        RegExp(
+          r'\b(?:solve for|substitute|simplify|evaluate|derive|equation|expression|coefficient|exponent|ratio|proportion)\b',
+        ).hasMatch(normalized)) {
+      return 'math_science';
+    }
+    final scienceHits = _scienceAcademicKeywords
+        .where((keyword) => normalized.contains(keyword))
+        .length;
+    if (scienceHits >= 2) {
+      return 'science';
+    }
+    if (scienceHits == 1) {
+      return 'academic';
+    }
+    return 'general';
+  }
+
+  String? _extractUnits(String text) {
+    final parenthetical = RegExp(
+      r'\(([A-Za-z][A-Za-z0-9/%^\-\s]{0,24})\)',
+    ).firstMatch(text);
+    if (parenthetical != null) {
+      final value = (parenthetical.group(1) ?? '').trim();
+      if (RegExp(r'[/%^]').hasMatch(value) || value.length <= 8) {
+        return value;
+      }
+    }
+    final trailing = RegExp(
+      r'\bin\s+([A-Za-z][A-Za-z0-9/%^\-\s]{1,24})$',
+      caseSensitive: false,
+    ).firstMatch(text);
+    final candidate = (trailing?.group(1) ?? '').trim();
+    return candidate.isEmpty ? null : candidate;
+  }
+
+  String? _extractTheoremRuleTitle(String text) {
+    final match = RegExp(
+      r"((?:[A-Z][A-Za-z0-9'\-]+\s+){0,5}(?:theorem|law|principle|property|rule))",
+      caseSensitive: false,
+    ).firstMatch(text);
+    final title = (match?.group(1) ?? '').trim();
+    return title.isEmpty ? null : title;
   }
 
   ParsedContentItem? _parseLine({
@@ -4994,6 +6904,7 @@ class _ContentParser {
           'heading': currentHeading,
           'block_id': line.blockIndex,
           'qa_prefix': true,
+          'subject_domain': _subjectDomainForText('$question $answer'),
         },
       );
     }
@@ -5022,6 +6933,7 @@ class _ContentParser {
           'answer': answer,
           'heading': currentHeading,
           'block_id': line.blockIndex,
+          'subject_domain': _subjectDomainForText('$question $answer'),
         },
       );
     }
@@ -5046,6 +6958,7 @@ class _ContentParser {
           'heading': currentHeading,
           'block_id': line.blockIndex,
           'incomplete_qa': true,
+          'subject_domain': _subjectDomainForText(question),
         },
       );
     }
@@ -5086,6 +6999,7 @@ class _ContentParser {
             'example': value,
             'heading': currentHeading,
             'block_id': line.blockIndex,
+            'subject_domain': _subjectDomainForText('$concept $value'),
           },
         );
       }
@@ -5127,6 +7041,7 @@ class _ContentParser {
           'heading': currentHeading,
           'block_id': line.blockIndex,
           'relationship_kind': 'compare_contrast',
+          'subject_domain': _subjectDomainForText(text),
         },
       );
     }
@@ -5159,6 +7074,7 @@ class _ContentParser {
           metadata: <String, Object?>{
             'heading': currentHeading,
             'block_id': line.blockIndex,
+            'subject_domain': _subjectDomainForText(member),
           },
         );
       }
@@ -5178,6 +7094,7 @@ class _ContentParser {
           'heading': currentHeading,
           'block_id': line.blockIndex,
           'implied_list_member': true,
+          'subject_domain': _subjectDomainForText(text),
         },
       );
     }
@@ -5185,6 +7102,7 @@ class _ContentParser {
     if (_looksLikeFact(text)) {
       final primaryTerm = _primaryTerm(text);
       final relationshipKind = _relationshipKind(text);
+      final theoremTitle = _extractTheoremRuleTitle(text);
       return ParsedContentItem(
         id: 'parsed-${line.index}',
         type: relationshipKind == 'compare_contrast'
@@ -5202,6 +7120,11 @@ class _ContentParser {
           'block_id': line.blockIndex,
           'relationship_kind': relationshipKind,
           if (_isSequenceLead(text)) 'sequence_signal': true,
+          if (theoremTitle != null) ...{
+            'theorem_rule_statement': true,
+            'academic_title': theoremTitle,
+          },
+          'subject_domain': _subjectDomainForText(text),
         },
       );
     }
@@ -5218,6 +7141,7 @@ class _ContentParser {
       metadata: <String, Object?>{
         'heading': currentHeading,
         'block_id': line.blockIndex,
+        'subject_domain': _subjectDomainForText(text),
       },
     );
   }
@@ -5375,6 +7299,7 @@ class _ContentParser {
         'block_id': line.blockIndex,
         'definition_pattern': match.pattern,
         'relationship_kind': _relationshipKind(definition),
+        'subject_domain': _subjectDomainForText('$term $definition'),
         ...match.metadata,
       },
     );
@@ -5385,7 +7310,7 @@ class _ContentParser {
     final stripped = _stripListLeader(text);
 
     final separator = RegExp(
-      r'^["“”\'‘’]?(.{2,80}?)["“”\'‘’]?\s*(?:=|\||~|->|=>|\u2192|-|\u2013|\u2014|:)\s+["“”\'‘’]?(.+?)["“”\'‘’]?$',
+      r'^["â€œâ€\'â€˜â€™]?(.{2,80}?)["â€œâ€\'â€˜â€™]?\s*(?:=|\||~|->|=>|\u2192|-|\u2013|\u2014|:)\s+["â€œâ€\'â€˜â€™]?(.+?)["â€œâ€\'â€˜â€™]?$',
     ).firstMatch(stripped);
     if (separator != null) {
       final term = separator.group(1)?.trim() ?? '';
@@ -5402,7 +7327,7 @@ class _ContentParser {
 
     for (final trigger in _definitionTriggers) {
       final triggerMatch = RegExp(
-        '^["“”\'‘’]?(.{2,80}?)["“”\'‘’]?\\s+${RegExp.escape(trigger)}\\s+["“”\'‘’]?(.+?)["“”\'‘’]?\$',
+        '^["â€œâ€\'â€˜â€™]?(.{2,80}?)["â€œâ€\'â€˜â€™]?\\s+${RegExp.escape(trigger)}\\s+["â€œâ€\'â€˜â€™]?(.+?)["â€œâ€\'â€˜â€™]?\$',
         caseSensitive: false,
       ).firstMatch(stripped);
       if (triggerMatch == null) {
@@ -5476,7 +7401,7 @@ class _ContentParser {
     }
 
     final reverseBy = RegExp(
-      r'^["“”\'‘’]?(.{2,80}?)["“”\'‘’]?\s+(?:is defined by|can be understood as)\s+(.+)$',
+      r'^["â€œâ€\'â€˜â€™]?(.{2,80}?)["â€œâ€\'â€˜â€™]?\s+(?:is defined by|can be understood as)\s+(.+)$',
       caseSensitive: false,
     ).firstMatch(stripped);
     if (reverseBy != null) {
@@ -5493,7 +7418,7 @@ class _ContentParser {
     }
 
     final parenthetical = RegExp(
-      r'^["“”\'‘’]?(.{2,80}?)["“”\'‘’]?\s*\(([^()]{2,160})\)\s*$',
+      r'^["â€œâ€\'â€˜â€™]?(.{2,80}?)["â€œâ€\'â€˜â€™]?\s*\(([^()]{2,160})\)\s*$',
     ).firstMatch(stripped);
     if (parenthetical != null) {
       var term = parenthetical.group(1)?.trim() ?? '';
@@ -5517,7 +7442,7 @@ class _ContentParser {
     }
 
     final quoted = RegExp(
-      r'^[“"\'‘’]?(.{2,80}?)[”"\'‘’]?\s+(means|refers to|is|is defined as|stands for)\s+[“"\'‘’]?(.+?)[”"\'‘’]?$',
+      r'^[â€œ"\'â€˜â€™]?(.{2,80}?)[â€"\'â€˜â€™]?\s+(means|refers to|is|is defined as|stands for)\s+[â€œ"\'â€˜â€™]?(.+?)[â€"\'â€˜â€™]?$',
       caseSensitive: false,
     ).firstMatch(stripped);
     if (quoted != null) {
@@ -5801,7 +7726,7 @@ class _ContentParser {
       return false;
     }
     final hasSignal = RegExp(
-      r'\b(is|are|has|have|includes|contains|consists of|uses|causes|affects|results in|leads to|is used for|used for|is responsible for|responsible for|functions as|serves as|helps|allows|enables|prevents|improves|connects|stores|carries|transmits|supports|organizes|represents|describes|explains|is characterized by|characterized by|means|refers to|is defined as|can be defined as|can be described as|can be understood as|is known as|is called|stands for|the function of|the purpose of|the role of|the process of|the act of|a type of|a kind of|an example of|first|second|next|then|finally|because|due to|influences|contributes to|produces|creates|focuses on)\b',
+      r'\b(is|are|has|have|includes|contains|consists of|uses|causes|affects|results in|leads to|is used for|used for|is responsible for|responsible for|functions as|serves as|helps|allows|enables|prevents|improves|connects|stores|carries|transmits|supports|organizes|represents|describes|explains|is characterized by|characterized by|means|refers to|is defined as|can be defined as|can be described as|can be understood as|is known as|is called|stands for|the function of|the purpose of|the role of|the process of|the act of|a type of|a kind of|an example of|first|second|next|then|finally|because|therefore|thus|as a result|due to|to determine|to calculate|substitute|simplify|evaluate|derive|prove|influences|contributes to|produces|creates|focuses on)\b',
       caseSensitive: false,
     ).hasMatch(text);
     if (!hasSignal) {
@@ -5913,7 +7838,7 @@ class _ContentParser {
       return false;
     }
     return _looksLikeDefinitionBodyStart(cleaned) ||
-        cleaned.split(RegExp(r'\s+')).length >= 4;
+        _looksLikeExplanatoryTextShape(cleaned);
   }
 
   bool _looksLikeStandaloneHeading(String text) {
@@ -5960,10 +7885,10 @@ class _ContentParser {
       return false;
     }
     return RegExp(
-          r'^(?:it\s+)?(?:is|are|means|refers to|is defined as|can be defined as|known as|called|can be described as|can be understood as|consists of|includes|contains|uses|the process of|the act of|the study of|the movement of|the response to|the use of|the function of|the purpose of|the role of|an example of|a type of|a kind of|characterized by|is characterized by|used for|is used for|responsible for|is responsible for|serves as|functions as|helps|allows|enables)\b',
+          r'^(?:it\s+)?(?:is|are|means|refers to|is defined as|can be defined as|known as|called|can be described as|can be understood as|consists of|includes|contains|uses|definition of|the definition of|meaning of|the meaning of|formula for|the formula for|equation for|the equation for|expression for|the expression for|process of|the process of|act of|the act of|study of|the study of|movement of|the movement of|response to|the response to|use of|the use of|function of|the function of|purpose of|the purpose of|role of|the role of|an example of|example of|a type of|type of|a kind of|kind of|characterized by|is characterized by|is composed of|is made up of|used for|is used for|responsible for|is responsible for|serves as|functions as|helps|allows|enables)\b',
           caseSensitive: false,
         ).hasMatch(cleaned) ||
-        RegExp(r'^[a-z]').hasMatch(cleaned);
+        _looksLikeExplanatoryTextShape(cleaned);
   }
 
   bool _looksLikeStandaloneConcept(String text) {
@@ -6074,7 +7999,7 @@ class _ContentParser {
       return 'compare_contrast';
     }
     if (RegExp(
-      r'\b(causes|because|due to|results in|leads to|affects|influences|contributes to|produces|creates)\b',
+      r'\b(causes|because|therefore|thus|as a result|due to|results in|leads to|affects|influences|contributes to|produces|creates)\b',
     ).hasMatch(normalized)) {
       return 'cause_effect';
     }
@@ -6281,6 +8206,699 @@ class _ContentParser {
 
     return null;
   }
+}
+
+class _SectionOwnershipResolver {
+  const _SectionOwnershipResolver();
+
+  static const int _maxHeadingDistance = 18;
+
+  List<ParsedContentItem> resolve({
+    required List<_NormalizedLine> lines,
+    required List<ParsedContentItem> items,
+  }) {
+    if (items.isEmpty) {
+      return const <ParsedContentItem>[];
+    }
+    final parser = const _ContentParser();
+    final listPositionByIndex = <int, int>{
+      for (var index = 0; index < lines.length; index++)
+        lines[index].index: index,
+    };
+    final lineByIndex = {for (final line in lines) line.index: line};
+    final headings =
+        items
+            .where((item) => item.type == ParsedContentType.groupedHeading)
+            .toList(growable: false)
+          ..sort(
+            (left, right) => left.sourceIndex.compareTo(right.sourceIndex),
+          );
+    final headingContexts = <_ResolvedHeadingContext>[];
+    _ResolvedHeadingContext? previousHeading;
+    for (final heading in headings) {
+      final line = lineByIndex[heading.sourceIndex];
+      final listPosition = listPositionByIndex[heading.sourceIndex];
+      final next = listPosition == null
+          ? null
+          : parser._nextMeaningfulLine(lines, listPosition + 1);
+      final strength = _headingStrength(
+        text: heading.title,
+        line: line,
+        next: next,
+      );
+      final explicitParent =
+          (heading.metadata['parent_heading'] as String?)?.trim() ?? '';
+      var level = 1;
+      String? parentTitle;
+      if (explicitParent.isNotEmpty) {
+        parentTitle = explicitParent;
+        level = 2;
+      } else if (previousHeading != null) {
+        final distance = heading.sourceIndex - previousHeading.sourceIndex;
+        final nearby =
+            distance > 0 &&
+            distance <= 3 &&
+            ((line?.blockIndex ?? previousHeading.blockIndex) -
+                        previousHeading.blockIndex)
+                    .abs() <=
+                1;
+        final shortEnough =
+            heading.title.split(RegExp(r'\s+')).length <=
+            previousHeading.wordCount + 1;
+        if (nearby &&
+            shortEnough &&
+            strength <= previousHeading.strength + 0.12 &&
+            previousHeading.title.toLowerCase() !=
+                heading.title.toLowerCase()) {
+          parentTitle = previousHeading.title;
+          level = math.min(previousHeading.level + 1, 3);
+        }
+      }
+      final resolved = _ResolvedHeadingContext(
+        id: heading.id,
+        title: heading.title,
+        sourceIndex: heading.sourceIndex,
+        blockIndex: line?.blockIndex ?? 0,
+        level: level,
+        strength: strength,
+        parentTitle: parentTitle,
+      );
+      headingContexts.add(resolved);
+      previousHeading = resolved;
+    }
+
+    return items
+        .map((item) {
+          if (item.type == ParsedContentType.groupedHeading) {
+            final context = headingContexts.firstWhereOrNull(
+              (candidate) => candidate.id == item.id,
+            );
+            if (context == null) {
+              return item;
+            }
+            return item.copyWith(
+              confidence: math.max(item.confidence, context.strength),
+              metadata: <String, Object?>{
+                ...item.metadata,
+                'heading_title': context.title,
+                'heading_strength': context.strength,
+                'heading_level': context.level,
+                if (context.parentTitle != null &&
+                    context.parentTitle!.trim().isNotEmpty)
+                  'parent_heading': context.parentTitle,
+              },
+            );
+          }
+
+          final line = lineByIndex[item.sourceIndex];
+          final bestHeading = _bestHeadingForItem(
+            item: item,
+            line: line,
+            headings: headingContexts,
+          );
+          if (bestHeading == null) {
+            return item;
+          }
+
+          final existingHeading =
+              (item.metadata['heading'] as String?)?.trim() ?? '';
+          final nextMetadata = <String, Object?>{
+            ...item.metadata,
+            'heading_owner_score': bestHeading.score,
+            'section_continuity_score': bestHeading.score,
+            'heading_level': bestHeading.context.level,
+            'heading_strength': bestHeading.context.strength,
+          };
+          if (existingHeading.isEmpty ||
+              existingHeading.toLowerCase() ==
+                  bestHeading.context.title.toLowerCase() ||
+              bestHeading.score >= 0.78) {
+            nextMetadata['heading'] = bestHeading.context.title;
+          }
+          if (((nextMetadata['parent_heading'] as String?)?.trim().isEmpty ??
+                  true) &&
+              bestHeading.context.parentTitle != null &&
+              bestHeading.context.parentTitle!.trim().isNotEmpty) {
+            nextMetadata['parent_heading'] = bestHeading.context.parentTitle;
+          }
+          if (line != null && nextMetadata['block_id'] == null) {
+            nextMetadata['block_id'] = line.blockIndex;
+          }
+          return item.copyWith(
+            confidence: math.max(item.confidence, (bestHeading.score * 0.92)),
+            metadata: nextMetadata,
+          );
+        })
+        .toList(growable: false);
+  }
+
+  _ResolvedHeadingOwnership? _bestHeadingForItem({
+    required ParsedContentItem item,
+    required _NormalizedLine? line,
+    required List<_ResolvedHeadingContext> headings,
+  }) {
+    if (headings.isEmpty) {
+      return null;
+    }
+    final existingHeading = (item.metadata['heading'] as String?)?.trim() ?? '';
+    final itemText = '${item.title} ${item.content}'.trim();
+    _ResolvedHeadingOwnership? best;
+    for (final heading in headings) {
+      final distance = item.sourceIndex - heading.sourceIndex;
+      if (distance <= 0 || distance > _maxHeadingDistance) {
+        continue;
+      }
+      final blockDelta = line == null
+          ? 0
+          : (line.blockIndex - heading.blockIndex).abs();
+      if (blockDelta > 3) {
+        continue;
+      }
+      var score = heading.strength * 0.42;
+      if (distance <= 2) {
+        score += 0.24;
+      } else if (distance <= 5) {
+        score += 0.18;
+      } else if (distance <= 9) {
+        score += 0.12;
+      } else {
+        score += 0.06;
+      }
+      if (blockDelta == 0) {
+        score += 0.18;
+      } else if (blockDelta == 1) {
+        score += 0.10;
+      } else {
+        score += 0.04;
+      }
+      if (existingHeading.isNotEmpty &&
+          existingHeading.toLowerCase() == heading.title.toLowerCase()) {
+        score += 0.20;
+      }
+      final sharedTokens = _sharedTokenCount(heading.title, itemText);
+      score += math.min(0.12, sharedTokens * 0.04);
+      if (_hasInterveningStrongerHeading(
+        headings: headings,
+        candidate: heading,
+        itemSourceIndex: item.sourceIndex,
+      )) {
+        score -= 0.16;
+      }
+      if (item.metadata['sequence_signal'] == true &&
+          const _ContentParser()._groupKindFromHeading(heading.title) ==
+              'process_sequence') {
+        score += 0.12;
+      }
+      if (item.type == ParsedContentType.unknown) {
+        score -= 0.06;
+      }
+      if (best == null || score > best.score) {
+        best = _ResolvedHeadingOwnership(context: heading, score: score);
+      }
+    }
+    if (best == null || best.score < 0.56) {
+      return null;
+    }
+    return best;
+  }
+
+  bool _hasInterveningStrongerHeading({
+    required List<_ResolvedHeadingContext> headings,
+    required _ResolvedHeadingContext candidate,
+    required int itemSourceIndex,
+  }) {
+    return headings.any(
+      (heading) =>
+          heading.sourceIndex > candidate.sourceIndex &&
+          heading.sourceIndex < itemSourceIndex &&
+          heading.strength >= candidate.strength + 0.02,
+    );
+  }
+
+  int _sharedTokenCount(String left, String right) {
+    final leftTokens = left
+        .toLowerCase()
+        .split(RegExp(r'[^a-z0-9]+'))
+        .where((value) => value.length >= 4)
+        .toSet();
+    final rightTokens = right
+        .toLowerCase()
+        .split(RegExp(r'[^a-z0-9]+'))
+        .where((value) => value.length >= 4)
+        .toSet();
+    return leftTokens.intersection(rightTokens).length;
+  }
+
+  double _headingStrength({
+    required String text,
+    required _NormalizedLine? line,
+    required _NormalizedLine? next,
+  }) {
+    var score = 0.54;
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) {
+      return 0.0;
+    }
+    if (trimmed.length <= 48) {
+      score += 0.06;
+    }
+    if (RegExp(
+      r'^[A-Z0-9][A-Za-z0-9/&()\-]*(?:\s+[A-Z0-9][A-Za-z0-9/&()\-]*)*$',
+    ).hasMatch(trimmed)) {
+      score += 0.12;
+    }
+    if (!RegExp(r'[.!?]$').hasMatch(trimmed)) {
+      score += 0.05;
+    }
+    if (line != null && line.indentLevel == 0) {
+      score += 0.05;
+    }
+    if (line != null && !line.isBullet && !line.isNumbered) {
+      score += 0.04;
+    }
+    if (next != null &&
+        !const _ContentParser()._looksLikeStandaloneHeading(next.text)) {
+      score += 0.06;
+    }
+    return score.clamp(0.0, 1.0);
+  }
+}
+
+class _SecondaryContentPass {
+  const _SecondaryContentPass();
+
+  List<ParsedContentItem> recover({
+    required List<_NormalizedLine> lines,
+    required List<ParsedContentItem> items,
+  }) {
+    if (lines.isEmpty || items.isEmpty) {
+      return const <ParsedContentItem>[];
+    }
+    return <ParsedContentItem>[
+      ..._recoverHeadingOwnedParagraphDefinitions(lines: lines, items: items),
+      ..._recoverSequenceGroups(lines: lines, items: items),
+    ];
+  }
+
+  List<ParsedContentItem> _recoverHeadingOwnedParagraphDefinitions({
+    required List<_NormalizedLine> lines,
+    required List<ParsedContentItem> items,
+  }) {
+    final parser = const _ContentParser();
+    final headings =
+        items
+            .where((item) => item.type == ParsedContentType.groupedHeading)
+            .toList(growable: false)
+          ..sort(
+            (left, right) => left.sourceIndex.compareTo(right.sourceIndex),
+          );
+    final linePositionByIndex = <int, int>{
+      for (var index = 0; index < lines.length; index++)
+        lines[index].index: index,
+    };
+    final itemsByLine = <int, List<ParsedContentItem>>{};
+    for (final item in items) {
+      itemsByLine
+          .putIfAbsent(item.sourceIndex, () => <ParsedContentItem>[])
+          .add(item);
+    }
+
+    final recovered = <ParsedContentItem>[];
+    for (var headingIndex = 0; headingIndex < headings.length; headingIndex++) {
+      final heading = headings[headingIndex];
+      final headingTitle = heading.title.trim();
+      if (!parser._looksLikeStandaloneConcept(headingTitle) &&
+          !parser._looksLikeStandaloneHeading(headingTitle)) {
+        continue;
+      }
+      final startPosition = linePositionByIndex[heading.sourceIndex];
+      if (startPosition == null) {
+        continue;
+      }
+      final nextHeadingStart = headingIndex + 1 < headings.length
+          ? linePositionByIndex[headings[headingIndex + 1].sourceIndex] ??
+                lines.length
+          : lines.length;
+      var paragraphRecovered = false;
+      var cursor = startPosition + 1;
+      while (cursor < nextHeadingStart && !paragraphRecovered) {
+        while (cursor < nextHeadingStart && lines[cursor].isBlank) {
+          cursor++;
+        }
+        if (cursor >= nextHeadingStart) {
+          break;
+        }
+        if (parser._isHeadingCandidate(
+          lines[cursor].text,
+          parser._nextMeaningfulLine(lines, cursor + 1),
+        )) {
+          break;
+        }
+        final paragraphLines = <_NormalizedLine>[];
+        while (cursor < nextHeadingStart && !lines[cursor].isBlank) {
+          final line = lines[cursor];
+          final overlapping =
+              itemsByLine[line.index] ?? const <ParsedContentItem>[];
+          if (parser._isHeadingCandidate(
+                line.text,
+                parser._nextMeaningfulLine(lines, cursor + 1),
+              ) ||
+              overlapping.any(
+                (item) =>
+                    item.type == ParsedContentType.groupedHeading ||
+                    item.type == ParsedContentType.groupedItem ||
+                    item.type == ParsedContentType.enumerationItem,
+              )) {
+            break;
+          }
+          paragraphLines.add(line);
+          cursor++;
+        }
+        if (paragraphLines.isEmpty) {
+          cursor++;
+          continue;
+        }
+        final paragraphText = paragraphLines
+            .map((line) => line.text.trim())
+            .where((value) => value.isNotEmpty)
+            .join(' ')
+            .trim();
+        final paragraphItems = <ParsedContentItem>[
+          for (final line in paragraphLines)
+            ...(itemsByLine[line.index] ?? const <ParsedContentItem>[]),
+        ];
+        if (_shouldRecoverHeadingParagraph(
+          parser: parser,
+          heading: heading,
+          paragraphText: paragraphText,
+          paragraphItems: paragraphItems,
+          allItems: items,
+        )) {
+          final ownerScore = _averageOwnerScore(
+            paragraphItems,
+            heading: heading,
+          );
+          final relationshipKind = parser._relationshipKind(paragraphText);
+          final confidence = _paragraphRecoveryConfidence(
+            parser: parser,
+            heading: heading,
+            paragraphText: paragraphText,
+            paragraphLines: paragraphLines,
+            ownerScore: ownerScore,
+            relationshipKind: relationshipKind,
+          );
+          recovered.add(
+            ParsedContentItem(
+              id: 'secondary-paragraph-${heading.sourceIndex}-${paragraphLines.first.index}',
+              type: ParsedContentType.termDefinition,
+              title: headingTitle,
+              content: paragraphText,
+              raw: paragraphLines.map((line) => line.text).join('\n'),
+              sourceIndex: paragraphLines.first.index,
+              confidence: confidence,
+              metadata: <String, Object?>{
+                'term': headingTitle,
+                'definition': paragraphText,
+                'heading': headingTitle,
+                'heading_title': headingTitle,
+                'heading_owner_score': ownerScore,
+                'section_continuity_score': ownerScore,
+                'heading_definition_relation': true,
+                'definition_pattern': 'heading_owned_paragraph',
+                'relationship_kind': relationshipKind,
+                'secondary_pass': true,
+                'multi_line': paragraphLines.length > 1,
+                'line_span_end': paragraphLines.last.index,
+                'block_id': paragraphLines.first.blockIndex,
+                if (heading.metadata['parent_heading'] != null)
+                  'parent_heading': heading.metadata['parent_heading'],
+                if (heading.metadata['heading_level'] != null)
+                  'heading_level': heading.metadata['heading_level'],
+                if (heading.metadata['heading_strength'] != null)
+                  'heading_strength': heading.metadata['heading_strength'],
+                'subject_domain': parser._subjectDomainForText(
+                  '$headingTitle $paragraphText',
+                ),
+              },
+            ),
+          );
+          paragraphRecovered = true;
+        }
+      }
+    }
+    return recovered;
+  }
+
+  bool _shouldRecoverHeadingParagraph({
+    required _ContentParser parser,
+    required ParsedContentItem heading,
+    required String paragraphText,
+    required List<ParsedContentItem> paragraphItems,
+    required List<ParsedContentItem> allItems,
+  }) {
+    if (paragraphText.length < 18 ||
+        paragraphText.endsWith('?') ||
+        parser._looksLikeBrokenFragment(paragraphText)) {
+      return false;
+    }
+    if (paragraphItems.any(
+      (item) =>
+          item.isStructuredDefinition ||
+          item.type == ParsedContentType.questionAnswer ||
+          item.type == ParsedContentType.exampleBased,
+    )) {
+      return false;
+    }
+    final existingHeadingDefinition = allItems.any(
+      (item) =>
+          item.isStructuredDefinition &&
+          item.displayTitle.trim().toLowerCase() ==
+              heading.title.trim().toLowerCase() &&
+          (item.sourceIndex - heading.sourceIndex).abs() <= 6,
+    );
+    if (existingHeadingDefinition) {
+      return false;
+    }
+    final directPattern = parser._extractDefinitionPattern(paragraphText);
+    if (directPattern != null &&
+        directPattern.term.trim().toLowerCase() !=
+            heading.title.trim().toLowerCase()) {
+      return false;
+    }
+    if (parser._extractFormulaPattern(
+          paragraphText,
+          fallbackConcept: heading.title,
+        ) !=
+        null) {
+      return false;
+    }
+    final relationshipKind = parser._relationshipKind(paragraphText);
+    final wordCount = paragraphText
+        .split(RegExp(r'\s+'))
+        .where((value) => value.trim().isNotEmpty)
+        .length;
+    final ownerScore = _averageOwnerScore(paragraphItems, heading: heading);
+    return ownerScore >= 0.58 &&
+        (parser._looksLikeDefinitionBody(paragraphText) ||
+            relationshipKind != 'general_fact' ||
+            wordCount >= 10);
+  }
+
+  double _paragraphRecoveryConfidence({
+    required _ContentParser parser,
+    required ParsedContentItem heading,
+    required String paragraphText,
+    required List<_NormalizedLine> paragraphLines,
+    required double ownerScore,
+    required String relationshipKind,
+  }) {
+    var score = 0.72 + math.min(0.12, ownerScore * 0.18);
+    if (parser._looksLikeDefinitionBody(paragraphText)) {
+      score += 0.08;
+    }
+    if (relationshipKind != 'general_fact') {
+      score += 0.04;
+    }
+    if (paragraphLines.length > 1) {
+      score += 0.04;
+    }
+    if ((heading.metadata['heading_strength'] as num?) != null) {
+      score += math.min(
+        0.04,
+        ((heading.metadata['heading_strength'] as num).toDouble()) * 0.05,
+      );
+    }
+    if (parser._looksLikeBrokenFragment(paragraphText)) {
+      score -= 0.18;
+    }
+    return score.clamp(0.0, 1.0);
+  }
+
+  double _averageOwnerScore(
+    List<ParsedContentItem> paragraphItems, {
+    required ParsedContentItem heading,
+  }) {
+    final scores = paragraphItems
+        .map(
+          (item) => (item.metadata['heading_owner_score'] as num?)?.toDouble(),
+        )
+        .whereType<double>()
+        .toList(growable: false);
+    if (scores.isEmpty) {
+      return ((heading.metadata['heading_strength'] as num?)?.toDouble() ??
+              0.64)
+          .clamp(0.0, 1.0);
+    }
+    final total = scores.fold<double>(0.0, (sum, score) => sum + score);
+    return (total / scores.length).clamp(0.0, 1.0);
+  }
+
+  List<ParsedContentItem> _recoverSequenceGroups({
+    required List<_NormalizedLine> lines,
+    required List<ParsedContentItem> items,
+  }) {
+    final parser = const _ContentParser();
+    final groupedHeadings = items
+        .where((item) => item.type == ParsedContentType.groupedHeading)
+        .toList(growable: false);
+    final recovered = <ParsedContentItem>[];
+    final itemsByHeading = <String, List<ParsedContentItem>>{};
+    for (final item in items) {
+      final heading = '${item.metadata['heading'] ?? ''}'.trim();
+      if (heading.isEmpty || item.groupId != null) {
+        continue;
+      }
+      if (item.metadata['sequence_signal'] == true ||
+          parser._isSequenceLead(item.displayContent)) {
+        itemsByHeading
+            .putIfAbsent(heading, () => <ParsedContentItem>[])
+            .add(item);
+      }
+    }
+    for (final entry in itemsByHeading.entries) {
+      final headingTitle = entry.key;
+      final existingProcessGroup = items.any(
+        (item) =>
+            item.groupId != null &&
+            '${item.metadata['group_kind'] ?? ''}'.trim() ==
+                'process_sequence' &&
+            ('${item.metadata['heading'] ?? item.title}'.trim().toLowerCase() ==
+                headingTitle.toLowerCase()),
+      );
+      if (existingProcessGroup) {
+        continue;
+      }
+      final sequenceItems = entry.value.toList(growable: false)
+        ..sort((left, right) => left.sourceIndex.compareTo(right.sourceIndex));
+      final runs = <List<ParsedContentItem>>[];
+      var currentRun = <ParsedContentItem>[];
+      for (final item in sequenceItems) {
+        if (currentRun.isEmpty ||
+            item.sourceIndex - currentRun.last.sourceIndex <= 6) {
+          currentRun.add(item);
+        } else {
+          if (currentRun.length >= 2) {
+            runs.add(currentRun);
+          }
+          currentRun = <ParsedContentItem>[item];
+        }
+      }
+      if (currentRun.length >= 2) {
+        runs.add(currentRun);
+      }
+      for (final run in runs) {
+        final headingItem = groupedHeadings.firstWhereOrNull(
+          (item) =>
+              item.title.trim().toLowerCase() == headingTitle.toLowerCase(),
+        );
+        final parentHeading = headingItem?.metadata['parent_heading'];
+        final recoveredGroupId = 'secondary-process-${run.first.sourceIndex}';
+        recovered.add(
+          ParsedContentItem(
+            id: 'secondary-process-heading-${run.first.sourceIndex}',
+            type: ParsedContentType.groupedHeading,
+            title: headingTitle,
+            content: '',
+            raw: headingTitle,
+            groupId: recoveredGroupId,
+            sourceIndex: run.first.sourceIndex,
+            confidence: _averageSequenceConfidence(run),
+            metadata: <String, Object?>{
+              'heading_title': headingTitle,
+              'heading': headingTitle,
+              'group_kind': 'process_sequence',
+              'secondary_pass': true,
+              'block_id': run.first.metadata['block_id'],
+              if (parentHeading != null) 'parent_heading': parentHeading,
+            },
+          ),
+        );
+        for (var index = 0; index < run.length; index++) {
+          final item = run[index];
+          recovered.add(
+            item.copyWith(
+              id: 'secondary-process-item-${item.id}',
+              type: ParsedContentType.enumerationItem,
+              title: item.displayContent,
+              content: item.displayContent,
+              groupId: recoveredGroupId,
+              confidence: math.max(item.confidence, 0.74),
+              metadata: <String, Object?>{
+                ...item.metadata,
+                'heading': headingTitle,
+                'group_kind': 'process_sequence',
+                'secondary_pass': true,
+                'derived_from_item_id': item.id,
+                'sequence_index': index,
+                if (parentHeading != null) 'parent_heading': parentHeading,
+              },
+            ),
+          );
+        }
+      }
+    }
+    return recovered;
+  }
+
+  double _averageSequenceConfidence(List<ParsedContentItem> items) {
+    if (items.isEmpty) {
+      return 0.0;
+    }
+    final total = items.fold<double>(0.0, (sum, item) => sum + item.confidence);
+    return (total / items.length).clamp(0.0, 1.0);
+  }
+}
+
+class _ResolvedHeadingContext {
+  const _ResolvedHeadingContext({
+    required this.id,
+    required this.title,
+    required this.sourceIndex,
+    required this.blockIndex,
+    required this.level,
+    required this.strength,
+    this.parentTitle,
+  });
+
+  final String id;
+  final String title;
+  final int sourceIndex;
+  final int blockIndex;
+  final int level;
+  final double strength;
+  final String? parentTitle;
+
+  int get wordCount => title
+      .split(RegExp(r'\s+'))
+      .where((value) => value.trim().isNotEmpty)
+      .length;
+}
+
+class _ResolvedHeadingOwnership {
+  const _ResolvedHeadingOwnership({required this.context, required this.score});
+
+  final _ResolvedHeadingContext context;
+  final double score;
 }
 
 class _ContextGrouper {
@@ -6779,9 +9397,14 @@ class _DistractorBuilder {
   }) {
     final candidates =
         _items
-            .where((item) => item.id != source.id)
-            .where((item) => item.confidence >= 0.58)
-            .where((item) => !sameCategoryOnly || item.type == source.type)
+            .where(
+              (item) => _isDistractorCompatible(
+                source: source,
+                candidate: item,
+                group: group,
+                sameCategoryOnly: sameCategoryOnly,
+              ),
+            )
             .map(
               (item) => (
                 item: item,
@@ -6819,6 +9442,97 @@ class _DistractorBuilder {
     }
     return values;
   }
+
+  bool _isDistractorCompatible({
+    required ParsedContentItem source,
+    required ParsedContentItem candidate,
+    required TopicGroup? group,
+    required bool sameCategoryOnly,
+  }) {
+    if (candidate.id == source.id || candidate.confidence < 0.58) {
+      return false;
+    }
+    if (sameCategoryOnly && candidate.type != source.type) {
+      return false;
+    }
+    if (!_sharesTopicOrSection(
+      source: source,
+      candidate: candidate,
+      group: group,
+    )) {
+      return false;
+    }
+    final sourceRecordType = '${source.metadata['record_type'] ?? ''}'.trim();
+    final candidateRecordType = '${candidate.metadata['record_type'] ?? ''}'
+        .trim();
+    if (_isExactSubjectSource(source)) {
+      if (sourceRecordType.isNotEmpty &&
+          candidateRecordType.isNotEmpty &&
+          sourceRecordType != candidateRecordType) {
+        return false;
+      }
+      if (sourceRecordType == StructuredRecordType.formulaExplanation.id &&
+          ((candidate.metadata['formula_expression'] as String?) ?? '')
+              .trim()
+              .isEmpty) {
+        return false;
+      }
+      if (sourceRecordType == StructuredRecordType.variableMeaning.id &&
+          candidate.metadata['variable_meaning'] != true) {
+        return false;
+      }
+    }
+    final sourceDomain = '${source.metadata['subject_domain'] ?? ''}'.trim();
+    final candidateDomain = '${candidate.metadata['subject_domain'] ?? ''}'
+        .trim();
+    if (sourceDomain.isNotEmpty &&
+        sourceDomain != 'general' &&
+        candidateDomain.isNotEmpty &&
+        candidateDomain != sourceDomain) {
+      return false;
+    }
+    return true;
+  }
+
+  bool _sharesTopicOrSection({
+    required ParsedContentItem source,
+    required ParsedContentItem candidate,
+    required TopicGroup? group,
+  }) {
+    if (group != null && candidate.groupId == group.id) {
+      return true;
+    }
+    final sourceTopic = '${source.metadata['record_topic_id'] ?? ''}'.trim();
+    final candidateTopic = '${candidate.metadata['record_topic_id'] ?? ''}'
+        .trim();
+    if (sourceTopic.isNotEmpty || candidateTopic.isNotEmpty) {
+      return sourceTopic.isNotEmpty && sourceTopic == candidateTopic;
+    }
+    final sourceSection = '${source.metadata['record_section_id'] ?? ''}'
+        .trim();
+    final candidateSection = '${candidate.metadata['record_section_id'] ?? ''}'
+        .trim();
+    if (sourceSection.isNotEmpty || candidateSection.isNotEmpty) {
+      return sourceSection.isNotEmpty && sourceSection == candidateSection;
+    }
+    final sourceHeading = (source.metadata['heading'] as String?)?.trim() ?? '';
+    final candidateHeading =
+        (candidate.metadata['heading'] as String?)?.trim() ?? '';
+    if (sourceHeading.isNotEmpty || candidateHeading.isNotEmpty) {
+      return sourceHeading.isNotEmpty &&
+          sourceHeading.toLowerCase() == candidateHeading.toLowerCase();
+    }
+    final sourceBlock = (source.metadata['block_id'] as num?)?.toInt();
+    final candidateBlock = (candidate.metadata['block_id'] as num?)?.toInt();
+    return sourceBlock != null && sourceBlock == candidateBlock;
+  }
+
+  bool _isExactSubjectSource(ParsedContentItem item) =>
+      item.metadata['exact_mode_recommended'] == true ||
+      '${item.metadata['record_type'] ?? ''}' ==
+          StructuredRecordType.formulaExplanation.id ||
+      '${item.metadata['record_type'] ?? ''}' ==
+          StructuredRecordType.variableMeaning.id;
 
   int _relevanceScore({
     required ParsedContentItem source,
@@ -7033,6 +9747,11 @@ class _QuizValidator {
         candidate.traceability.parsedItemId.trim().isEmpty) {
       errors.add('Quiz item is missing source traceability.');
     }
+    final supportedTypeIds = _supportedTypeIdsFromTrace(candidate);
+    if (supportedTypeIds != null &&
+        !supportedTypeIds.contains(candidate.questionTypeId)) {
+      errors.add('Quiz item uses a quiz type unsupported by its record.');
+    }
     if (!profile.exactMode && candidate.traceability.confidenceScore < 0.3) {
       errors.add('Quiz item was generated from low-confidence source text.');
     }
@@ -7056,6 +9775,19 @@ class _QuizValidator {
     }
     if (candidate.question.contains('null')) {
       errors.add('Quiz item contains malformed generated text.');
+    }
+    if (candidate.metadata['strategy'] == 'exact_recall_fallback') {
+      errors.add('Unsafe raw-token fallback is not allowed.');
+    }
+    if (visibleOptions.any(
+      (option) =>
+          option.toLowerCase() == 'concept' ||
+          option.toLowerCase() == 'meaning' ||
+          option.toLowerCase() == 'detail' ||
+          option.toLowerCase() == 'example' ||
+          option.toLowerCase().contains('null'),
+    )) {
+      errors.add('Quiz item contains malformed or generic choices.');
     }
     if (isMultipleResponse) {
       final raw = candidate.answerPayload['correct_indices'];
@@ -7146,6 +9878,9 @@ class _QuizValidator {
         }
       }
     }
+    if (!_isAnswerTraceable(candidate)) {
+      errors.add('Quiz item answer is not traceable to its validated record.');
+    }
     final key = _smartQuizCandidateUniquenessKey(candidate);
     if (existing.any((other) {
       final otherKey = _smartQuizCandidateUniquenessKey(other);
@@ -7154,6 +9889,321 @@ class _QuizValidator {
       errors.add('Quiz item duplicates an existing generated item.');
     }
     return SmartQuizValidationResult(isValid: errors.isEmpty, errors: errors);
+  }
+
+  Set<String>? _supportedTypeIdsFromTrace(SmartQuizCandidate candidate) {
+    final raw =
+        candidate.traceability.metadata['record_supported_quiz_type_ids'];
+    if (raw is! List) {
+      return null;
+    }
+    final values = raw
+        .map((value) => '$value'.trim())
+        .where((value) => value.isNotEmpty)
+        .toSet();
+    return values.isEmpty ? null : values;
+  }
+
+  bool _isAnswerTraceable(SmartQuizCandidate candidate) {
+    final quizType = QuizTypeX.fromId(candidate.questionTypeId);
+    if (quizType == QuizType.trueFalse) {
+      return true;
+    }
+    final corpus = _traceableCorpus(candidate);
+    if (corpus.isEmpty) {
+      return false;
+    }
+    switch (quizType) {
+      case QuizType.matching:
+        final rawPairs = candidate.answerPayload['matching_pairs'];
+        final pairs = rawPairs is List
+            ? rawPairs
+                  .whereType<Map>()
+                  .map(
+                    (entry) => (
+                      left: '${entry['left'] ?? ''}'.trim(),
+                      right: '${entry['right'] ?? ''}'.trim(),
+                    ),
+                  )
+                  .where(
+                    (entry) => entry.left.isNotEmpty && entry.right.isNotEmpty,
+                  )
+                  .toList(growable: false)
+            : const [];
+        return pairs.length >= 3 &&
+            pairs.every(
+              (entry) =>
+                  _containsTraceableText(
+                    entry.left,
+                    candidate: candidate,
+                    corpus: corpus,
+                  ) &&
+                  _containsTraceableText(
+                    entry.right,
+                    candidate: candidate,
+                    corpus: corpus,
+                  ),
+            );
+      case QuizType.multipleResponse:
+        final raw = candidate.answerPayload['correct_indices'];
+        final indices = raw is List
+            ? raw
+                  .map(
+                    (value) =>
+                        value is num ? value.toInt() : int.tryParse('$value'),
+                  )
+                  .whereType<int>()
+                  .where(
+                    (value) => value >= 0 && value < candidate.options.length,
+                  )
+                  .toSet()
+                  .toList(growable: false)
+            : const <int>[];
+        return indices.length >= 2 &&
+            indices.every(
+              (index) => _containsTraceableText(
+                candidate.options[index],
+                candidate: candidate,
+                corpus: corpus,
+              ),
+            );
+      case QuizType.fillInTheBlanks:
+        final answers =
+            (candidate.answerPayload['acceptable_answers'] as List?)
+                ?.map((value) => '$value'.trim())
+                .where((value) => value.isNotEmpty)
+                .toList(growable: false) ??
+            <String>[candidate.options[candidate.correctIndex].trim()];
+        return answers.isNotEmpty &&
+            answers.every(
+              (answer) => _containsTraceableText(
+                answer,
+                candidate: candidate,
+                corpus: corpus,
+              ),
+            );
+      case QuizType.evaluation:
+        final reference =
+            (candidate.answerPayload['reference_answer'] as String?)?.trim() ??
+            candidate.options[candidate.correctIndex].trim();
+        return reference.isNotEmpty &&
+            _containsTraceableText(
+              reference,
+              candidate: candidate,
+              corpus: corpus,
+            );
+      case QuizType.flashcard:
+        final front =
+            (candidate.answerPayload['flashcard_front'] as String?)?.trim() ??
+            '';
+        final back =
+            (candidate.answerPayload['flashcard_back'] as String?)?.trim() ??
+            '';
+        return front.isNotEmpty &&
+            back.isNotEmpty &&
+            (_containsTraceableText(
+                  front,
+                  candidate: candidate,
+                  corpus: corpus,
+                ) ||
+                _containsTraceableText(
+                  back,
+                  candidate: candidate,
+                  corpus: corpus,
+                ));
+      case QuizType.multipleChoice:
+      case QuizType.identification:
+      case null:
+        final answer = candidate.options[candidate.correctIndex].trim();
+        return answer.isNotEmpty &&
+            _containsTraceableText(
+              answer,
+              candidate: candidate,
+              corpus: corpus,
+            );
+      case QuizType.trueFalse:
+        return true;
+    }
+  }
+
+  Set<String> _traceableCorpus(SmartQuizCandidate candidate) {
+    final metadata = candidate.traceability.metadata;
+    final title = '${metadata['title'] ?? ''}'.trim();
+    final content = '${metadata['content'] ?? ''}'.trim();
+    final heading =
+        '${metadata['heading'] ?? metadata['group_title'] ?? candidate.answerPayload['group_title'] ?? ''}'
+            .trim();
+    final term = '${metadata['term'] ?? ''}'.trim();
+    final definition = '${metadata['definition'] ?? metadata['meaning'] ?? ''}'
+        .trim();
+    final concept = '${metadata['concept'] ?? term}'.trim();
+    final example = '${metadata['example'] ?? ''}'.trim();
+    final variableSymbol =
+        '${metadata['variable_symbol'] ?? metadata['term'] ?? ''}'.trim();
+    final variableMeaning =
+        '${metadata['meaning'] ?? metadata['definition'] ?? ''}'.trim();
+    final formulaContext =
+        '${metadata['formula_context'] ?? metadata['heading'] ?? ''}'.trim();
+    final primaryTerm =
+        '${metadata['primary_term'] ?? (title.isNotEmpty ? title : term)}'
+            .trim();
+    final statement = '${metadata['statement'] ?? content}'.trim();
+    final question = '${metadata['question'] ?? ''}'.trim();
+    final answer = '${metadata['answer'] ?? ''}'.trim();
+    final left = '${metadata['left'] ?? ''}'.trim();
+    final right = '${metadata['right'] ?? ''}'.trim();
+
+    final rawValues = <Object?>[
+      candidate.traceability.sourceRaw,
+      title,
+      content,
+      heading,
+      term,
+      definition,
+      metadata['formula_expression'],
+      metadata['formula'],
+      metadata['meaning'],
+      primaryTerm,
+      metadata['reference_answer'],
+      example,
+      concept,
+      statement,
+      question,
+      answer,
+      left,
+      right,
+      metadata['items'],
+      metadata['steps'],
+      metadata['pairs'],
+      metadata['key_points'],
+      candidate.answerPayload['matching_pairs'],
+      candidate.answerPayload['left_items'],
+      candidate.answerPayload['right_items'],
+      candidate.answerPayload['reference_answer'],
+    ];
+    final values = <String>{};
+    for (final raw in rawValues) {
+      _collectTraceableStrings(raw, values);
+    }
+    if (term.isNotEmpty && definition.isNotEmpty) {
+      values.add('$term: $definition');
+      values.add('$term - $definition');
+      values.add('$term means $definition');
+    }
+    if (concept.isNotEmpty && example.isNotEmpty) {
+      values.add('$example is an example of $concept.');
+      values.add('$concept example: $example');
+    }
+    if (primaryTerm.isNotEmpty && statement.isNotEmpty) {
+      values.add('$primaryTerm $statement');
+    }
+    if (question.isNotEmpty && answer.isNotEmpty) {
+      values.add(question);
+      values.add(answer);
+      values.add('$question $answer');
+    }
+    if (heading.isNotEmpty && title.isNotEmpty) {
+      values.add('$title belongs under $heading.');
+      values.add('$title is one item under "$heading".');
+    }
+    if (variableSymbol.isNotEmpty && variableMeaning.isNotEmpty) {
+      values.add('$variableSymbol represents $variableMeaning');
+      if (formulaContext.isNotEmpty) {
+        values.add(
+          'In $formulaContext, $variableSymbol represents $variableMeaning',
+        );
+      }
+    }
+    return values
+        .map(_normalizeTraceText)
+        .where((value) => value.isNotEmpty)
+        .toSet();
+  }
+
+  void _collectTraceableStrings(Object? raw, Set<String> sink) {
+    if (raw == null) {
+      return;
+    }
+    if (raw is String) {
+      final value = raw.trim();
+      if (value.isNotEmpty) {
+        sink.add(value);
+      }
+      return;
+    }
+    if (raw is Iterable) {
+      for (final value in raw) {
+        _collectTraceableStrings(value, sink);
+      }
+      return;
+    }
+    if (raw is Map) {
+      for (final value in raw.values) {
+        _collectTraceableStrings(value, sink);
+      }
+      return;
+    }
+    final value = '$raw'.trim();
+    if (value.isNotEmpty) {
+      sink.add(value);
+    }
+  }
+
+  bool _containsTraceableText(
+    String value, {
+    required SmartQuizCandidate candidate,
+    required Set<String> corpus,
+  }) {
+    final normalized = _normalizeTraceText(value);
+    if (normalized.isEmpty) {
+      return false;
+    }
+    if (corpus.contains(normalized)) {
+      return true;
+    }
+    final compact = _compactTraceText(normalized);
+    for (final entry in corpus) {
+      if (entry == normalized || entry == compact) {
+        return true;
+      }
+      if (normalized.length >= 6 && entry.contains(normalized)) {
+        return true;
+      }
+      if (entry.length >= 8 && normalized.contains(entry)) {
+        return true;
+      }
+      final compactEntry = _compactTraceText(entry);
+      if (compactEntry == compact) {
+        return true;
+      }
+      if (compact.length >= 6 && compactEntry.contains(compact)) {
+        return true;
+      }
+    }
+    if (candidate.traceability.metadata['record_type'] ==
+            StructuredRecordType.formulaExplanation.id ||
+        candidate.traceability.metadata['exact_mode_recommended'] == true) {
+      return corpus.any((entry) => _compactTraceText(entry) == compact);
+    }
+    return false;
+  }
+
+  String _compactTraceText(String input) =>
+      _normalizeTraceText(input).replaceAll(' ', '');
+
+  String _normalizeTraceText(String input) {
+    return input
+        .toLowerCase()
+        .replaceAll('−', '-')
+        .replaceAll('–', '-')
+        .replaceAll('—', '-')
+        .replaceAll('÷', '/')
+        .replaceAll('×', 'x')
+        .replaceAll('±', 'plusminus')
+        .replaceAll('√', 'sqrt')
+        .replaceAll(RegExp(r'[^a-z0-9=+\-*/^ ]'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
   }
 }
 

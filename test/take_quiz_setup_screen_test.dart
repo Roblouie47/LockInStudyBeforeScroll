@@ -86,6 +86,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Take a Quiz'), findsOneWidget);
+    expect(find.textContaining('Watch Ad'), findsNothing);
+    expect(find.textContaining('Watch ad'), findsNothing);
     expect(find.text('Lesson 1.pdf'), findsOneWidget);
     expect(find.text('Lesson 2.docx'), findsOneWidget);
     expect(find.text('Available: 8'), findsOneWidget);

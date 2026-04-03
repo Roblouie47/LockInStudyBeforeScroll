@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 import 'package:flutter/services.dart';
@@ -14,17 +16,21 @@ void main() {
   setUp(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
-          if (call.method != 'extractTextFromFile') {
-            return null;
+          if (call.method == 'extractTextFromFile') {
+            final args = Map<String, dynamic>.from(call.arguments as Map);
+            final path = (args['path'] as String).toLowerCase();
+            if (path.endsWith('.pdf')) {
+              return 'PDF text extracted natively';
+            }
+
+            throw PlatformException(code: 'UNAVAILABLE');
           }
 
-          final args = Map<String, dynamic>.from(call.arguments as Map);
-          final path = (args['path'] as String).toLowerCase();
-          if (path.endsWith('.pdf')) {
-            return 'PDF text extracted natively';
+          if (call.method == 'extractImagesFromFile') {
+            return const <Map<String, Object?>>[];
           }
 
-          throw PlatformException(code: 'UNAVAILABLE');
+          return null;
         });
   });
 
@@ -210,6 +216,163 @@ A. Context
 
     expect(text, equals('PDF text extracted natively'));
   });
+
+  test(
+    'extracts embedded images from docx while preserving text extraction',
+    () async {
+      final tempDir = await Directory.systemTemp.createTemp(
+        'lockin_extract_docx_images',
+      );
+      final file = File('${tempDir.path}/with_images.docx');
+      await file.writeAsBytes(
+        _zipWithEntries({
+          'word/document.xml':
+              '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Word text for quiz generation</w:t></w:r></w:p></w:body></w:document>',
+          'word/media/image1.png': _tinyPngBytes,
+        }),
+      );
+
+      final text = await FileTextExtractionService.extractTextFromFile(file.path);
+      final images = await FileTextExtractionService.extractImagesFromFile(
+        file.path,
+        fileNameHint: 'with_images.docx',
+        sourceFileName: 'with_images.docx',
+      );
+
+      expect(text, contains('Word text for quiz generation'));
+      expect(images, hasLength(1));
+      expect(images.first.sourceFileName, 'with_images.docx');
+      expect(images.first.mimeType, 'image/png');
+      expect(File(images.first.path).existsSync(), isTrue);
+    },
+  );
+
+  test(
+    'extracts embedded images from pptx while preserving text extraction',
+    () async {
+      final tempDir = await Directory.systemTemp.createTemp(
+        'lockin_extract_pptx_images',
+      );
+      final file = File('${tempDir.path}/slides_with_images.pptx');
+      await file.writeAsBytes(
+        _zipWithEntries({
+          'ppt/slides/slide1.xml':
+              '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><a:t xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">Slide text for quiz generation</a:t></p:spTree></p:cSld></p:sld>',
+          'ppt/media/image1.png': _tinyPngBytes,
+        }),
+      );
+
+      final text = await FileTextExtractionService.extractTextFromFile(file.path);
+      final images = await FileTextExtractionService.extractImagesFromFile(
+        file.path,
+        fileNameHint: 'slides_with_images.pptx',
+        sourceFileName: 'slides_with_images.pptx',
+      );
+
+      expect(text, contains('Slide text for quiz generation'));
+      expect(images, hasLength(1));
+      expect(images.first.sourceFileName, 'slides_with_images.pptx');
+      expect(images.first.mimeType, 'image/png');
+      expect(File(images.first.path).existsSync(), isTrue);
+    },
+  );
+
+  test(
+    'uses native image extraction for pdf doc and ppt and keeps source mapping accurate',
+    () async {
+      final tempDir = await Directory.systemTemp.createTemp(
+        'lockin_extract_native_images',
+      );
+
+      final nativeImagePaths = <String>[];
+      for (var index = 0; index < 40; index += 1) {
+        final imageFile = File('${tempDir.path}/native_$index.png');
+        await imageFile.writeAsBytes(_tinyPngBytes, flush: true);
+        nativeImagePaths.add(imageFile.path);
+      }
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            final args = Map<String, dynamic>.from(call.arguments as Map);
+            final path = (args['path'] as String).toLowerCase();
+            if (call.method == 'extractTextFromFile') {
+              if (path.endsWith('.pdf') || path.endsWith('.doc') || path.endsWith('.ppt')) {
+                return 'Native text available';
+              }
+              throw PlatformException(code: 'UNAVAILABLE');
+            }
+
+            if (call.method == 'extractImagesFromFile') {
+              if (path.endsWith('.pdf') || path.endsWith('.doc') || path.endsWith('.ppt')) {
+                return nativeImagePaths
+                    .map(
+                      (value) => <String, Object?>{
+                        'path': value,
+                        'source_file_name': 'wrong_source_name',
+                        'mime_type': 'image/png',
+                        'width': 1,
+                        'height': 1,
+                      },
+                    )
+                    .toList(growable: false);
+              }
+              return const <Map<String, Object?>>[];
+            }
+
+            return null;
+          });
+
+      final pdfFile = File('${tempDir.path}/native.pdf')
+        ..writeAsBytesSync(const <int>[37, 80, 68, 70], flush: true);
+      final docFile = File('${tempDir.path}/native.doc')
+        ..writeAsBytesSync(const <int>[0xD0, 0xCF, 0x11, 0xE0], flush: true);
+      final pptFile = File('${tempDir.path}/native.ppt')
+        ..writeAsBytesSync(const <int>[0xD0, 0xCF, 0x11, 0xE0], flush: true);
+
+      final pdfText = await FileTextExtractionService.extractTextFromFile(
+        pdfFile.path,
+      );
+      final docText = await FileTextExtractionService.extractTextFromFile(
+        docFile.path,
+      );
+      final pptText = await FileTextExtractionService.extractTextFromFile(
+        pptFile.path,
+      );
+
+      expect(pdfText, equals('Native text available'));
+      expect(docText, equals('Native text available'));
+      expect(pptText, equals('Native text available'));
+
+      final pdfImages = await FileTextExtractionService.extractImagesFromFile(
+        pdfFile.path,
+        sourceFileName: 'native.pdf',
+      );
+      final docImages = await FileTextExtractionService.extractImagesFromFile(
+        docFile.path,
+        sourceFileName: 'native.doc',
+      );
+      final pptImages = await FileTextExtractionService.extractImagesFromFile(
+        pptFile.path,
+        sourceFileName: 'native.ppt',
+      );
+
+      expect(pdfImages.length, 32);
+      expect(docImages.length, 32);
+      expect(pptImages.length, 32);
+      expect(
+        pdfImages.every((image) => image.sourceFileName == 'native.pdf'),
+        isTrue,
+      );
+      expect(
+        docImages.every((image) => image.sourceFileName == 'native.doc'),
+        isTrue,
+      );
+      expect(
+        pptImages.every((image) => image.sourceFileName == 'native.ppt'),
+        isTrue,
+      );
+    },
+  );
 }
 
 List<int> _zipWithXml(Map<String, String> files) {
@@ -221,3 +384,91 @@ List<int> _zipWithXml(Map<String, String> files) {
   }
   return ZipEncoder().encode(archive)!;
 }
+
+List<int> _zipWithEntries(Map<String, Object> files) {
+  final archive = Archive();
+  for (final entry in files.entries) {
+    final content = entry.value;
+    if (content is String) {
+      final bytes = utf8.encode(content);
+      archive.addFile(ArchiveFile(entry.key, bytes.length, bytes));
+      continue;
+    }
+    if (content is List<int>) {
+      final bytes = Uint8List.fromList(content);
+      archive.addFile(ArchiveFile(entry.key, bytes.length, bytes));
+    }
+  }
+  return ZipEncoder().encode(archive)!;
+}
+
+const List<int> _tinyPngBytes = <int>[
+  137,
+  80,
+  78,
+  71,
+  13,
+  10,
+  26,
+  10,
+  0,
+  0,
+  0,
+  13,
+  73,
+  72,
+  68,
+  82,
+  0,
+  0,
+  0,
+  1,
+  0,
+  0,
+  0,
+  1,
+  8,
+  6,
+  0,
+  0,
+  0,
+  31,
+  21,
+  196,
+  137,
+  0,
+  0,
+  0,
+  12,
+  73,
+  68,
+  65,
+  84,
+  120,
+  156,
+  99,
+  248,
+  15,
+  4,
+  0,
+  9,
+  251,
+  3,
+  253,
+  160,
+  67,
+  187,
+  154,
+  0,
+  0,
+  0,
+  0,
+  73,
+  69,
+  78,
+  68,
+  174,
+  66,
+  96,
+  130,
+];

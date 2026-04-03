@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'billing_service.dart';
 import 'issue_report_service.dart';
 
 enum QuizAdAction { createQuiz, generateQuiz }
@@ -86,6 +87,7 @@ class QuizActionAdService {
       'Support response target: within 24 hours (weekdays).';
   static const String _lastFallbackReasonKey = 'quiz_ad_last_fallback_reason';
   static const String _lastFallbackAtMsKey = 'quiz_ad_last_fallback_at_ms';
+  static const Duration _adShowTimeout = Duration(seconds: 45);
 
   static bool _initialized = false;
   static bool _initializing = false;
@@ -93,6 +95,10 @@ class QuizActionAdService {
   static bool _loadingAd = false;
   static String? _lastLoadError;
   static RewardedAd? _rewardedAd;
+  static bool? _debugAndroidPlatformOverride;
+  static Future<bool> Function()? _debugOnlineOverride;
+  static Future<bool> Function({required bool forceRefresh})?
+      _debugEntitlementAccessOverride;
 
   static String get androidAppId => _androidAppId;
   static String get rewardedAdDurationLabel =>
@@ -104,11 +110,52 @@ class QuizActionAdService {
       _androidRewardedAdUnitId != _googleTestAndroidRewardedAdUnitId;
   static bool get _isProductionAdConfigMissing =>
       kReleaseMode && !_hasConfiguredRewardedAdUnit;
+  static bool get _isAndroidPlatform =>
+      _debugAndroidPlatformOverride ?? Platform.isAndroid;
+
+  static Future<bool> _hasEntitlementAccess({required bool forceRefresh}) {
+    final override = _debugEntitlementAccessOverride;
+    if (override != null) {
+      return override(forceRefresh: forceRefresh);
+    }
+    return BillingService.hasEntitlementAccess(forceRefresh: forceRefresh);
+  }
+
+  @visibleForTesting
+  static void debugSetAndroidPlatformOverride(bool? value) {
+    _debugAndroidPlatformOverride = value;
+  }
+
+  @visibleForTesting
+  static void debugSetOnlineOverride(Future<bool> Function()? value) {
+    _debugOnlineOverride = value;
+  }
+
+  @visibleForTesting
+  static void debugSetEntitlementAccessOverride(
+    Future<bool> Function({required bool forceRefresh})? value,
+  ) {
+    _debugEntitlementAccessOverride = value;
+  }
+
+  @visibleForTesting
+  static void debugResetForTesting() {
+    _initialized = false;
+    _initializing = false;
+    _showingAd = false;
+    _loadingAd = false;
+    _lastLoadError = null;
+    _rewardedAd?.dispose();
+    _rewardedAd = null;
+    _debugAndroidPlatformOverride = null;
+    _debugOnlineOverride = null;
+    _debugEntitlementAccessOverride = null;
+  }
 
   static Future<void> initialize() async {
     if (_initialized ||
         _initializing ||
-        !Platform.isAndroid ||
+        !_isAndroidPlatform ||
         _isProductionAdConfigMissing) {
       return;
     }
@@ -124,6 +171,27 @@ class QuizActionAdService {
   }
 
   static Future<QuizAdGateStatus> getStatus() async {
+    final hasPremium = await _hasEntitlementAccess(forceRefresh: false);
+    if (hasPremium) {
+      return const QuizAdGateStatus(
+        isOnline: true,
+        adReady: true,
+        statusLabel: 'Remove Ads active',
+        statusMessage:
+            'Rewarded ad gate is skipped because Remove Ads is active.',
+      );
+    }
+
+    if (!_isAndroidPlatform) {
+      return const QuizAdGateStatus(
+        isOnline: false,
+        adReady: false,
+        statusLabel: 'Ad gate unavailable',
+        statusMessage:
+            'Rewarded ads are only available on Android in this build.',
+      );
+    }
+
     if (_isProductionAdConfigMissing) {
       return const QuizAdGateStatus(
         isOnline: false,
@@ -133,23 +201,24 @@ class QuizActionAdService {
             'Rewarded ads are not configured for this release build yet.',
       );
     }
-    if (Platform.isAndroid) {
-      await initialize();
-      if (_rewardedAd == null && !_loadingAd) {
-        unawaited(_primeRewardedAd());
-      }
-    }
+
     final online = await _isOnline();
-    final ready = _rewardedAd != null;
-    if (!Platform.isAndroid) {
-      return const QuizAdGateStatus(
+    if (!online) {
+      return QuizAdGateStatus(
         isOnline: false,
         adReady: false,
-        statusLabel: 'Ad gate unavailable',
+        statusLabel: 'Ad not ready',
         statusMessage:
-            'Rewarded ads are only available on Android in this build.',
+            'An internet connection is required to load the ad before generating a quiz.',
       );
     }
+
+    await initialize();
+    if (_rewardedAd == null && !_loadingAd) {
+      unawaited(_primeRewardedAd());
+    }
+
+    final ready = _rewardedAd != null;
     if (ready) {
       return const QuizAdGateStatus(
         isOnline: true,
@@ -158,27 +227,19 @@ class QuizActionAdService {
         statusMessage: 'A 30-second ad is ready. Finish it to continue.',
       );
     }
-    if (!online) {
-      return QuizAdGateStatus(
-        isOnline: false,
-        adReady: false,
-        statusLabel: 'Offline ad fallback',
-        statusMessage:
-            'Ads need internet unless a 30-second ad was already cached. If not, LockIn shows a fallback.',
-      );
-    }
+
     return QuizAdGateStatus(
       isOnline: true,
       adReady: false,
       statusLabel: 'Preparing AdMob',
       statusMessage: _lastLoadError == null
           ? 'Loading an ad for the next quiz action.'
-          : 'The last ad failed to load. LockIn will retry and offer a fallback.',
+          : 'The last ad failed to load. Retry when connection is stable.',
     );
   }
 
   static Future<void> primeAdIfNeeded() async {
-    if (_rewardedAd != null || _loadingAd || !Platform.isAndroid) {
+    if (_rewardedAd != null || _loadingAd || !_isAndroidPlatform) {
       return;
     }
     await initialize();
@@ -189,15 +250,35 @@ class QuizActionAdService {
     BuildContext context, {
     required QuizAdAction action,
   }) async {
+    final hasPremium = await _hasEntitlementAccess(forceRefresh: true);
+    if (hasPremium) {
+      return QuizAdGateResult(
+        granted: true,
+        usedFallback: false,
+        message: '${action.label} started. Remove Ads is active.',
+      );
+    }
+
+    final online = await _isOnline();
+    if (!online) {
+      final reason = _offlineAdRequiredReason(action);
+      await _recordFallback(reason);
+      return QuizAdGateResult(
+        granted: false,
+        usedFallback: false,
+        message: reason,
+      );
+    }
+
     if (_isProductionAdConfigMissing) {
-      return _showFallbackDialog(
+      return _handleAdUnavailable(
         context,
         action: action,
         reason: 'Rewarded ads are not configured for this release build yet.',
       );
     }
-    if (!Platform.isAndroid) {
-      return _showFallbackDialog(
+    if (!_isAndroidPlatform) {
+      return _handleAdUnavailable(
         context,
         action: action,
         reason:
@@ -216,14 +297,13 @@ class QuizActionAdService {
 
     final ad = _rewardedAd ?? await _loadRewardedAd();
     if (ad == null) {
-      final online = await _isOnline();
-      return _showFallbackDialog(
+      return _handleAdUnavailable(
         context,
         action: action,
         reason: online
             ? (_lastLoadError ??
                   'AdMob could not provide a 30-second rewarded ad for this action right now.')
-            : 'The device is offline and no 30-second rewarded ad is cached yet.',
+            : _offlineAdRequiredReason(action),
       );
     }
 
@@ -304,11 +384,20 @@ class QuizActionAdService {
   }) async {
     final completer = Completer<QuizAdGateResult>();
     var rewardEarned = false;
+    var disposed = false;
     _showingAd = true;
+
+    void safeDispose() {
+      if (disposed) {
+        return;
+      }
+      disposed = true;
+      ad.dispose();
+    }
 
     ad.fullScreenContentCallback = FullScreenContentCallback(
       onAdDismissedFullScreenContent: (ad) {
-        ad.dispose();
+        safeDispose();
         _showingAd = false;
         unawaited(_primeRewardedAd());
         if (!completer.isCompleted) {
@@ -324,56 +413,94 @@ class QuizActionAdService {
         }
       },
       onAdFailedToShowFullScreenContent: (ad, error) async {
-        ad.dispose();
+        safeDispose();
         _showingAd = false;
         _lastLoadError = error.message;
         if (!completer.isCompleted) {
-          final fallback = await _showFallbackDialog(
+          final denied = await _handleAdUnavailable(
             context,
             action: action,
             reason: error.message,
           );
-          completer.complete(fallback);
+          completer.complete(denied);
         }
         unawaited(_primeRewardedAd());
       },
     );
 
-    ad.show(
-      onUserEarnedReward: (_, __) {
-        rewardEarned = true;
+    try {
+      ad.show(
+        onUserEarnedReward: (_, __) {
+          rewardEarned = true;
+        },
+      );
+    } catch (_) {
+      safeDispose();
+      _showingAd = false;
+      if (!completer.isCompleted) {
+        final denied = await _handleAdUnavailable(
+          context,
+          action: action,
+          reason: 'Failed to show rewarded ad. Please try again.',
+        );
+        completer.complete(denied);
+      }
+      unawaited(_primeRewardedAd());
+    }
+
+    return completer.future.timeout(
+      _adShowTimeout,
+      onTimeout: () async {
+        _showingAd = false;
+        safeDispose();
+        _lastLoadError =
+            'Rewarded ad did not finish within the expected time window.';
+        unawaited(_primeRewardedAd());
+        return QuizAdGateResult(
+          granted: false,
+          usedFallback: false,
+          message:
+              '${action.label} was blocked because the rewarded ad did not complete.',
+        );
       },
     );
-
-    return completer.future;
   }
 
-  static Future<QuizAdGateResult> _showFallbackDialog(
+  static Future<QuizAdGateResult> _handleAdUnavailable(
     BuildContext context, {
     required QuizAdAction action,
     required String reason,
   }) async {
-    await _recordFallback(reason);
+    final friendlyReason = _friendlyAdFailureReason(
+      action: action,
+      rawReason: reason,
+    );
+    await _recordFallback(friendlyReason);
+    final reasonText = friendlyReason.trim();
+    final deniedMessage = reasonText.isEmpty
+        ? '${action.label} was blocked because a full rewarded ad is required.'
+        : '${action.label} was blocked because a full rewarded ad is required. $reasonText';
+
     if (!context.mounted) {
       return QuizAdGateResult(
         granted: false,
         usedFallback: false,
-        message: '$reason ${action.label} was canceled.',
+        message: deniedMessage,
       );
     }
 
-    final proceed = await showDialog<bool>(
+    final retry = await showDialog<bool>(
       context: context,
       builder: (context) {
         final theme = Theme.of(context);
         return AlertDialog(
-          title: Text('${action.label} ad unavailable'),
+          title: Text('${action.label} blocked'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'LockIn normally needs a 30-second rewarded ad before ${action.label.toLowerCase()} continues.',
+                '${action.label} requires a completed 30-second rewarded ad or an active Remove Ads purchase.',
               ),
               const SizedBox(height: 12),
               Container(
@@ -383,11 +510,11 @@ class QuizActionAdService {
                   color: theme.colorScheme.surfaceContainerHighest,
                   borderRadius: BorderRadius.circular(18),
                 ),
-                child: Text(reason),
+                child: Text(friendlyReason),
               ),
               const SizedBox(height: 12),
               const Text(
-                'Fallback: continue once without an ad, or try again later.',
+                'This action cannot continue without the ad requirement.',
               ),
             ],
           ),
@@ -398,39 +525,110 @@ class QuizActionAdService {
             ),
             FilledButton(
               onPressed: () => Navigator.of(context).pop(true),
-              child: const Text('Continue anyway'),
+              child: const Text('Retry Ad'),
             ),
           ],
         );
       },
     );
 
-    if (proceed == true) {
-      return QuizAdGateResult(
-        granted: true,
-        usedFallback: true,
-        message:
-            '${action.label} continued without an ad because AdMob was unavailable.',
+    if (retry == true) {
+      final stillOnline = await _isOnline();
+      if (!stillOnline) {
+        final offlineReason = _offlineAdRequiredReason(action);
+        await _recordFallback(offlineReason);
+        return QuizAdGateResult(
+          granted: false,
+          usedFallback: false,
+          message: offlineReason,
+        );
+      }
+
+      final retriedAd = _rewardedAd ?? await _loadRewardedAd();
+      if (retriedAd != null) {
+        _rewardedAd = null;
+        return _showRewardedAd(context, retriedAd, action: action);
+      }
+
+      await _recordFallback(
+        _friendlyAdFailureReason(
+          action: action,
+          rawReason: _lastLoadError ?? 'Retry failed to load a rewarded ad.',
+        ),
       );
     }
 
     return QuizAdGateResult(
       granted: false,
       usedFallback: false,
-      message: '${action.label} was canceled because the ad was not available.',
+      message: deniedMessage,
     );
   }
 
   static Future<void> _recordFallback(String reason) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_lastFallbackReasonKey, reason);
+    await prefs.setString(_lastFallbackReasonKey, reason.trim());
     await prefs.setInt(
       _lastFallbackAtMsKey,
       DateTime.now().millisecondsSinceEpoch,
     );
   }
 
+  static String _friendlyAdFailureReason({
+    required QuizAdAction action,
+    required String rawReason,
+  }) {
+    final trimmed = rawReason.trim();
+    if (trimmed.isEmpty) {
+      return _genericAdFailureMessage(action);
+    }
+
+    if (trimmed == _offlineAdRequiredReason(action)) {
+      return trimmed;
+    }
+
+    final normalized = trimmed.toLowerCase();
+    if (normalized.contains('internet') ||
+        normalized.contains('network') ||
+        normalized.contains('offline') ||
+        normalized.contains('timed out') ||
+        normalized.contains('timeout') ||
+        normalized.contains('failed to load') ||
+        normalized.contains('failed to show') ||
+        normalized.contains('admob') ||
+        normalized.contains('internal') ||
+        normalized.contains('no fill') ||
+        normalized.contains('not configured')) {
+      return _genericAdFailureMessage(action);
+    }
+
+    return _genericAdFailureMessage(action);
+  }
+
+  static String _genericAdFailureMessage(QuizAdAction action) {
+    switch (action) {
+      case QuizAdAction.createQuiz:
+        return 'The ad could not load right now. Please check your internet connection and try Create Quiz again.';
+      case QuizAdAction.generateQuiz:
+        return 'An internet connection is required to load the ad before generating a quiz.';
+    }
+  }
+
+  static String _offlineAdRequiredReason(QuizAdAction action) {
+    switch (action) {
+      case QuizAdAction.createQuiz:
+        return 'An internet connection is required to load the ad before starting Create Quiz.';
+      case QuizAdAction.generateQuiz:
+        return 'An internet connection is required to load the ad before generating a quiz.';
+    }
+  }
+
   static Future<bool> _isOnline() async {
+    final override = _debugOnlineOverride;
+    if (override != null) {
+      return override();
+    }
+
     try {
       final results = await Connectivity().checkConnectivity();
       return !results.contains(ConnectivityResult.none);

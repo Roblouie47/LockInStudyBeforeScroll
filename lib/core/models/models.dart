@@ -2,6 +2,89 @@ import 'dart:convert';
 
 import '../smart_quiz/smart_quiz_models.dart';
 
+String _asTrimmedString(Object? value, {String fallback = ''}) {
+  if (value == null) {
+    return fallback;
+  }
+  final normalized = value is String ? value.trim() : '$value'.trim();
+  return normalized.isEmpty ? fallback : normalized;
+}
+
+String? _asNullableTrimmedString(Object? value) {
+  final normalized = _asTrimmedString(value);
+  return normalized.isEmpty ? null : normalized;
+}
+
+int _asInt(Object? value, {int fallback = 0}) {
+  if (value is num) {
+    return value.toInt();
+  }
+  if (value is String) {
+    return int.tryParse(value.trim()) ?? fallback;
+  }
+  return fallback;
+}
+
+int? _asIntOrNull(Object? value) {
+  if (value == null) {
+    return null;
+  }
+  if (value is num) {
+    return value.toInt();
+  }
+  if (value is String) {
+    return int.tryParse(value.trim());
+  }
+  return null;
+}
+
+bool _asBool(Object? value, {bool fallback = false}) {
+  if (value is bool) {
+    return value;
+  }
+  if (value is num) {
+    return value != 0;
+  }
+  if (value is String) {
+    final normalized = value.trim().toLowerCase();
+    if (normalized == 'true' || normalized == '1') {
+      return true;
+    }
+    if (normalized == 'false' || normalized == '0') {
+      return false;
+    }
+  }
+  return fallback;
+}
+
+DateTime _asDateTime(Object? value, {DateTime? fallback}) {
+  return _asDateTimeOrNull(value) ?? fallback ?? DateTime.now();
+}
+
+DateTime? _asDateTimeOrNull(Object? value) {
+  if (value == null) {
+    return null;
+  }
+  if (value is DateTime) {
+    return value;
+  }
+  if (value is num) {
+    return DateTime.fromMillisecondsSinceEpoch(value.toInt());
+  }
+  if (value is String) {
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) {
+      return null;
+    }
+    final asMillis = int.tryParse(trimmed);
+    if (asMillis != null) {
+      return DateTime.fromMillisecondsSinceEpoch(asMillis);
+    }
+    return DateTime.tryParse(trimmed);
+  }
+  return null;
+}
+
 class NoteModel {
   NoteModel({
     this.id,
@@ -29,11 +112,11 @@ class NoteModel {
 
   factory NoteModel.fromMap(Map<String, Object?> map) {
     return NoteModel(
-      id: map['id'] as int?,
-      title: map['title'] as String,
-      content: map['content'] as String,
-      sourceType: map['source_type'] as String,
-      createdAt: DateTime.parse(map['created_at'] as String),
+      id: _asIntOrNull(map['id']),
+      title: _asTrimmedString(map['title'], fallback: 'Untitled note'),
+      content: _asTrimmedString(map['content']),
+      sourceType: _asTrimmedString(map['source_type'], fallback: 'manual'),
+      createdAt: _asDateTime(map['created_at']),
     );
   }
 }
@@ -263,21 +346,73 @@ class QuestionModel {
       answerPayload = Map<String, Object?>.from(rawAnswerPayload);
     }
     return QuestionModel(
-      id: map['id'] as int?,
-      noteId: map['note_id'] as int,
-      question: map['question_text'] as String,
+      id: _asIntOrNull(map['id']),
+      noteId: _asInt(map['note_id']),
+      question: _asTrimmedString(map['question_text']),
       options: [
-        map['option_a'] as String,
-        map['option_b'] as String,
-        map['option_c'] as String,
-        map['option_d'] as String,
+        _asTrimmedString(map['option_a']),
+        _asTrimmedString(map['option_b']),
+        _asTrimmedString(map['option_c']),
+        _asTrimmedString(map['option_d']),
       ],
-      correctIndex: map['correct_option'] as int,
-      difficulty: (map['difficulty'] as String?) ?? 'medium',
-      sourceFile: map['source_file'] as String?,
+      correctIndex: _asInt(map['correct_option']),
+      difficulty: _asTrimmedString(map['difficulty'], fallback: 'medium'),
+      sourceFile: _asNullableTrimmedString(map['source_file']),
       traceability: traceability,
-      questionTypeId: map['question_type'] as String?,
+      questionTypeId: _asNullableTrimmedString(map['question_type']),
       answerPayload: answerPayload,
+    );
+  }
+}
+
+class ExtractedImageModel {
+  const ExtractedImageModel({
+    required this.path,
+    required this.sourceFileName,
+    this.mimeType,
+    this.width,
+    this.height,
+  });
+
+  final String path;
+  final String sourceFileName;
+  final String? mimeType;
+  final int? width;
+  final int? height;
+
+  ExtractedImageModel copyWith({
+    String? path,
+    String? sourceFileName,
+    String? mimeType,
+    int? width,
+    int? height,
+  }) {
+    return ExtractedImageModel(
+      path: path ?? this.path,
+      sourceFileName: sourceFileName ?? this.sourceFileName,
+      mimeType: mimeType ?? this.mimeType,
+      width: width ?? this.width,
+      height: height ?? this.height,
+    );
+  }
+
+  Map<String, Object?> toMap() {
+    return {
+      'path': path,
+      'source_file_name': sourceFileName,
+      'mime_type': mimeType,
+      'width': width,
+      'height': height,
+    };
+  }
+
+  factory ExtractedImageModel.fromMap(Map<String, Object?> map) {
+    return ExtractedImageModel(
+      path: _asTrimmedString(map['path']),
+      sourceFileName: _asTrimmedString(map['source_file_name']),
+      mimeType: _asNullableTrimmedString(map['mime_type']),
+      width: (map['width'] as num?)?.toInt(),
+      height: (map['height'] as num?)?.toInt(),
     );
   }
 }
@@ -289,6 +424,7 @@ class StudyFileModel {
     required this.fileType,
     required this.extractedText,
     required this.createdAt,
+    this.extractedImages = const <ExtractedImageModel>[],
   });
 
   final int? id;
@@ -296,6 +432,7 @@ class StudyFileModel {
   final String fileType;
   final String extractedText;
   final DateTime createdAt;
+  final List<ExtractedImageModel> extractedImages;
 
   Map<String, Object?> toMap() {
     return {
@@ -303,18 +440,53 @@ class StudyFileModel {
       'file_name': fileName,
       'file_type': fileType,
       'extracted_text': extractedText,
+      'extracted_images': extractedImages
+          .map((image) => image.toMap())
+          .toList(growable: false),
       'created_at': createdAt.toIso8601String(),
     };
   }
 
   factory StudyFileModel.fromMap(Map<String, Object?> map) {
+    final extractedImages = _parseExtractedImages(map['extracted_images']);
     return StudyFileModel(
-      id: map['id'] as int?,
-      fileName: map['file_name'] as String,
-      fileType: map['file_type'] as String,
-      extractedText: map['extracted_text'] as String,
-      createdAt: DateTime.parse(map['created_at'] as String),
+      id: _asIntOrNull(map['id']),
+      fileName: _asTrimmedString(map['file_name'], fallback: 'Unknown'),
+      fileType: _asTrimmedString(map['file_type'], fallback: 'text'),
+      extractedText: _asTrimmedString(map['extracted_text']),
+      createdAt: _asDateTime(map['created_at']),
+      extractedImages: extractedImages,
     );
+  }
+
+  static List<ExtractedImageModel> _parseExtractedImages(Object? raw) {
+    if (raw == null) {
+      return const <ExtractedImageModel>[];
+    }
+
+    if (raw is String) {
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty) {
+        return const <ExtractedImageModel>[];
+      }
+      try {
+        final decoded = jsonDecode(trimmed);
+        return _parseExtractedImages(decoded);
+      } catch (_) {
+        return const <ExtractedImageModel>[];
+      }
+    }
+
+    if (raw is List) {
+      return raw
+          .whereType<Map>()
+          .map((entry) => Map<String, Object?>.from(entry))
+          .map(ExtractedImageModel.fromMap)
+          .where((image) => image.path.isNotEmpty)
+          .toList(growable: false);
+    }
+
+    return const <ExtractedImageModel>[];
   }
 }
 
@@ -345,13 +517,11 @@ class LockedAppModel {
 
   factory LockedAppModel.fromMap(Map<String, Object?> map) {
     return LockedAppModel(
-      id: map['id'] as int?,
-      packageName: map['package_name'] as String,
-      appName: map['app_name'] as String,
-      isLocked: (map['is_locked'] as int) == 1,
-      temporaryUnlockUntil: map['temporary_unlock_until'] == null
-          ? null
-          : DateTime.parse(map['temporary_unlock_until'] as String),
+      id: _asIntOrNull(map['id']),
+      packageName: _asTrimmedString(map['package_name']),
+      appName: _asTrimmedString(map['app_name'], fallback: 'App'),
+      isLocked: _asBool(map['is_locked'], fallback: true),
+      temporaryUnlockUntil: _asDateTimeOrNull(map['temporary_unlock_until']),
     );
   }
 }
@@ -491,8 +661,8 @@ class MissedQuizReviewModel {
                 .where((value) => value.isNotEmpty)
                 .toList(growable: false)
           : const <String>[],
-      lastUserAnswer: (map['last_user_answer'] as String?)?.trim(),
-      sourceFile: (map['source_file'] as String?)?.trim(),
+      lastUserAnswer: _asNullableTrimmedString(map['last_user_answer']),
+      sourceFile: _asNullableTrimmedString(map['source_file']),
       lastAttemptAt: (map['last_attempt_at_ms'] as num?) == null
           ? null
           : DateTime.fromMillisecondsSinceEpoch(
@@ -530,16 +700,17 @@ class MonitoringDiagnosticsModel {
 
   factory MonitoringDiagnosticsModel.fromMap(Map<String, Object?> map) {
     return MonitoringDiagnosticsModel(
-      loopCount: (map['loop_count'] as int?) ?? 0,
+      loopCount: _asInt(map['loop_count']),
       averagePollDelayMs: (map['avg_poll_delay_ms'] as num?)?.toDouble() ?? 0,
-      lockTriggers: (map['lock_triggers'] as int?) ?? 0,
+      lockTriggers: _asInt(map['lock_triggers']),
       usedHeapMb: (map['used_heap_mb'] as num?)?.toDouble() ?? 0,
       processPssMb: (map['process_pss_mb'] as num?)?.toDouble() ?? 0,
-      batteryPercent: (map['battery_percent'] as int?) ?? -1,
-      monitorProfile: (map['monitor_profile'] as String?) ?? 'unknown',
-      lastTriggerAt: (map['last_trigger_at'] as String?) == null
-          ? null
-          : DateTime.tryParse(map['last_trigger_at'] as String),
+      batteryPercent: _asInt(map['battery_percent'], fallback: -1),
+      monitorProfile: _asTrimmedString(
+        map['monitor_profile'],
+        fallback: 'unknown',
+      ),
+      lastTriggerAt: _asDateTimeOrNull(map['last_trigger_at']),
     );
   }
 }
@@ -574,7 +745,7 @@ class MonitoringHealthModel {
 
   factory MonitoringHealthModel.fromMap(Map<String, Object?> map) {
     return MonitoringHealthModel(
-      isRunning: (map['is_running'] as bool?) ?? false,
+      isRunning: _asBool(map['is_running']),
       lastHeartbeatAtMs: (map['last_heartbeat_at_ms'] as num?)?.toInt() ?? 0,
     );
   }
@@ -676,16 +847,15 @@ class SyncQueueItem {
 
   factory SyncQueueItem.fromMap(Map<String, dynamic> map) {
     return SyncQueueItem(
-      id: (map['id'] as String?) ?? '',
-      entityType: (map['entity_type'] as String?) ?? 'unknown',
-      action: (map['action'] as String?) ?? 'upsert',
+      id: _asTrimmedString(map['id']),
+      entityType: _asTrimmedString(map['entity_type'], fallback: 'unknown'),
+      action: _asTrimmedString(map['action'], fallback: 'upsert'),
       payload: Map<String, dynamic>.from(
         (map['payload'] as Map?) ?? <String, dynamic>{},
       ),
       createdAt:
-          DateTime.tryParse((map['created_at'] as String?) ?? '') ??
-          DateTime.now(),
-      retryCount: (map['retry_count'] as int?) ?? 0,
+          _asDateTimeOrNull(map['created_at']) ?? DateTime.now(),
+      retryCount: _asInt(map['retry_count']),
     );
   }
 }

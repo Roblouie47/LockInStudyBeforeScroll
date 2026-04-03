@@ -11,7 +11,7 @@ interface StudyFileDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: StudyFileEntity): Long
 
-    @Query("SELECT * FROM StudyFiles ORDER BY id DESC")
+    @Query("SELECT * FROM StudyFiles ORDER BY created_at DESC, id DESC")
     suspend fun getAll(): List<StudyFileEntity>
 
     @Query(
@@ -66,6 +66,7 @@ interface StudyFileDao {
         SET file_name = :fileName,
             file_type = :fileType,
             extracted_text = :extractedText,
+            extracted_images = :extractedImages,
             created_at = :createdAt
         WHERE id = :id
         """
@@ -75,6 +76,7 @@ interface StudyFileDao {
         fileName: String,
         fileType: String,
         extractedText: String,
+        extractedImages: String,
         createdAt: String,
     ): Int
 }

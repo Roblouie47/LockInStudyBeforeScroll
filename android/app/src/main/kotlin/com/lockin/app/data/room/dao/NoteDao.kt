@@ -14,8 +14,20 @@ interface NoteDao {
     @Query("SELECT * FROM Notes ORDER BY id DESC")
     suspend fun getAll(): List<NoteEntity>
 
+    @Query("SELECT * FROM Notes WHERE source_type = :sourceType ORDER BY id DESC LIMIT 1")
+    suspend fun getLatestBySourceType(sourceType: String): NoteEntity?
+
     @Query("DELETE FROM Notes WHERE id = :id")
     suspend fun deleteById(id: Int)
+
+        @Query(
+                """
+                DELETE FROM Notes
+                WHERE source_type = :sourceType
+                    AND id NOT IN (SELECT DISTINCT note_id FROM Questions)
+                """
+        )
+        suspend fun deleteUnreferencedBySourceType(sourceType: String): Int
 
     @Query(
         """

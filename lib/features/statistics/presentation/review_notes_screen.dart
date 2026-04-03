@@ -170,6 +170,11 @@ class _StatisticsReviewNotesScreenState
       links: initialLinks,
     );
     final keywordSet = keywords.toSet();
+    final sourceSnippetKeywords = _topicTokens(
+      initialLinks
+          .map((link) => link.question?.traceability?.sourceRaw ?? '')
+          .join(' '),
+    ).toSet();
 
     final selectedGroups = <TopicGroup>[];
     if (preview != null) {
@@ -184,28 +189,41 @@ class _StatisticsReviewNotesScreenState
       }
     }
 
-    final groupedItemIds = selectedGroups
-        .expand((group) => group.itemIds)
-        .toSet();
-    final visibleItems = <ParsedContentItem>[];
+    final candidateItems = <ParsedContentItem>[];
     for (final item in enabledItems) {
       final linked = directItemIds.contains(item.id);
-      final grouped = groupedItemIds.contains(item.id);
       final topical = _itemMatches(item, keywordSet);
-      if (linked || grouped || topical) {
-        visibleItems.add(item);
+      final snippetMatched = _itemMatches(item, sourceSnippetKeywords);
+      if (linked || topical || snippetMatched) {
+        candidateItems.add(item);
       }
     }
 
-    if (visibleItems.isEmpty) {
-      visibleItems.addAll(enabledItems.where((item) => item.confidence >= 0.7));
-    }
-    if (visibleItems.isEmpty) {
-      visibleItems.addAll(enabledItems);
-    }
-    visibleItems.sort(
+    final visibleItems = _prioritizeVisibleItems(
+      items: candidateItems,
+      linkedItemIds: directItemIds,
+      keywords: keywordSet,
+      sourceSnippetKeywords: sourceSnippetKeywords,
+      maxItems: 22,
+    )
+      ..sort(
       (left, right) => left.sourceIndex.compareTo(right.sourceIndex),
     );
+
+    final links = initialLinks
+        .map(
+          (link) => link.copyWith(
+            sourceItem: _resolveLinkedItem(
+              link.question,
+              itemById,
+              enabledItems,
+            ),
+          ),
+        )
+        .map(
+          (link) => link.copyWith(sourceSnippet: _resolveSourceSnippet(link)),
+        )
+        .toList(growable: false);
 
     final groupSections = <_ReviewGroupSection>[];
     for (final group in selectedGroups) {
@@ -234,21 +252,6 @@ class _StatisticsReviewNotesScreenState
         .where((item) => !groupedIds.contains(item.id))
         .toList(growable: false);
 
-    final links = initialLinks
-        .map(
-          (link) => link.copyWith(
-            sourceItem: _resolveLinkedItem(
-              link.question,
-              itemById,
-              enabledItems,
-            ),
-          ),
-        )
-        .map(
-          (link) => link.copyWith(sourceSnippet: _resolveSourceSnippet(link)),
-        )
-        .toList(growable: false);
-
     final fallbackParagraphs = visibleItems.isEmpty
         ? _extractFallbackParagraphs(
             text: file.extractedText,
@@ -256,11 +259,20 @@ class _StatisticsReviewNotesScreenState
           )
         : const <String>[];
 
+    final studyGuide = _buildStudyGuide(
+      links: links,
+      groupSections: groupSections,
+      standaloneItems: standaloneItems,
+      fallbackParagraphs: fallbackParagraphs,
+      keywords: keywordSet,
+    );
+
     return _ReviewSourceSection(
       file: file,
       links: links,
       groupSections: groupSections,
       standaloneItems: standaloneItems,
+      studyGuide: studyGuide,
       keywords: keywords,
       fallbackParagraphs: fallbackParagraphs,
       linkedItemIds: directItemIds,
@@ -477,8 +489,261 @@ class _StatisticsReviewNotesScreenState
     final matching = paragraphs
         .where((paragraph) => _matchesKeywords(paragraph, keywords))
         .toList(growable: false);
-    final source = matching.isNotEmpty ? matching : paragraphs;
-    return source.take(6).toList(growable: false);
+    if (matching.isNotEmpty) {
+      return matching.take(6).toList(growable: false);
+    }
+    return const <String>[];
+  }
+
+  List<ParsedContentItem> _prioritizeVisibleItems({
+    required List<ParsedContentItem> items,
+    required Set<String> linkedItemIds,
+    required Set<String> keywords,
+    required Set<String> sourceSnippetKeywords,
+    required int maxItems,
+  }) {
+    if (items.isEmpty) {
+      return const <ParsedContentItem>[];
+    }
+
+    final scored = items
+        .map(
+          (item) => _ScoredParsedItem(
+            item: item,
+            score: _itemRelevanceScore(
+              item: item,
+              linkedItemIds: linkedItemIds,
+              keywords: keywords,
+              sourceSnippetKeywords: sourceSnippetKeywords,
+            ),
+          ),
+        )
+        .toList(growable: false)
+      ..sort((left, right) => right.score.compareTo(left.score));
+
+    final selected = <ParsedContentItem>[];
+    final seenIds = <String>{};
+    for (final entry in scored) {
+      if (selected.length >= maxItems) {
+        break;
+      }
+      if (seenIds.add(entry.item.id)) {
+        selected.add(entry.item);
+      }
+    }
+
+    if (selected.isEmpty) {
+      return const <ParsedContentItem>[];
+    }
+    return selected;
+  }
+
+  double _itemRelevanceScore({
+    required ParsedContentItem item,
+    required Set<String> linkedItemIds,
+    required Set<String> keywords,
+    required Set<String> sourceSnippetKeywords,
+  }) {
+    final haystack = _normalizeText('${item.title} ${item.content} ${item.raw}');
+    final keywordHits = keywords.where(haystack.contains).length;
+    final snippetHits = sourceSnippetKeywords.where(haystack.contains).length;
+
+    var score = item.confidence;
+    score += keywordHits * 1.2;
+    score += snippetHits * 1.5;
+
+    if (linkedItemIds.contains(item.id)) {
+      score += 8.0;
+    }
+    if (item.isStructuredDefinition) {
+      score += 1.0;
+    }
+    if (item.type == ParsedContentType.factualStatement ||
+        item.type == ParsedContentType.exampleBased ||
+        item.type == ParsedContentType.compareContrast) {
+      score += 0.7;
+    }
+    return score;
+  }
+
+  _ReviewStudyGuide _buildStudyGuide({
+    required List<_ReviewQuestionLink> links,
+    required List<_ReviewGroupSection> groupSections,
+    required List<ParsedContentItem> standaloneItems,
+    required List<String> fallbackParagraphs,
+    required Set<String> keywords,
+  }) {
+    final allItems = <ParsedContentItem>[
+      for (final groupSection in groupSections) ...groupSection.items,
+      ...standaloneItems,
+    ];
+
+    final keyTerms = <_ReviewTermDefinition>[];
+    final termSeen = <String>{};
+    for (final item in allItems) {
+      final term = _extractTermDefinition(item);
+      if (term == null) {
+        continue;
+      }
+      _appendUniqueLine(
+        items: keyTerms,
+        seen: termSeen,
+        key: '${term.term}|${term.definition}',
+        value: term,
+        limit: 8,
+      );
+    }
+
+    final importantFacts = <String>[];
+    final factSeen = <String>{};
+    for (final item in allItems) {
+      if (item.isStructuredDefinition) {
+        continue;
+      }
+      final content = _clampStudyLine(item.displayContent, maxChars: 220);
+      if (content.length < 20) {
+        continue;
+      }
+      if (!_matchesKeywords('${item.displayTitle} $content', keywords)) {
+        continue;
+      }
+      _appendUniqueLine(
+        items: importantFacts,
+        seen: factSeen,
+        key: content,
+        value: content,
+        limit: 8,
+      );
+    }
+
+    final exactSnippets = <String>[];
+    final snippetSeen = <String>{};
+    for (final link in links) {
+      final snippet = _clampStudyLine(link.sourceSnippet, maxChars: 240);
+      if (snippet.length < 12) {
+        continue;
+      }
+      _appendUniqueLine(
+        items: exactSnippets,
+        seen: snippetSeen,
+        key: snippet,
+        value: snippet,
+        limit: 6,
+      );
+    }
+
+    final summaryPoints = <String>[];
+    final summarySeen = <String>{};
+    for (final group in groupSections) {
+      if (group.items.isEmpty) {
+        continue;
+      }
+      final lead = group.items.first;
+      final source = _clampStudyLine(lead.displayContent, maxChars: 170);
+      final title = group.group.title.trim();
+      final linked = group.isLinked;
+      if (!linked && !_matchesKeywords('$title $source', keywords)) {
+        continue;
+      }
+      final line = title.isEmpty ? source : '$title: $source';
+      _appendUniqueLine(
+        items: summaryPoints,
+        seen: summarySeen,
+        key: line,
+        value: line,
+        limit: 6,
+      );
+      if (summaryPoints.length >= 6) {
+        break;
+      }
+    }
+
+    if (summaryPoints.isEmpty) {
+      for (final fact in importantFacts.take(4)) {
+        _appendUniqueLine(
+          items: summaryPoints,
+          seen: summarySeen,
+          key: fact,
+          value: fact,
+          limit: 6,
+        );
+      }
+    }
+
+    if (summaryPoints.isEmpty) {
+      for (final paragraph in fallbackParagraphs.take(4)) {
+        final line = _clampStudyLine(paragraph, maxChars: 170);
+        _appendUniqueLine(
+          items: summaryPoints,
+          seen: summarySeen,
+          key: line,
+          value: line,
+          limit: 6,
+        );
+      }
+    }
+
+    return _ReviewStudyGuide(
+      keyTerms: keyTerms,
+      importantFacts: importantFacts,
+      exactSnippets: exactSnippets,
+      summaryPoints: summaryPoints,
+    );
+  }
+
+  _ReviewTermDefinition? _extractTermDefinition(ParsedContentItem item) {
+    if (!item.isStructuredDefinition) {
+      return null;
+    }
+
+    final title = item.title.trim();
+    final content = _clampStudyLine(item.displayContent, maxChars: 220);
+    if (title.isNotEmpty && content.isNotEmpty) {
+      return _ReviewTermDefinition(term: title, definition: content);
+    }
+
+    final raw = item.raw.trim();
+    if (raw.isEmpty) {
+      return null;
+    }
+
+    final match = RegExp(r'^([^:=\-]{2,80})\s*[:=\-]\s*(.+)$').firstMatch(raw);
+    if (match == null) {
+      return null;
+    }
+
+    final term = match.group(1)?.trim() ?? '';
+    final definition = _clampStudyLine(match.group(2) ?? '', maxChars: 220);
+    if (term.isEmpty || definition.isEmpty) {
+      return null;
+    }
+    return _ReviewTermDefinition(term: term, definition: definition);
+  }
+
+  String _clampStudyLine(String value, {required int maxChars}) {
+    final clean = value.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (clean.length <= maxChars) {
+      return clean;
+    }
+    return '${clean.substring(0, maxChars - 3).trimRight()}...';
+  }
+
+  void _appendUniqueLine<T>({
+    required List<T> items,
+    required Set<String> seen,
+    required String key,
+    required T value,
+    required int limit,
+  }) {
+    if (items.length >= limit) {
+      return;
+    }
+    final normalized = _normalizeText(key);
+    if (normalized.isEmpty || seen.contains(normalized)) {
+      return;
+    }
+    seen.add(normalized);
+    items.add(value);
   }
 
   String _stripChoiceLabel(String value) {
@@ -746,6 +1011,10 @@ class _StatisticsReviewNotesScreenState
               ),
             ],
           ),
+          if (section.studyGuide.hasContent) ...[
+            const SizedBox(height: 18),
+            _buildStudyGuideCard(section, theme, colorScheme),
+          ],
           if (section.links.isNotEmpty) ...[
             const SizedBox(height: 18),
             Text(
@@ -805,6 +1074,201 @@ class _StatisticsReviewNotesScreenState
                   theme: theme,
                   colorScheme: colorScheme,
                   keywords: section.keywords,
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStudyGuideCard(
+    _ReviewSourceSection section,
+    ThemeData theme,
+    ColorScheme colorScheme,
+  ) {
+    final guide = section.studyGuide;
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: colorScheme.primaryContainer.withValues(alpha: 0.26),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: colorScheme.primary.withValues(alpha: 0.18)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.auto_stories_rounded, color: colorScheme.primary),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Weak-topic study guide',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Focused only on source content linked to ${widget.topic.topic} and your missed quiz items.',
+            style: theme.textTheme.bodySmall,
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (guide.keyTerms.isNotEmpty)
+                _ReviewChip(
+                  icon: Icons.bookmark_outline_rounded,
+                  label: '${guide.keyTerms.length} key term(s)',
+                ),
+              if (guide.importantFacts.isNotEmpty)
+                _ReviewChip(
+                  icon: Icons.lightbulb_outline_rounded,
+                  label: '${guide.importantFacts.length} fact(s)',
+                ),
+              if (guide.exactSnippets.isNotEmpty)
+                _ReviewChip(
+                  icon: Icons.link_rounded,
+                  label: '${guide.exactSnippets.length} exact source line(s)',
+                ),
+            ],
+          ),
+          if (guide.keyTerms.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Text(
+              'Key terms and definitions',
+              style: theme.textTheme.labelLarge?.copyWith(
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 8),
+            ...guide.keyTerms.map(
+              (term) => Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: colorScheme.surface,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: colorScheme.outlineVariant),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _buildHighlightedText(
+                        text: term.term,
+                        keywords: section.keywords,
+                        style: theme.textTheme.labelLarge?.copyWith(
+                          fontWeight: FontWeight.w800,
+                        ),
+                        colorScheme: colorScheme,
+                      ),
+                      const SizedBox(height: 4),
+                      _buildHighlightedText(
+                        text: term.definition,
+                        keywords: section.keywords,
+                        style: theme.textTheme.bodyMedium,
+                        colorScheme: colorScheme,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+          if (guide.importantFacts.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              'Important facts and explanations',
+              style: theme.textTheme.labelLarge?.copyWith(
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 8),
+            ...guide.importantFacts.map(
+              (fact) => Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      Icons.push_pin_rounded,
+                      size: 16,
+                      color: colorScheme.primary,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _buildHighlightedText(
+                        text: fact,
+                        keywords: section.keywords,
+                        style: theme.textTheme.bodyMedium,
+                        colorScheme: colorScheme,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+          if (guide.exactSnippets.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              'Exact source lines tied to missed quiz items',
+              style: theme.textTheme.labelLarge?.copyWith(
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 8),
+            ...guide.exactSnippets.map(
+              (snippet) => Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: _buildHighlightedPanel(
+                  text: snippet,
+                  keywords: section.keywords,
+                  theme: theme,
+                  colorScheme: colorScheme,
+                ),
+              ),
+            ),
+          ],
+          if (guide.summaryPoints.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              'Quick review points',
+              style: theme.textTheme.labelLarge?.copyWith(
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 8),
+            ...guide.summaryPoints.map(
+              (point) => Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      Icons.check_circle_outline_rounded,
+                      size: 16,
+                      color: colorScheme.primary,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _buildHighlightedText(
+                        text: point,
+                        keywords: section.keywords,
+                        style: theme.textTheme.bodyMedium,
+                        colorScheme: colorScheme,
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -883,7 +1347,7 @@ class _StatisticsReviewNotesScreenState
           if (link.sourceSnippet.trim().isNotEmpty) ...[
             const SizedBox(height: 12),
             Text(
-              'Based on these notes',
+              'Exact source lines for this missed item',
               style: theme.textTheme.labelLarge?.copyWith(
                 fontWeight: FontWeight.w700,
               ),
@@ -1215,6 +1679,7 @@ class _ReviewSourceSection {
     required this.links,
     required this.groupSections,
     required this.standaloneItems,
+    required this.studyGuide,
     required this.keywords,
     required this.fallbackParagraphs,
     required this.linkedItemIds,
@@ -1225,10 +1690,45 @@ class _ReviewSourceSection {
   final List<_ReviewQuestionLink> links;
   final List<_ReviewGroupSection> groupSections;
   final List<ParsedContentItem> standaloneItems;
+  final _ReviewStudyGuide studyGuide;
   final List<String> keywords;
   final List<String> fallbackParagraphs;
   final Set<String> linkedItemIds;
   final Set<String> linkedGroupIds;
+}
+
+class _ReviewStudyGuide {
+  const _ReviewStudyGuide({
+    required this.keyTerms,
+    required this.importantFacts,
+    required this.exactSnippets,
+    required this.summaryPoints,
+  });
+
+  final List<_ReviewTermDefinition> keyTerms;
+  final List<String> importantFacts;
+  final List<String> exactSnippets;
+  final List<String> summaryPoints;
+
+  bool get hasContent =>
+      keyTerms.isNotEmpty ||
+      importantFacts.isNotEmpty ||
+      exactSnippets.isNotEmpty ||
+      summaryPoints.isNotEmpty;
+}
+
+class _ReviewTermDefinition {
+  const _ReviewTermDefinition({required this.term, required this.definition});
+
+  final String term;
+  final String definition;
+}
+
+class _ScoredParsedItem {
+  const _ScoredParsedItem({required this.item, required this.score});
+
+  final ParsedContentItem item;
+  final double score;
 }
 
 class _ReviewGroupSection {

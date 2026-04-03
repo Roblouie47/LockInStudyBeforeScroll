@@ -243,16 +243,25 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   }
 
   Future<void> _restorePurchase() async {
-    await BillingService.restorePurchase();
-    await _loadBilling();
-    if (!mounted) {
-      return;
+    try {
+      final result = await BillingService.restorePurchase();
+      await _loadBilling();
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(result.message)),
+      );
+    } catch (_) {
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Restore failed. Please check Play Store and retry.'),
+        ),
+      );
     }
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Restore completed. Billing status refreshed.'),
-      ),
-    );
   }
 
   Future<void> _copySupportEmail() async {
@@ -269,6 +278,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     final titleController = TextEditingController();
     final descriptionController = TextEditingController();
     String? screenshotPath;
+    bool includeDebugReport = false;
     bool submitting = false;
     String? formError;
 
@@ -316,6 +326,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                   title: title,
                   description: description,
                   screenshotPath: screenshotPath,
+                  includeDebugReport: includeDebugReport,
                 );
                 if (!mounted) {
                   return;
@@ -397,6 +408,29 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                                   ),
                             child: const Text('Remove attachment'),
                           ),
+                      ],
+                    ),
+                    ExpansionTile(
+                      tilePadding: EdgeInsets.zero,
+                      childrenPadding: EdgeInsets.zero,
+                      title: const Text('Advanced options'),
+                      subtitle: const Text(
+                        'Enable only when support asks for diagnostics.',
+                      ),
+                      children: [
+                        CheckboxListTile.adaptive(
+                          contentPadding: EdgeInsets.zero,
+                          value: includeDebugReport,
+                          onChanged: submitting
+                              ? null
+                              : (value) => setSheetState(
+                                  () => includeDebugReport = value ?? false,
+                                ),
+                          title: const Text('Include debug report'),
+                          subtitle: const Text(
+                            'Adds internal diagnostics only when you request it.',
+                          ),
+                        ),
                       ],
                     ),
                     if (formError != null) ...[

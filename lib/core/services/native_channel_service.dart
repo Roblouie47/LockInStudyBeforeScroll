@@ -91,6 +91,25 @@ class NativeChannelService {
     return Map<String, dynamic>.from((raw as Map?) ?? <String, dynamic>{});
   }
 
+  static Future<String?> requestPlayIntegrityToken({
+    required String nonce,
+    required int cloudProjectNumber,
+  }) async {
+    final normalizedNonce = nonce.trim();
+    if (normalizedNonce.isEmpty || cloudProjectNumber <= 0) {
+      return null;
+    }
+    final raw = await _channel.invokeMethod<dynamic>(
+      'requestPlayIntegrityToken',
+      {'nonce': normalizedNonce, 'cloudProjectNumber': cloudProjectNumber},
+    );
+    final token = (raw as String?)?.trim();
+    if (token == null || token.isEmpty) {
+      return null;
+    }
+    return token;
+  }
+
   static Future<void> syncLockedApps(
     List<String> packageNames, {
     Map<String, Map<String, dynamic>>? configs,
@@ -121,6 +140,27 @@ class NativeChannelService {
         'fileNameHint': fileNameHint,
     });
     return raw ?? '';
+  }
+
+  static Future<List<ExtractedImageModel>> extractImagesFromFile(
+    String path, {
+    String? fileNameHint,
+    String? sourceFileName,
+  }) async {
+    final raw = await _channel.invokeMethod<dynamic>('extractImagesFromFile', {
+      'path': path,
+      if (fileNameHint != null && fileNameHint.trim().isNotEmpty)
+        'fileNameHint': fileNameHint,
+      if (sourceFileName != null && sourceFileName.trim().isNotEmpty)
+        'sourceFileName': sourceFileName,
+    });
+
+    return (raw as List<dynamic>? ?? <dynamic>[])
+        .whereType<Map>()
+        .map((entry) => Map<String, Object?>.from(entry))
+        .map(ExtractedImageModel.fromMap)
+        .where((image) => image.path.trim().isNotEmpty)
+        .toList(growable: false);
   }
 
   static Future<List<Map<String, dynamic>>> generateQuestionsFromText({

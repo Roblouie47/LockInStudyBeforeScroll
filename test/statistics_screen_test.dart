@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:lockin_study_before_scroll/core/services/achievement_service.dart';
+import 'package:lockin_study_before_scroll/features/statistics/presentation/achievements_screen.dart';
 import 'package:lockin_study_before_scroll/features/statistics/presentation/missing_quiz_screen.dart';
 import 'package:lockin_study_before_scroll/features/statistics/presentation/review_notes_screen.dart';
 import 'package:lockin_study_before_scroll/features/statistics/presentation/statistics_screen.dart';
@@ -14,8 +16,15 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const channel = MethodChannel('lockin/native');
 
-  Future<void> pumpStatisticsScreen(WidgetTester tester) async {
-    await tester.pumpWidget(const MaterialApp(home: StatisticsScreen()));
+  Future<void> pumpStatisticsScreen(
+    WidgetTester tester, {
+    AchievementService? achievementService,
+  }) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StatisticsScreen(achievementService: achievementService),
+      ),
+    );
     await tester.pumpAndSettle();
   }
 
@@ -145,7 +154,8 @@ void main() {
                       'Noise - anything that disrupts the message\n'
                       'Types of Communication\n'
                       '• Verbal\n'
-                      '• Nonverbal',
+                      '• Nonverbal\n'
+                      'Photosynthesis converts light to chemical energy in plants.',
                   'created_at': DateTime(2024, 1, 1).toIso8601String(),
                 },
               ];
@@ -221,16 +231,16 @@ void main() {
     },
   );
 
-  testWidgets(
-    'Statistics removes leaderboard and uses a bar chart for trends',
-    (tester) async {
-      await pumpStatisticsScreen(tester);
+  testWidgets('Statistics removes leaderboard and the trends section', (
+    tester,
+  ) async {
+    await pumpStatisticsScreen(tester);
 
-      expect(find.text('Community Leaderboard'), findsNothing);
-      expect(find.byType(BarChart), findsOneWidget);
-      expect(find.byType(LineChart), findsNothing);
-    },
-  );
+    expect(find.text('Community Leaderboard'), findsNothing);
+    expect(find.text('Trends (Last 7 Days)'), findsNothing);
+    expect(find.byType(BarChart), findsNothing);
+    expect(find.byType(LineChart), findsNothing);
+  });
 
   testWidgets('Review notes opens the source-linked review screen', (
     tester,
@@ -251,11 +261,192 @@ void main() {
     expect(find.byType(StatisticsReviewNotesScreen), findsOneWidget);
     expect(find.text('Review Notes'), findsWidgets);
     expect(find.text('communication.txt'), findsOneWidget);
+    expect(find.text('Weak-topic study guide'), findsOneWidget);
+    expect(find.text('Key terms and definitions'), findsOneWidget);
+    expect(
+      find.text('Exact source lines tied to missed quiz items'),
+      findsOneWidget,
+    );
     expect(
       find.text('Which term refers to: process of sharing information?'),
       findsOneWidget,
     );
     expect(find.text('Used in quiz'), findsWidgets);
     expect(find.textContaining('process of sharing information'), findsWidgets);
+    expect(
+      find.textContaining('Photosynthesis converts light to chemical energy'),
+      findsNothing,
+    );
   });
+
+  testWidgets('Expanded weak topic card has direct review notes action', (
+    tester,
+  ) async {
+    await pumpStatisticsScreen(tester);
+
+    await tester.scrollUntilVisible(
+      find.text('communication'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+
+    await tester.tap(find.text('communication'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Practice again'), findsOneWidget);
+    expect(find.text('Review notes'), findsOneWidget);
+
+    await tester.tap(find.text('Review notes'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(StatisticsReviewNotesScreen), findsOneWidget);
+  });
+
+  testWidgets('Achievements panel opens the Achievements page', (tester) async {
+    await pumpStatisticsScreen(tester);
+
+    final openAchievements = find.byIcon(Icons.chevron_right_rounded);
+    expect(openAchievements, findsOneWidget);
+
+    await tester.tap(openAchievements);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(AchievementsScreen), findsOneWidget);
+    expect(find.text('Achievements'), findsWidgets);
+  });
+
+  testWidgets(
+    'Achievements panel shows unread badge and clears it after opening Achievements',
+    (tester) async {
+      final achievementService = AchievementService(
+        assetPathLoader: () async => const [
+          'total quiz answered/first_10_total_answered_questions.png',
+        ],
+      );
+
+      await pumpStatisticsScreen(
+        tester,
+        achievementService: achievementService,
+      );
+
+      final unreadBadge = find.byKey(
+        const Key('statistics_achievements_unread_badge'),
+      );
+      expect(unreadBadge, findsOneWidget);
+      expect(
+        find.descendant(of: unreadBadge, matching: find.text('1')),
+        findsOneWidget,
+      );
+
+      await tester.tap(unreadBadge);
+      await tester.pumpAndSettle();
+      expect(find.byType(AchievementsScreen), findsOneWidget);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      expect(unreadBadge, findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Achievements unread badge refreshes when returning to Statistics tab after new unlocks',
+    (tester) async {
+      var questionsAnswered = 12;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'getTodayStats':
+                return <String, Object?>{
+                  'id': 1,
+                  'date_key': '2026-03-28',
+                  'questions_answered': questionsAnswered,
+                  'questions_correct': questionsAnswered > 100
+                      ? 110
+                      : questionsAnswered,
+                  'distraction_seconds_prevented': 1800,
+                  'streak': 3,
+                  'quiz_seconds_spent': 900,
+                  'target_app_seconds_spent': 600,
+                };
+              case 'getStudyStatsRange':
+                return <Object?>[
+                  {
+                    'id': 1,
+                    'date_key': '2026-03-28',
+                    'questions_answered': questionsAnswered,
+                    'questions_correct': questionsAnswered > 100
+                        ? 110
+                        : questionsAnswered,
+                    'distraction_seconds_prevented': 1800,
+                    'streak': 3,
+                    'quiz_seconds_spent': 900,
+                    'target_app_seconds_spent': 600,
+                  },
+                ];
+              case 'getDifficultyAnalytics':
+              case 'getNotes':
+              case 'getStudyFiles':
+              case 'getQuestionsBySourceFile':
+              case 'getQuestions':
+                return <Object?>[];
+              default:
+                return null;
+            }
+          });
+
+      final achievementService = AchievementService(
+        assetPathLoader: () async => const [
+          'total quiz answered/first_10_total_answered_questions.png',
+          'total quiz answered/first_100_total_answered_questions.png',
+        ],
+      );
+      final activeTab = ValueNotifier<int>(4);
+      addTearDown(activeTab.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StatisticsScreen(
+            achievementService: achievementService,
+            activeTabIndexListenable: activeTab,
+            statisticsTabIndex: 4,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final unreadBadge = find.byKey(
+        const Key('statistics_achievements_unread_badge'),
+      );
+      expect(unreadBadge, findsOneWidget);
+      expect(
+        find.descendant(of: unreadBadge, matching: find.text('1')),
+        findsOneWidget,
+      );
+
+      await tester.tap(unreadBadge);
+      await tester.pumpAndSettle();
+      expect(find.byType(AchievementsScreen), findsOneWidget);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(unreadBadge, findsNothing);
+
+      questionsAnswered = 140;
+      activeTab.value = 0;
+      await tester.pumpAndSettle();
+      activeTab.value = 4;
+      await tester.pumpAndSettle();
+
+      final unreadBadgeAfterNewUnlock = find.byKey(
+        const Key('statistics_achievements_unread_badge'),
+      );
+      expect(unreadBadgeAfterNewUnlock, findsOneWidget);
+      expect(
+        find.descendant(of: unreadBadgeAfterNewUnlock, matching: find.text('1')),
+        findsOneWidget,
+      );
+    },
+  );
 }

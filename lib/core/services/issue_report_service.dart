@@ -28,6 +28,7 @@ class IssueReportService {
     required String title,
     required String description,
     String? screenshotPath,
+    bool includeDebugReport = false,
   }) async {
     final cleanTitle = title.trim();
     final cleanDescription = description.trim();
@@ -39,10 +40,11 @@ class IssueReportService {
     final reporterId = await _getOrCreateReporterId();
     final attachmentPaths = <String>[];
     Map<String, Object?>? screenshotPayload;
-    final diagnostics = await _buildDiagnosticsSnapshot();
-    final diagnosticsText = diagnostics.isEmpty
-        ? 'No diagnostics captured.'
-        : const JsonEncoder.withIndent('  ').convert(diagnostics);
+    final shouldCollectDiagnostics =
+      includeDebugReport && _endpoint.trim().isNotEmpty;
+    final diagnostics = shouldCollectDiagnostics
+      ? await _buildDiagnosticsSnapshot()
+      : const <String, Object?>{};
 
     if (screenshotPath != null && screenshotPath.trim().isNotEmpty) {
       final file = File(screenshotPath.trim());
@@ -52,25 +54,11 @@ class IssueReportService {
       }
     }
 
-    final body =
-        '''
-Issue report (Contact Support -> Report Issue)
-
-User ID: $reporterId
-Timestamp (UTC): ${now.toIso8601String()}
-Platform: ${Platform.operatingSystem}
-
-Title:
-$cleanTitle
-
-Description:
-$cleanDescription
-
-Attachment included: ${attachmentPaths.isNotEmpty ? 'yes' : 'no'}
-
-Diagnostics:
-$diagnosticsText
-''';
+    final body = _buildCleanIssueEmailBody(
+      title: cleanTitle,
+      description: cleanDescription,
+      hasAttachment: attachmentPaths.isNotEmpty,
+    );
 
     final reportPayload = <String, Object?>{
       'user_id': reporterId,
@@ -80,7 +68,9 @@ $diagnosticsText
       'description': cleanDescription,
       'target_email': targetEmail,
       'attachment_included': attachmentPaths.isNotEmpty,
-      if (diagnostics.isNotEmpty) 'diagnostics': diagnostics,
+      'include_debug_report': includeDebugReport,
+      if (shouldCollectDiagnostics && diagnostics.isNotEmpty)
+        'diagnostics': diagnostics,
       if (screenshotPayload != null) 'screenshot': screenshotPayload,
     };
 
@@ -100,6 +90,35 @@ $diagnosticsText
     );
 
     await FlutterEmailSender.send(email);
+  }
+
+  static String _buildCleanIssueEmailBody({
+    required String title,
+    required String description,
+    required bool hasAttachment,
+  }) {
+    final buffer = StringBuffer()
+      ..writeln('Issue title:')
+      ..writeln(title)
+      ..writeln()
+      ..writeln('What happened:')
+      ..writeln(description)
+      ..writeln()
+      ..writeln('What I expected:')
+      ..writeln('Please describe what you expected to happen.')
+      ..writeln()
+      ..writeln('Steps to reproduce:')
+      ..writeln('1.')
+      ..writeln('2.')
+      ..writeln('3.');
+
+    if (hasAttachment) {
+      buffer
+        ..writeln()
+        ..writeln('Attachment: Screenshot included.');
+    }
+
+    return buffer.toString().trimRight();
   }
 
   static Future<bool> _submitToMailService(Map<String, Object?> payload) async {

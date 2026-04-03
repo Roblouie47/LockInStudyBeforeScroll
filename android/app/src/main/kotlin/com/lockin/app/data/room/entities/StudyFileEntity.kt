@@ -14,6 +14,8 @@ data class StudyFileEntity(
     val fileType: String,
     @ColumnInfo(name = "extracted_text")
     val extractedText: String,
+    @ColumnInfo(name = "extracted_images")
+    val extractedImages: String = "[]",
     @ColumnInfo(name = "created_at")
     val createdAt: String
 )

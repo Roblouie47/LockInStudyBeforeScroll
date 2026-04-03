@@ -14,6 +14,32 @@ void main() {
   final gradientPattern = RegExp(
     r'LinearGradient|RadialGradient|SweepGradient|gradient\s*:|createShader|ShaderMask',
   );
+  const textFileExtensions = <String>{
+    '.dart',
+    '.kt',
+    '.java',
+    '.xml',
+    '.gradle',
+    '.properties',
+    '.txt',
+    '.md',
+    '.json',
+    '.yaml',
+    '.yml',
+  };
+
+  bool isTextFilePath(String path) {
+    final normalized = path.toLowerCase();
+    return textFileExtensions.any(normalized.endsWith);
+  }
+
+  List<String>? safeReadLines(File file) {
+    try {
+      return file.readAsLinesSync();
+    } catch (_) {
+      return null;
+    }
+  }
 
   test('checked-in UI source stays English-only for app-managed text', () {
     final findings = <String>[];
@@ -32,11 +58,13 @@ void main() {
     }
 
     for (final entity in androidMainDirectory.listSync(recursive: true)) {
-      if (entity is! File) {
+      if (entity is! File || !isTextFilePath(entity.path)) {
         continue;
       }
-      final content = entity.readAsStringSync();
-      final lines = content.split('\n');
+      final lines = safeReadLines(entity);
+      if (lines == null) {
+        continue;
+      }
       for (var index = 0; index < lines.length; index++) {
         if (cjkPattern.hasMatch(lines[index])) {
           findings.add('${entity.path}:${index + 1}');
@@ -93,10 +121,13 @@ void main() {
     }
 
     for (final entity in androidMainDirectory.listSync(recursive: true)) {
-      if (entity is! File) {
+      if (entity is! File || !isTextFilePath(entity.path)) {
         continue;
       }
-      final lines = entity.readAsLinesSync();
+      final lines = safeReadLines(entity);
+      if (lines == null) {
+        continue;
+      }
       for (var index = 0; index < lines.length; index++) {
         if (gradientPattern.hasMatch(lines[index])) {
           findings.add('${entity.path}:${index + 1}');

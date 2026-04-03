@@ -9,6 +9,8 @@ class LockFlowService {
 
   static const _lastEmergencyUnlockAtKey = 'last_emergency_unlock_at';
   static const _unlockIntervalMinutesKey = 'unlock_interval_minutes';
+  static const _minUnlockIntervalMinutes = 1;
+  static const _maxUnlockIntervalMinutes = 240;
   static const _defaultUnlockIntervalMinutes = 10;
   static const _emergencyCooldownHours = 24;
   static final Set<String> _unlockInFlight = <String>{};
@@ -16,17 +18,27 @@ class LockFlowService {
 
   static Future<int> getUnlockIntervalMinutes() async {
     final prefs = await SharedPreferences.getInstance();
-    final saved = prefs.getInt(_unlockIntervalMinutesKey) ?? _defaultUnlockIntervalMinutes;
-    if (saved < 1) {
+    final saved = prefs.getInt(_unlockIntervalMinutesKey);
+    if (saved == null) {
       return _defaultUnlockIntervalMinutes;
     }
-    return saved;
+    return _normalizeUnlockIntervalMinutes(saved);
   }
 
   static Future<void> setUnlockIntervalMinutes(int minutes) async {
-    final normalized = minutes < 1 ? _defaultUnlockIntervalMinutes : minutes;
+    final normalized = _normalizeUnlockIntervalMinutes(minutes);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_unlockIntervalMinutesKey, normalized);
+  }
+
+  static int _normalizeUnlockIntervalMinutes(int minutes) {
+    if (minutes < _minUnlockIntervalMinutes) {
+      return _defaultUnlockIntervalMinutes;
+    }
+    if (minutes > _maxUnlockIntervalMinutes) {
+      return _maxUnlockIntervalMinutes;
+    }
+    return minutes;
   }
 
   static Future<bool> completeUnlock({
@@ -35,6 +47,18 @@ class LockFlowService {
     required int providedCorrectAnswers,
     int? temporaryUnlockMinutes,
   }) async {
+    final normalizedPackage = packageName.trim();
+    if (normalizedPackage.isEmpty || requiredCorrectAnswers < 1) {
+      await OperationalEventService.logEvent(
+        'unlock_failed',
+        fields: {
+          'reason': 'invalid_unlock_request',
+          'required_correct_answers': requiredCorrectAnswers,
+        },
+      );
+      return false;
+    }
+
     if (providedCorrectAnswers < requiredCorrectAnswers) {
       await OperationalEventService.logEvent(
         'unlock_failed',
@@ -42,30 +66,31 @@ class LockFlowService {
           'reason': 'insufficient_correct_answers',
           'required_correct_answers': requiredCorrectAnswers,
           'provided_correct_answers': providedCorrectAnswers,
-          'package_name_hash': packageName.hashCode.abs().toString(),
+          'package_name_hash': normalizedPackage.hashCode.abs().toString(),
         },
       );
       return false;
     }
 
-    if (_unlockInFlight.contains(packageName)) {
+    if (_unlockInFlight.contains(normalizedPackage)) {
       await OperationalEventService.logEvent(
         'unlock_failed',
         fields: {
           'reason': 'unlock_in_flight',
-          'package_name_hash': packageName.hashCode.abs().toString(),
+          'package_name_hash': normalizedPackage.hashCode.abs().toString(),
         },
       );
       return false;
     }
-    _unlockInFlight.add(packageName);
+    _unlockInFlight.add(normalizedPackage);
 
     try {
-      final unlockMinutes = temporaryUnlockMinutes ?? await getUnlockIntervalMinutes();
-      final normalizedMinutes = unlockMinutes < 1 ? _defaultUnlockIntervalMinutes : unlockMinutes;
+      final unlockMinutes = temporaryUnlockMinutes ??
+          await getUnlockIntervalMinutes();
+      final normalizedMinutes = _normalizeUnlockIntervalMinutes(unlockMinutes);
 
       await DatabaseHelper.instance.setTemporaryUnlock(
-        packageName,
+        normalizedPackage,
         DateTime.now().add(Duration(minutes: normalizedMinutes)),
       );
       await setUnlockIntervalMinutes(normalizedMinutes);
@@ -77,7 +102,7 @@ class LockFlowService {
           'temporary_unlock_minutes': normalizedMinutes,
           'required_correct_answers': requiredCorrectAnswers,
           'provided_correct_answers': providedCorrectAnswers,
-          'package_name_hash': packageName.hashCode.abs().toString(),
+          'package_name_hash': normalizedPackage.hashCode.abs().toString(),
         },
       );
       return true;
@@ -86,12 +111,12 @@ class LockFlowService {
         'unlock_failed',
         fields: {
           'reason': 'unlock_exception',
-          'package_name_hash': packageName.hashCode.abs().toString(),
+          'package_name_hash': normalizedPackage.hashCode.abs().toString(),
         },
       );
       return false;
     } finally {
-      _unlockInFlight.remove(packageName);
+      _unlockInFlight.remove(normalizedPackage);
     }
   }
 
@@ -124,34 +149,46 @@ class LockFlowService {
     _emergencyUnlockInFlight = true;
 
     try {
-    final cooldown = await emergencyUnlockCooldownRemaining();
-    if (cooldown != null) {
+      final cooldown = await emergencyUnlockCooldownRemaining();
+      if (cooldown != null) {
+        await OperationalEventService.logEvent(
+          'emergency_unlock_failed',
+          fields: {
+            'reason': 'cooldown_active',
+            'cooldown_minutes_remaining': cooldown.inMinutes,
+            'package_name_hash': packageName.hashCode.abs().toString(),
+          },
+        );
+        return false;
+      }
+
+      await DatabaseHelper.instance.setTemporaryUnlock(
+        packageName,
+        DateTime.now().add(const Duration(minutes: 5)),
+      );
+
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(
+        _lastEmergencyUnlockAtKey,
+        DateTime.now().millisecondsSinceEpoch,
+      );
+      await OperationalEventService.logEvent(
+        'emergency_unlock_succeeded',
+        fields: {
+          'temporary_unlock_minutes': 5,
+          'package_name_hash': packageName.hashCode.abs().toString(),
+        },
+      );
+      return true;
+    } catch (_) {
       await OperationalEventService.logEvent(
         'emergency_unlock_failed',
         fields: {
-          'reason': 'cooldown_active',
-          'cooldown_minutes_remaining': cooldown.inMinutes,
+          'reason': 'unlock_exception',
           'package_name_hash': packageName.hashCode.abs().toString(),
         },
       );
       return false;
-    }
-
-    await DatabaseHelper.instance.setTemporaryUnlock(
-      packageName,
-      DateTime.now().add(const Duration(minutes: 5)),
-    );
-
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt(_lastEmergencyUnlockAtKey, DateTime.now().millisecondsSinceEpoch);
-    await OperationalEventService.logEvent(
-      'emergency_unlock_succeeded',
-      fields: {
-        'temporary_unlock_minutes': 5,
-        'package_name_hash': packageName.hashCode.abs().toString(),
-      },
-    );
-    return true;
     } finally {
       _emergencyUnlockInFlight = false;
     }

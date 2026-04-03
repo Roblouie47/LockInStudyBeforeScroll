@@ -7,6 +7,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'core/db/database_helper.dart';
 import 'core/i18n/app_strings.dart';
+import 'core/services/app_launch_session_service.dart';
+import 'core/services/app_open_ad_service.dart';
+import 'core/services/achievement_service.dart';
+import 'core/services/achievement_unlock_feedback_service.dart';
 import 'core/services/quiz_action_ad_service.dart';
 import 'core/services/launch_metrics_service.dart';
 import 'core/services/native_channel_service.dart';
@@ -64,11 +68,16 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
   static const _uploadHintDismissedKey = 'upload_hint_dismissed';
   static const _guidedSetupCompletedKey = 'guided_setup_completed';
   static const _lockRequestPollInterval = Duration(milliseconds: 1400);
+  static const _startupNoticeMinVisible = Duration(milliseconds: 980);
+  static const _startupNoticeFadeOutDelay = Duration(milliseconds: 220);
 
   int _index = 0;
   bool _consumingLockRequest = false;
   bool _showUploadHint = false;
   bool _guidedSetupActive = false;
+  bool _showStartupNoticeOverlay = true;
+  bool _startupFlowRunning = false;
+  bool _startupFlowCompleted = false;
   final Stopwatch _startupStopwatch = Stopwatch();
   bool _startupLogged = false;
   Timer? _lockRequestPoller;
@@ -78,9 +87,9 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
   bool _hasQuizSets = false;
   late Widget _homeScreen;
   late Widget _uploadScreen;
+  late Widget _statisticsScreen;
   final Widget _notesScreen = const NotesScreen();
   final Widget _lockedAppsScreen = const LockedAppsScreen();
-  final Widget _statisticsScreen = const StatisticsScreen();
   final Widget _trustScreen = const DataTrustCenterScreen();
 
   List<Widget> get _screens => [
@@ -131,16 +140,62 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
     WidgetsBinding.instance.addObserver(this);
     _homeScreen = _buildHomeScreen();
     _uploadScreen = _buildUploadScreen();
+    _statisticsScreen = StatisticsScreen(
+      activeTabIndexListenable: _activeTabIndexNotifier,
+      statisticsTabIndex: 4,
+    );
     _startupStopwatch.start();
+    AppLaunchSessionService.startSessionIfNeeded();
     QuizActionAdService.initialize();
+    AppOpenAdService.initializeForSession();
     SyncQueueService.instance.initialize();
     _loadUploadHintState();
     _loadGuidedSetupState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _recordStartupTimeIfNeeded();
       _consumePendingLockRequest();
+      unawaited(_runStartupNoticeAndAdFlow());
     });
     _startLockRequestPolling();
+  }
+
+  Future<void> _runStartupNoticeAndAdFlow() async {
+    if (_startupFlowRunning || _startupFlowCompleted) {
+      return;
+    }
+    _startupFlowRunning = true;
+    final startedAt = DateTime.now();
+
+    try {
+      await Future<void>.delayed(_startupNoticeMinVisible);
+
+      if (!mounted || _consumingLockRequest || _guidedSetupActive) {
+        return;
+      }
+
+      final isRootRouteCurrent = ModalRoute.of(context)?.isCurrent ?? false;
+      if (!isRootRouteCurrent || _index != 0) {
+        return;
+      }
+
+      await AppOpenAdService.showOnColdStartIfEligible();
+    } finally {
+      final elapsed = DateTime.now().difference(startedAt);
+      final remaining = _startupNoticeMinVisible - elapsed;
+      if (remaining > Duration.zero) {
+        await Future<void>.delayed(remaining);
+      }
+      await Future<void>.delayed(_startupNoticeFadeOutDelay);
+
+      if (mounted) {
+        setState(() {
+          _showStartupNoticeOverlay = false;
+        });
+      }
+
+      _startupFlowRunning = false;
+      _startupFlowCompleted = true;
+    }
   }
 
   @override
@@ -153,6 +208,7 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    AppOpenAdService.onLifecycleStateChanged(state);
     if (state == AppLifecycleState.resumed) {
       _startLockRequestPolling();
       _consumePendingLockRequest();
@@ -358,49 +414,32 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
     if (!_guidedSetupActive) {
       return;
     }
+
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_guidedSetupCompletedKey, true);
+    await AchievementService.instance.markGuidedSetupCompleted();
+    if (!mounted) {
+      return;
+    }
+
     setState(() {
+      _guidedSetupActive = false;
+      _uploadScreen = _buildUploadScreen();
       _index = 0;
       _initializedScreenIndexes.add(0);
     });
     _activeTabIndexNotifier.value = 0;
 
-    if (!mounted) {
-      return;
-    }
-
-    final unlocked = await Navigator.of(context).push<bool>(
-      MaterialPageRoute(
-        builder: (_) => const QuizUnlockScreen(
-          packageName: 'manual.practice.session',
-          requiredCorrectAnswers: 3,
-        ),
-      ),
+    await AchievementUnlockFeedbackService.checkAndNotify(
+      context,
+      trigger: 'guided_setup_completed',
     );
 
-    if (unlocked == true) {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool(_guidedSetupCompletedKey, true);
-      if (!mounted) {
-        return;
-      }
-      setState(() {
-        _guidedSetupActive = false;
-        _uploadScreen = _buildUploadScreen();
-      });
-      ModernToast.show(
-        context,
-        message: '2-minute setup complete.',
-        type: ToastType.success,
-      );
-      return;
-    }
-
-    if (mounted) {
-      setState(() {
-        _guidedSetupActive = false;
-        _uploadScreen = _buildUploadScreen();
-      });
-    }
+    ModernToast.show(
+      context,
+      message: '2-minute setup complete.',
+      type: ToastType.success,
+    );
   }
 
   Future<void> _dismissUploadHintIfNeeded() async {
@@ -501,13 +540,11 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
     return StudyUploadScreen(
       guidedMode: _guidedSetupActive,
       onGuidedGenerateComplete: _onGuidedGenerateComplete,
-      onQuizCreated: _guidedSetupActive
-          ? null
-          : () {
-              if (mounted) {
-                _setCurrentTab(0);
-              }
-            },
+      onQuizCreated: () {
+        if (mounted) {
+          _setCurrentTab(0);
+        }
+      },
     );
   }
 
@@ -544,9 +581,23 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
     final ultraCompactNav = screenHeight < 430;
     final navBackgroundColor = colorScheme.surfaceContainerLow;
     final navHeight = ultraCompactNav ? 88.0 : (compactNav ? 100.0 : 112.0);
+    final showStartupOverlay = _showStartupNoticeOverlay;
     return Scaffold(
-      body: IndexedStack(index: _index, children: _buildIndexedScreens()),
-      bottomNavigationBar: keyboardVisible
+      body: Stack(
+        children: [
+          IndexedStack(index: _index, children: _buildIndexedScreens()),
+          IgnorePointer(
+            ignoring: !showStartupOverlay,
+            child: AnimatedOpacity(
+              opacity: showStartupOverlay ? 1 : 0,
+              duration: const Duration(milliseconds: 260),
+              curve: Curves.easeOutCubic,
+              child: const _StartupNoticeOverlay(),
+            ),
+          ),
+        ],
+      ),
+      bottomNavigationBar: keyboardVisible || showStartupOverlay
           ? null
           : DecoratedBox(
               decoration: BoxDecoration(color: navBackgroundColor),
@@ -577,6 +628,93 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
                 ),
               ),
             ),
+    );
+  }
+}
+
+class _StartupNoticeOverlay extends StatelessWidget {
+  const _StartupNoticeOverlay();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final veilColor = Color.alphaBlend(
+      colorScheme.surface.withValues(alpha: 0.92),
+      theme.scaffoldBackgroundColor,
+    );
+
+    return ColoredBox(
+      color: veilColor,
+      child: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 360),
+            child: Container(
+              margin: const EdgeInsets.symmetric(horizontal: 24),
+              padding: const EdgeInsets.fromLTRB(24, 22, 24, 20),
+              decoration: BoxDecoration(
+                color: colorScheme.surface,
+                borderRadius: BorderRadius.circular(24),
+                border: Border.all(
+                  color: colorScheme.outlineVariant.withValues(alpha: 0.72),
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.08),
+                    blurRadius: 22,
+                    offset: const Offset(0, 10),
+                  ),
+                ],
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 52,
+                    height: 52,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: colorScheme.primaryContainer,
+                    ),
+                    alignment: Alignment.center,
+                    child: Icon(
+                      Icons.slow_motion_video_rounded,
+                      color: colorScheme.onPrimaryContainer,
+                      size: 28,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    'Loading',
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Loading... ${AppOpenAdService.startupAdExplanation}',
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: colorScheme.onSurfaceVariant,
+                      height: 1.35,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    width: 26,
+                    height: 26,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.6,
+                      color: colorScheme.primary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

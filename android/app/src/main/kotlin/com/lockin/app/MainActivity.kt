@@ -9,6 +9,8 @@ import android.os.PowerManager
 import android.provider.Settings
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.lockin.app.data.LockInRepository
+import com.google.android.play.core.integrity.IntegrityManagerFactory
+import com.google.android.play.core.integrity.IntegrityTokenRequest
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -19,6 +21,7 @@ import com.lockin.app.service.PermissionUtils
 import com.lockin.app.util.AppLaunchHelper
 import com.lockin.app.util.DocumentTextExtractor
 import com.lockin.app.util.nlp.NlpQuestionGenerator
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 
@@ -160,7 +163,10 @@ class MainActivity : FlutterActivity() {
                             )
                             return@setMethodCallHandler
                         }
-                        startService(Intent(this, ForegroundAppMonitorService::class.java))
+                        ContextCompat.startForegroundService(
+                            this,
+                            Intent(this, ForegroundAppMonitorService::class.java)
+                        )
                         result.success(true)
                     }
                     "stopMonitoring" -> {
@@ -190,6 +196,42 @@ class MainActivity : FlutterActivity() {
                     }
                     "moveTaskToBack" -> {
                         result.success(moveTaskToBack(true))
+                    }
+                    "requestPlayIntegrityToken" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val nonce = (args?.get("nonce") as? String)?.trim().orEmpty()
+                        val projectNumber = when (val raw = args?.get("cloudProjectNumber")) {
+                            is Number -> raw.toLong()
+                            is String -> raw.toLongOrNull() ?: 0L
+                            else -> 0L
+                        }
+
+                        if (nonce.isBlank() || projectNumber <= 0L) {
+                            result.error(
+                                "PLAY_INTEGRITY_INVALID_ARGS",
+                                "Nonce and cloud project number are required.",
+                                null,
+                            )
+                            return@setMethodCallHandler
+                        }
+
+                        val integrityManager = IntegrityManagerFactory.create(applicationContext)
+                        val request = IntegrityTokenRequest.builder()
+                            .setNonce(nonce)
+                            .setCloudProjectNumber(projectNumber)
+                            .build()
+
+                        integrityManager.requestIntegrityToken(request)
+                            .addOnSuccessListener { response ->
+                                result.success(response.token())
+                            }
+                            .addOnFailureListener { error ->
+                                result.error(
+                                    "PLAY_INTEGRITY_REQUEST_FAILED",
+                                    error.message ?: "Play Integrity request failed.",
+                                    null,
+                                )
+                            }
                     }
                     "getMonitoringDiagnostics" -> {
                         result.success(MonitoringDiagnostics.snapshot(this))
@@ -472,6 +514,30 @@ class MainActivity : FlutterActivity() {
                             return@setMethodCallHandler
                         }
                         result.success(text)
+                    }
+                    "extractImagesFromFile" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val path = args?.get("path") as? String ?: ""
+                        val fileNameHint = args?.get("fileNameHint") as? String
+                        val sourceFileName = args?.get("sourceFileName") as? String
+                        val images = try {
+                            runBlocking(Dispatchers.IO) {
+                                DocumentTextExtractor.extractImages(
+                                    path = path,
+                                    outputRootPath = filesDir.absolutePath,
+                                    sourceFileName = sourceFileName,
+                                    fileNameHint = fileNameHint,
+                                )
+                            }
+                        } catch (t: Throwable) {
+                            result.error(
+                                "EXTRACT_IMAGES_FAILED",
+                                t.message ?: "Failed to extract images from file.",
+                                null
+                            )
+                            return@setMethodCallHandler
+                        }
+                        result.success(images)
                     }
                     "generateQuestionsFromText" -> {
                         val args = call.arguments as? Map<*, *>

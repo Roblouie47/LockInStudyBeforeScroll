@@ -2,9 +2,11 @@
 
 ## Internal Testing Gate
 
-- Build a signed release `aab` with production `ADMOB_ANDROID_APP_ID` and `ADMOB_ANDROID_REWARDED_AD_UNIT_ID`.
+- Build a signed release `aab` with production `ADMOB_ANDROID_APP_ID`, `ADMOB_ANDROID_REWARDED_AD_UNIT_ID`, and `ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID`.
 - Confirm the in-app support email and issue reporting flow work on a physical Android device.
 - Verify these flows on at least 3 real devices:
+  - app-open ad appears once on true cold start
+  - app-open ad does not repeat on quick app switch/resume
   - onboarding
   - permissions and protection enablement
   - create quiz
@@ -64,6 +66,7 @@
 - Production signing configured
 - Production AdMob app ID configured
 - Production rewarded ad unit configured
+- Production app-open ad unit configured
 - Privacy policy URL ready in Play Console
 - Accessibility disclosure reviewed
 - Usage Access and Overlay rationale reviewed

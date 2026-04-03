@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -15,6 +16,8 @@ import '../../../core/theme/layout_tokens.dart';
 import '../../../core/widgets/app_surfaces.dart';
 import '../../../core/widgets/modern_toast.dart';
 import '../../../core/services/app_share_service.dart';
+import '../../../core/services/achievement_service.dart';
+import '../../../core/services/achievement_unlock_feedback_service.dart';
 import '../../../core/services/file_text_extraction_service.dart';
 import '../../../core/services/note_to_quiz_service.dart';
 import '../../../core/services/onboarding_service.dart';
@@ -27,7 +30,6 @@ import '../../../core/services/quiz_generator_service.dart';
 import '../../../core/services/quiz_personalization_service.dart';
 import '../../../core/services/source_file_quiz_set_config_service.dart';
 import '../../../core/services/sync_queue_service.dart';
-import '../../quiz/presentation/quiz_unlock_screen.dart';
 import 'quiz_set_editor_screen.dart';
 import 'smart_quiz_preview_screen.dart';
 
@@ -38,6 +40,139 @@ bool hasValidQuizTitleInput(String value) {
 
 bool hasUsableQuizSourceText(String value) {
   return value.trim().isNotEmpty;
+}
+
+String suggestedStudyFileTitle(String fileNameOrPath) {
+  final normalized = fileNameOrPath.replaceAll('\\', '/').trim();
+  if (normalized.isEmpty) {
+    return '';
+  }
+  final fileName = normalized.split('/').last.trim();
+  if (fileName.isEmpty) {
+    return '';
+  }
+
+  final dot = fileName.lastIndexOf('.');
+  final withoutExtension = dot > 0
+      ? fileName.substring(0, dot).trim()
+      : fileName;
+  final compact = withoutExtension
+      .replaceAll(RegExp(r'[_\-]+'), ' ')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+
+  if (compact.isNotEmpty && hasValidQuizTitleInput(compact)) {
+    return compact;
+  }
+
+  final fallbackBase = (compact.isNotEmpty ? compact : withoutExtension)
+      .replaceAll(RegExp(r'[^A-Za-z0-9 ]+'), ' ')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+  if (fallbackBase.isNotEmpty) {
+    return 'Study Notes $fallbackBase';
+  }
+  return 'Study Notes';
+}
+
+String resolveStudyTitleAfterSourceSelection({
+  required String currentTitle,
+  required String suggestedTitle,
+  String? previousAutoSuggestedTitle,
+}) {
+  final trimmedCurrent = currentTitle.trim();
+  final trimmedSuggested = suggestedTitle.trim();
+  if (trimmedSuggested.isEmpty) {
+    return trimmedCurrent;
+  }
+
+  if (trimmedCurrent.isEmpty) {
+    return trimmedSuggested;
+  }
+
+  final previousAuto = previousAutoSuggestedTitle?.trim() ?? '';
+  if (previousAuto.isEmpty) {
+    return trimmedCurrent;
+  }
+
+  if (trimmedCurrent.toLowerCase() == previousAuto.toLowerCase()) {
+    return trimmedSuggested;
+  }
+
+  return trimmedCurrent;
+}
+
+String buildUniqueStudyFileName({
+  required String preferredFileName,
+  required Iterable<String> existingFileNames,
+}) {
+  final preferred = preferredFileName.trim();
+  if (preferred.isEmpty) {
+    return '';
+  }
+
+  final existing = <String>{
+    for (final fileName in existingFileNames)
+      if (fileName.trim().isNotEmpty) fileName.trim().toLowerCase(),
+  };
+
+  if (!existing.contains(preferred.toLowerCase())) {
+    return preferred;
+  }
+
+  final dot = preferred.lastIndexOf('.');
+  final hasExtension = dot > 0 && dot < preferred.length - 1;
+  final baseName = hasExtension
+      ? preferred.substring(0, dot).trim()
+      : preferred;
+  final safeBaseName = baseName.isEmpty ? preferred : baseName;
+  final extension = hasExtension ? preferred.substring(dot) : '';
+
+  var suffix = 2;
+  while (true) {
+    final candidate = '$safeBaseName ($suffix)$extension';
+    if (!existing.contains(candidate.toLowerCase())) {
+      return candidate;
+    }
+    suffix += 1;
+  }
+}
+
+String? resolveGeneratedStudyFileName({
+  required String title,
+  required Iterable<String> existingFileNames,
+}) {
+  final fallbackTitle = title.trim();
+  if (fallbackTitle.isEmpty) {
+    return null;
+  }
+
+  final sanitized = fallbackTitle
+      .replaceAll(RegExp(r'[\\/:*?"<>|]'), ' ')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+  if (sanitized.isEmpty) {
+    return null;
+  }
+
+  final preferred = _looksLikeNamedFile(sanitized)
+      ? sanitized
+      : '$sanitized.txt';
+  final uniqueName = buildUniqueStudyFileName(
+    preferredFileName: preferred,
+    existingFileNames: existingFileNames,
+  );
+  return uniqueName.isEmpty ? null : uniqueName;
+}
+
+bool _looksLikeNamedFile(String value) {
+  final normalized = value.replaceAll('\\', '/').trim();
+  if (normalized.isEmpty) {
+    return false;
+  }
+  final fileName = normalized.split('/').last;
+  final dot = fileName.lastIndexOf('.');
+  return dot > 0 && dot < fileName.length - 1;
 }
 
 bool previewLooksReadyForGeneration(SmartQuizPreview? preview) {
@@ -79,6 +214,7 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
     with WidgetsBindingObserver {
   static const _cardRadius = AppLayoutTokens.cardRadius;
   static const _buttonHeight = AppLayoutTokens.buttonHeight;
+  static const _previewPreparationTimeout = Duration(seconds: 20);
   static const _createStepTitle = 0;
   static const _createStepDifficulty = 1;
   static const _createStepQuizType = 2;
@@ -124,6 +260,9 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
       const SourceFileQuizSetConfigService();
   final _titleController = TextEditingController();
   final _textController = TextEditingController();
+  final _sourceFileSearchController = TextEditingController();
+  final _extractedTextFocusNode = FocusNode();
+  final _extractedTextFieldKey = GlobalKey();
 
   String _difficulty = 'exact';
   bool _exactMode = true;
@@ -131,6 +270,8 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
   final Map<QuizType, int> _quizTypeQuestionCounts = <QuizType, int>{};
   Map<QuizType, int> _availableQuizTypeCounts = const <QuizType, int>{};
   String? _selectedFilePath;
+  String? _selectedSourceFileName;
+  List<ExtractedImageModel> _extractedImages = const <ExtractedImageModel>[];
   List<StudyFileModel> _files = const [];
   Map<int, SourceFileQuizSetConfig> _sourceFileQuizSetConfigs =
       const <int, SourceFileQuizSetConfig>{};
@@ -138,6 +279,7 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
   bool _isGenerating = false;
   bool _isActionGateBusy = false;
   bool _isPreparingPreview = false;
+  String? _activeGeneratingSourceFileName;
   String _setupStatus = 'Ready to upload and generate quiz questions.';
   QuizGenerationAvailability? _generationAvailability;
   List<WeakTopicPerformance> _weakTopics = const [];
@@ -149,9 +291,13 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
   bool _aiOnlyMode = false;
   bool _titleInputReady = false;
   bool _sourceInputReady = false;
+  String _sourceFileSearchQuery = '';
+  String _lastAutoSuggestedTitle = '';
   QuizType? _focusedQuizTypeExample;
   SmartQuizPreview? _preparedPreview;
   bool _previewReviewed = false;
+  VoidCallback? _refreshCreateQuizWizardUi;
+  final _createQuizWizardScrollController = ScrollController();
 
   bool get _isAiIntegrationLocked => !AppFeatureConfig.aiIntegrationUnlocked;
   bool get _areAiDifficultyModesLocked => _isAiIntegrationLocked;
@@ -165,6 +311,7 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
     _sourceInputReady = _hasUsableSourceText(_textController.text);
     _titleController.addListener(_handleTitleChanged);
     _textController.addListener(_handleNotesChanged);
+    _extractedTextFocusNode.addListener(_handleExtractedTextFocusChanged);
     if (widget.guidedMode) {
       _selectedQuizTypes = <QuizType>{};
       _guidedDifficultyChosen = _exactMode;
@@ -415,8 +562,12 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
     WidgetsBinding.instance.removeObserver(this);
     _titleController.removeListener(_handleTitleChanged);
     _textController.removeListener(_handleNotesChanged);
+    _extractedTextFocusNode.removeListener(_handleExtractedTextFocusChanged);
     _titleController.dispose();
     _textController.dispose();
+    _sourceFileSearchController.dispose();
+    _extractedTextFocusNode.dispose();
+    _createQuizWizardScrollController.dispose();
     super.dispose();
   }
 
@@ -427,20 +578,136 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
     }
   }
 
-  void _handleTitleChanged() {
-    final nextReady = _hasValidTitleInput(_titleController.text);
-    if (mounted && nextReady != _titleInputReady) {
-      setState(() => _titleInputReady = nextReady);
+  @override
+  void didChangeMetrics() {
+    if (_extractedTextFocusNode.hasFocus) {
+      _ensureExtractedTextFieldVisible();
+      _notifyCreateQuizWizardUiChanged();
     }
+  }
+
+  void _handleTitleChanged() {
+    _syncInputReadiness(notifyWizardUi: true);
     _invalidatePreparedPreview();
   }
 
   void _handleNotesChanged() {
-    final nextReady = _hasUsableSourceText(_textController.text);
-    if (mounted && nextReady != _sourceInputReady) {
-      setState(() => _sourceInputReady = nextReady);
-    }
+    _syncInputReadiness(notifyWizardUi: true);
     _invalidatePreparedPreview();
+  }
+
+  void _notifyCreateQuizWizardUiChanged() {
+    _refreshCreateQuizWizardUi?.call();
+  }
+
+  void _syncInputReadiness({bool notifyWizardUi = false}) {
+    final nextTitleReady = _hasValidTitleInput(_titleController.text);
+    final nextSourceReady = _hasUsableSourceText(_textController.text);
+    final changed =
+        nextTitleReady != _titleInputReady ||
+        nextSourceReady != _sourceInputReady;
+
+    if (changed) {
+      if (!mounted) {
+        _titleInputReady = nextTitleReady;
+        _sourceInputReady = nextSourceReady;
+      } else {
+        setState(() {
+          _titleInputReady = nextTitleReady;
+          _sourceInputReady = nextSourceReady;
+        });
+      }
+    }
+
+    if (notifyWizardUi) {
+      _notifyCreateQuizWizardUiChanged();
+    }
+  }
+
+  void _ensureTitleFromSelectedFile() {
+    if (_titleController.text.trim().isNotEmpty) {
+      return;
+    }
+    final suggested = _suggestedTitleFromSelectedSource();
+    if (suggested.isEmpty) {
+      return;
+    }
+    _lastAutoSuggestedTitle = suggested;
+    _titleController.text = suggested;
+    _syncInputReadiness(notifyWizardUi: true);
+  }
+
+  String _resolvedTitleForSelectedSource(String suggestedTitle) {
+    final nextTitle = resolveStudyTitleAfterSourceSelection(
+      currentTitle: _titleController.text,
+      suggestedTitle: suggestedTitle,
+      previousAutoSuggestedTitle: _lastAutoSuggestedTitle,
+    );
+
+    if (suggestedTitle.trim().isNotEmpty &&
+        nextTitle.toLowerCase() == suggestedTitle.trim().toLowerCase()) {
+      _lastAutoSuggestedTitle = suggestedTitle.trim();
+    }
+
+    return nextTitle;
+  }
+
+  String? _selectedSourceDisplayName() {
+    final explicit = _extractFileName(_selectedSourceFileName)?.trim();
+    if (explicit != null && explicit.isNotEmpty) {
+      return explicit;
+    }
+
+    final fromPath = _extractFileName(_selectedFilePath)?.trim();
+    if (fromPath != null && fromPath.isNotEmpty) {
+      return fromPath;
+    }
+
+    return null;
+  }
+
+  String _suggestedTitleFromSelectedSource() {
+    final selectedSourceName = _selectedSourceDisplayName();
+    if (selectedSourceName == null || selectedSourceName.isEmpty) {
+      return '';
+    }
+    return suggestedStudyFileTitle(selectedSourceName);
+  }
+
+  void _handleExtractedTextFocusChanged() {
+    _notifyCreateQuizWizardUiChanged();
+    if (!_extractedTextFocusNode.hasFocus) {
+      return;
+    }
+    _ensureExtractedTextFieldVisible();
+  }
+
+  void _ensureExtractedTextFieldVisible() {
+    if (!mounted) {
+      return;
+    }
+
+    void ensureVisible() {
+      if (!mounted || !_extractedTextFocusNode.hasFocus) {
+        return;
+      }
+      final targetContext = _extractedTextFieldKey.currentContext;
+      if (targetContext == null) {
+        return;
+      }
+      Scrollable.ensureVisible(
+        targetContext,
+        duration: const Duration(milliseconds: 240),
+        curve: Curves.easeOutCubic,
+        alignment: 0.08,
+        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+      );
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) => ensureVisible());
+    Future<void>.delayed(const Duration(milliseconds: 140), ensureVisible);
+    Future<void>.delayed(const Duration(milliseconds: 280), ensureVisible);
+    Future<void>.delayed(const Duration(milliseconds: 420), ensureVisible);
   }
 
   int _countForQuizType(QuizType type) {
@@ -748,19 +1015,22 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
   }
 
   void _handleInteractiveInputChanged({VoidCallback? onUiChanged}) {
+    _syncInputReadiness(notifyWizardUi: true);
     onUiChanged?.call();
   }
 
   bool _isCurrentGuidedStepReady() {
+    final hasTitle = _hasValidTitleInput(_titleController.text);
+    final hasSource = _hasUsableSourceText(_textController.text);
     switch (_guidedStep) {
       case _guidedStepTitle:
-        return _titleInputReady;
+        return hasTitle;
       case _guidedStepDifficulty:
         return _guidedDifficultyChosen;
       case _guidedStepQuizType:
         return _selectedQuizTypes.isNotEmpty;
       case _guidedStepContent:
-        return _sourceInputReady;
+        return hasSource;
       case _guidedStepGenerate:
         return true;
       default:
@@ -792,18 +1062,9 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
     });
   }
 
-  Future<void> _showGuidedCompletionNotifications() async {
-    if (!mounted) {
-      return;
-    }
-
-    ModernToast.show(
-      context,
-      message: 'Congratulations! Your quiz has already been generated.',
-      type: ToastType.success,
-    );
-
-    await Future<void>.delayed(const Duration(milliseconds: 350));
+  Future<void> _showPostCreationNextStepDialog({
+    required bool guidedMode,
+  }) async {
     if (!mounted) {
       return;
     }
@@ -811,15 +1072,16 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
     await showDialog<void>(
       context: context,
       builder: (context) {
+        final nextStepMessage = guidedMode
+            ? 'Next, go to Home, open Locked Apps, pick an app, assign this quiz set, and save protection settings.'
+            : 'Next, go to Home and open Locked apps to assign this quiz set an app. You can also return to Home screen to start a practice quiz.';
         return AlertDialog(
-          title: const Text('Next Guided Step'),
-          content: const Text(
-            'Next, open Locked Apps, pick an app, choose this quiz, and save it. Then start protection from Home.',
-          ),
+          title: const Text('Quiz created successfully.'),
+          content: Text(nextStepMessage),
           actions: [
             FilledButton(
               onPressed: () => Navigator.of(context).pop(),
-              child: const Text('Got it'),
+              child: const Text('Continue'),
             ),
           ],
         );
@@ -950,16 +1212,31 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
             ],
           ),
           content: Text(
-            'Easy, Medium, and Hard require AI Integration. This feature is currently locked.',
+            AppFeatureConfig.aiIntegrationNoticeMessage,
             style: theme.textTheme.bodyMedium?.copyWith(height: 1.4),
           ),
           actions: [
-            SizedBox(
-              width: 120,
-              child: FilledButton(
-                onPressed: () => Navigator.of(dialogContext).pop(),
-                child: const Text('OK'),
-              ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Not now'),
+            ),
+            FilledButton.icon(
+              onPressed: () async {
+                Navigator.of(dialogContext).pop();
+                final shared = await AppShareService.shareApp();
+                if (!mounted || shared) {
+                  return;
+                }
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text(
+                      'Sharing is unavailable on this device right now.',
+                    ),
+                  ),
+                );
+              },
+              icon: const Icon(Icons.share_rounded),
+              label: const Text('Share App'),
             ),
           ],
         );
@@ -1059,16 +1336,79 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
     }
   }
 
-  Future<void> _loadFiles() async {
+  Future<void> _loadFiles({bool preserveOptimisticPlaceholders = true}) async {
     final files = await _db.getStudyFiles();
+    if (!mounted) {
+      return;
+    }
+
+    final mergedFiles = preserveOptimisticPlaceholders
+        ? _mergeOptimisticGeneratedFiles(
+            freshFiles: files,
+            currentFiles: _files,
+          )
+        : files;
+
+    setState(() {
+      _files = mergedFiles;
+    });
+
     final configs = await _sourceFileQuizSetConfigService.loadForFiles(files);
     if (!mounted) {
       return;
     }
+
     setState(() {
-      _files = files;
       _sourceFileQuizSetConfigs = configs;
     });
+  }
+
+  List<StudyFileModel> _mergeOptimisticGeneratedFiles({
+    required List<StudyFileModel> freshFiles,
+    required List<StudyFileModel> currentFiles,
+  }) {
+    final freshByName = <String, StudyFileModel>{};
+    for (final file in freshFiles) {
+      final key = file.fileName.trim().toLowerCase();
+      if (key.isEmpty || freshByName.containsKey(key)) {
+        continue;
+      }
+      freshByName[key] = file;
+    }
+
+    final optimisticOnly = <StudyFileModel>[];
+    for (final file in currentFiles) {
+      final key = file.fileName.trim().toLowerCase();
+      if (key.isEmpty) {
+        continue;
+      }
+      final isOptimistic = file.id == null;
+      if (!isOptimistic || freshByName.containsKey(key)) {
+        continue;
+      }
+      optimisticOnly.add(file);
+    }
+
+    optimisticOnly.sort(
+      (left, right) => right.createdAt.compareTo(left.createdAt),
+    );
+
+    final merged = <StudyFileModel>[...optimisticOnly, ...freshFiles];
+    final seen = <String>{};
+    final deduplicated = <StudyFileModel>[];
+
+    for (final file in merged) {
+      final key = file.fileName.trim().toLowerCase();
+      if (key.isEmpty) {
+        deduplicated.add(file);
+        continue;
+      }
+      if (seen.add(key)) {
+        deduplicated.add(file);
+      }
+    }
+
+    return deduplicated;
   }
 
   Future<void> _saveGeneratedSourceFileQuizSetConfig({
@@ -1123,83 +1463,354 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
   }
 
   String _sourceFileQuizSetSubtitle(StudyFileModel file) {
+    final imageCount = file.extractedImages.length;
+    final imageLabel = ' • $imageCount image${imageCount == 1 ? '' : 's'}';
     final config = _configForFile(file);
     if (config == null) {
-      return 'Type: ${file.fileType}';
+      return 'Type: ${file.fileType}$imageLabel';
     }
     final difficultyLabel = _sourceFileQuizSetConfigService.difficultyLabel(
       config.difficulty,
     );
     final typeCount = config.quizTypes.length;
     final questionCount = config.totalQuestionCount;
-    return 'Type: ${file.fileType} • $difficultyLabel • $typeCount type${typeCount == 1 ? '' : 's'} • $questionCount question${questionCount == 1 ? '' : 's'}';
+    return 'Type: ${file.fileType} • $difficultyLabel • $typeCount type${typeCount == 1 ? '' : 's'} • $questionCount question${questionCount == 1 ? '' : 's'}$imageLabel';
   }
 
-  List<String> _quizTypeIdsForFile(StudyFileModel file) {
-    final config = _configForFile(file);
-    if (config == null) {
-      return const <String>[];
+  String get _normalizedSourceFileSearchQuery =>
+      _sourceFileSearchQuery.trim().toLowerCase();
+
+  List<StudyFileModel> get _filteredSourceFiles {
+    final query = _normalizedSourceFileSearchQuery;
+    if (query.isEmpty) {
+      return _files;
     }
-    return config.quizTypes.map((type) => type.id).toList(growable: false);
+    return _files
+        .where((file) => _sourceFileSearchHaystack(file).contains(query))
+        .toList(growable: false);
   }
 
-  String _difficultyForFile(StudyFileModel file) {
-    return _configForFile(file)?.difficulty ?? 'medium';
+  String _sourceFileSearchHaystack(StudyFileModel file) {
+    final config = _configForFile(file);
+    final suggestedTitle = suggestedStudyFileTitle(file.fileName);
+    final subtitle = _sourceFileQuizSetSubtitle(file);
+    final difficultyLabel = config == null
+        ? ''
+        : _sourceFileQuizSetConfigService.difficultyLabel(config.difficulty);
+    final quizTypeLabels = config == null
+        ? ''
+        : config.quizTypes.map((type) => type.label).join(' ');
+    final firstExtractedLine = file.extractedText
+        .split(RegExp(r'\r?\n'))
+        .map((line) => line.trim())
+        .firstWhere((line) => line.isNotEmpty, orElse: () => '');
+
+    return <String>[
+      file.fileName,
+      suggestedTitle,
+      file.fileType,
+      subtitle,
+      difficultyLabel,
+      quizTypeLabels,
+      firstExtractedLine,
+    ].where((value) => value.trim().isNotEmpty).join(' ').toLowerCase();
   }
 
-  Future<void> _startSourceFileQuiz(StudyFileModel file) async {
-    await Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => QuizUnlockScreen(
-          packageName: 'manual.practice.session',
-          requiredCorrectAnswers: 3,
-          initialDifficulty: _difficultyForFile(file),
-          initialSourceFile: file.fileName,
-          initialQuizTypeIds: _quizTypeIdsForFile(file),
+  void _handleSourceFileSearchChanged(String value) {
+    if (_sourceFileSearchQuery == value) {
+      return;
+    }
+    if (!mounted) {
+      _sourceFileSearchQuery = value;
+      return;
+    }
+    setState(() {
+      _sourceFileSearchQuery = value;
+    });
+  }
+
+  void _clearSourceFileSearch() {
+    if (_sourceFileSearchController.text.isEmpty &&
+        _sourceFileSearchQuery.isEmpty) {
+      return;
+    }
+    _sourceFileSearchController.clear();
+    _handleSourceFileSearchChanged('');
+  }
+
+  String _formatCreatedDateShort(DateTime value) {
+    const months = <String>[
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    final safeMonth = value.month < 1
+        ? 1
+        : (value.month > 12 ? 12 : value.month);
+    final month = months[safeMonth - 1];
+    final day = value.day.toString().padLeft(2, '0');
+    return '$month $day, ${value.year}';
+  }
+
+  Widget _buildSourceFileQuizSetTile(StudyFileModel file) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final suggestedTitle = suggestedStudyFileTitle(file.fileName);
+    final hasSuggestedTitle =
+        suggestedTitle.isNotEmpty &&
+        suggestedTitle.toLowerCase() != file.fileName.toLowerCase();
+    final subtitle = _sourceFileQuizSetSubtitle(file);
+
+    return Card(
+      margin: EdgeInsets.zero,
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(_cardRadius),
+        side: BorderSide(color: scheme.outlineVariant),
+      ),
+      child: InkWell(
+        onTap: () => _openQuizSetManager(file),
+        borderRadius: BorderRadius.circular(_cardRadius),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 14, 12, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: 40,
+                    height: 40,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: scheme.primaryContainer.withValues(alpha: 0.62),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(
+                      Icons.description_outlined,
+                      color: scheme.primary,
+                      size: 20,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          file.fileName,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        if (hasSuggestedTitle) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            'Study title: $suggestedTitle',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 6),
+                        Text(
+                          subtitle,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                            height: 1.35,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Created ${_formatCreatedDateShort(file.createdAt)}',
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: scheme.onSurfaceVariant.withValues(
+                              alpha: 0.9,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: Tooltip(
+                      message: 'Manage quiz set',
+                      child: OutlinedButton.icon(
+                        onPressed: () => _openQuizSetManager(file),
+                        icon: const Icon(Icons.tune_rounded, size: 18),
+                        label: const Text('Manage'),
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(0, 40),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton(
+                    tooltip: 'Remove source quiz set',
+                    onPressed: () => _deleteSourceFileQuizSet(file),
+                    icon: const Icon(Icons.delete_outline_rounded),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildSourceFileQuizSetTile(StudyFileModel file) {
-    return Card(
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(_cardRadius),
-      ),
-      child: ListTile(
-        onTap: () => _openQuizSetManager(file),
-        title: Text(file.fileName),
-        subtitle: Text(_sourceFileQuizSetSubtitle(file)),
-        trailing: Wrap(
-          spacing: 8,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            IconButton(
-              tooltip: 'Manage quiz set',
-              onPressed: () => _openQuizSetManager(file),
-              icon: const Icon(Icons.tune_rounded),
+  Widget _buildSourceFileQuizSetsList(ThemeData theme, double listHeight) {
+    final filteredFiles = _filteredSourceFiles;
+    final hasQuery = _normalizedSourceFileSearchQuery.isNotEmpty;
+    final hasAnyFiles = _files.isNotEmpty;
+    final totalFiles = _files.length;
+    final visibleFiles = filteredFiles.length;
+    final resultsLabel = hasQuery
+        ? 'Showing $visibleFiles of $totalFiles quiz set${totalFiles == 1 ? '' : 's'}'
+        : 'Showing $visibleFiles quiz set${visibleFiles == 1 ? '' : 's'}';
+
+    return AppSectionCard(
+      accentColor: theme.colorScheme.primary,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          AppSectionHeader(
+            eyebrow: 'Saved quiz banks',
+            title: 'Source file quiz sets',
+            description: 'Open and manage saved quiz sets.',
+            icon: Icons.folder_copy_rounded,
+            accentColor: theme.colorScheme.primary,
+            trailing: AppMetricPill(
+              label: 'Files',
+              value: '${_files.length}',
+              accentColor: theme.colorScheme.primary,
             ),
-            IconButton(
-              tooltip: 'Remove source quiz set',
-              onPressed: () => _deleteSourceFileQuizSet(file),
-              icon: const Icon(Icons.delete_outline_rounded),
+          ),
+          const SizedBox(height: 14),
+          Container(
+            decoration: BoxDecoration(
+              color: theme.colorScheme.surface,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: theme.colorScheme.outlineVariant),
             ),
-            FilledButton.tonal(
-              onPressed: () => _startSourceFileQuiz(file),
-              style: FilledButton.styleFrom(
-                minimumSize: const Size(0, _buttonHeight),
+            child: Material(
+              color: Colors.transparent,
+              child: TextField(
+                key: const ValueKey<String>('source-file-search-input'),
+                controller: _sourceFileSearchController,
+                onChanged: _handleSourceFileSearchChanged,
+                textInputAction: TextInputAction.search,
+                decoration: InputDecoration(
+                  hintText: 'Search saved quiz sets',
+                  border: InputBorder.none,
+                  isDense: true,
+                  prefixIcon: const Icon(Icons.search_rounded),
+                  suffixIcon: hasQuery
+                      ? IconButton(
+                          tooltip: 'Clear search',
+                          onPressed: _clearSourceFileSearch,
+                          icon: const Icon(Icons.close_rounded),
+                        )
+                      : null,
+                ),
               ),
-              child: const Text('Start Quiz'),
             ),
-          ],
-        ),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            resultsLabel,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            height: listHeight,
+            child: !hasAnyFiles
+                ? AppEmptyStateCard(
+                    icon: Icons.upload_file_rounded,
+                    title: 'No source files yet',
+                    message: 'Create a quiz set to build your study library.',
+                  )
+                : filteredFiles.isEmpty
+                ? AppEmptyStateCard(
+                    icon: Icons.search_off_rounded,
+                    title: 'No matching quiz sets',
+                    message:
+                        'Try another file name, study title, or quiz set keyword.',
+                  )
+                : ListView.separated(
+                    keyboardDismissBehavior:
+                        ScrollViewKeyboardDismissBehavior.onDrag,
+                    itemCount: filteredFiles.length,
+                    separatorBuilder: (context, index) =>
+                        const SizedBox(height: 12),
+                    itemBuilder: (context, index) {
+                      final file = filteredFiles[index];
+                      return _buildSourceFileQuizSetTile(file);
+                    },
+                  ),
+          ),
+        ],
       ),
     );
   }
 
   Future<void> _refreshGenerationEnvironment() async {
-    await QuizActionAdService.primeAdIfNeeded();
-    final availability = await QuizGenerationModeService.resolve();
+    if (widget.quizActionAccessOverride == null) {
+      unawaited(
+        QuizActionAdService.primeAdIfNeeded().catchError((error, stackTrace) {
+          return _logUnexpectedGenerationFailure(
+            stage: 'refresh_environment_prime_ad',
+            error: error,
+            stackTrace: stackTrace is StackTrace
+                ? stackTrace
+                : StackTrace.current,
+          );
+        }),
+      );
+    }
+
+    QuizGenerationAvailability availability;
+    try {
+      availability = await QuizGenerationModeService.resolve();
+    } catch (error, stackTrace) {
+      await _logUnexpectedGenerationFailure(
+        stage: 'refresh_environment_mode_resolve',
+        error: error,
+        stackTrace: stackTrace,
+      );
+      availability =
+          _generationAvailability ??
+          const QuizGenerationAvailability(
+            isOnline: false,
+            aiAvailable: false,
+            mode: QuizGenerationMode.offlineExtraction,
+            statusLabel: 'Smart offline engine',
+            statusMessage:
+                'Offline mode is active. Quiz generation stays local and source-based.',
+            usesOfflineExtraction: true,
+          );
+    }
+
     final prefs = await SharedPreferences.getInstance();
     final storedAiOnlyMode = prefs.getBool(_aiOnlyModeKey) ?? false;
     final effectiveAiOnlyMode =
@@ -1207,6 +1818,7 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
     if (!AppFeatureConfig.aiIntegrationUnlocked && storedAiOnlyMode) {
       await prefs.setBool(_aiOnlyModeKey, false);
     }
+
     if (!mounted) {
       return;
     }
@@ -1467,9 +2079,102 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
     });
   }
 
+  void _resetCreateWizardScrollPosition() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_createQuizWizardScrollController.hasClients) {
+        return;
+      }
+      if (_createQuizWizardScrollController.offset <= 0) {
+        return;
+      }
+      _createQuizWizardScrollController.animateTo(
+        0,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+      );
+    });
+  }
+
+  int _previewTargetCount() {
+    var target = _selectedQuizTypes.length * 18;
+    if (target < 12) {
+      target = 12;
+    } else if (target > 96) {
+      target = 96;
+    }
+    return target;
+  }
+
+  Future<({SmartQuizPreview preview, bool usedSyncFallback})>
+  _preparePreviewForReview({required String text}) async {
+    final targetCount = _previewTargetCount();
+    final difficulty = _exactMode ? 'exact' : _difficulty;
+
+    try {
+      final preview = await _previewGenerator
+          .buildPreview(
+            noteText: text,
+            targetCount: targetCount,
+            quizTypes: _selectedQuizTypes,
+            difficulty: difficulty,
+            preserveSourceWording: true,
+            forceRefresh: true,
+          )
+          .timeout(_previewPreparationTimeout);
+      return (preview: preview, usedSyncFallback: false);
+    } on TimeoutException catch (error, stackTrace) {
+      try {
+        final fallback = _previewGenerator.buildPreviewSync(
+          noteText: text,
+          targetCount: targetCount,
+          quizTypes: _selectedQuizTypes,
+          difficulty: difficulty,
+          preserveSourceWording: true,
+        );
+        return (preview: fallback, usedSyncFallback: true);
+      } catch (_) {
+        Error.throwWithStackTrace(error, stackTrace);
+      }
+    } catch (error, stackTrace) {
+      try {
+        final fallback = _previewGenerator.buildPreviewSync(
+          noteText: text,
+          targetCount: targetCount,
+          quizTypes: _selectedQuizTypes,
+          difficulty: difficulty,
+          preserveSourceWording: true,
+        );
+        return (preview: fallback, usedSyncFallback: true);
+      } catch (_) {
+        Error.throwWithStackTrace(error, stackTrace);
+      }
+    }
+  }
+
+  Future<SmartQuizPreview?> _openReviewStructurePreview(
+    SmartQuizPreview preview,
+  ) {
+    return Navigator.of(context).push<SmartQuizPreview>(
+      MaterialPageRoute(
+        builder: (_) => SmartQuizPreviewScreen(
+          initialPreview: preview,
+          difficulty: _exactMode ? 'exact' : _difficulty,
+          quizTypes: Set<QuizType>.from(_selectedQuizTypes),
+          usesOfflineExtraction: _usesOfflineExtraction,
+          modeLabel: _modeStatusLabel,
+          quizGeneratorService: _previewGenerator,
+        ),
+      ),
+    );
+  }
+
   Future<bool> _ensurePreviewReviewed() async {
     if (_isPreparingPreview) {
       return false;
+    }
+
+    if (_creatingQuizFlow && _createQuizStep == _createStepContent) {
+      _resetCreateWizardScrollPosition();
     }
 
     final title = _titleController.text.trim();
@@ -1492,49 +2197,53 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
       return false;
     }
 
-    try {
-      var previewTargetCount = _selectedQuizTypes.length * 18;
-      if (previewTargetCount < 12) {
-        previewTargetCount = 12;
-      } else if (previewTargetCount > 96) {
-        previewTargetCount = 96;
-      }
+    FocusManager.instance.primaryFocus?.unfocus();
+    await Future<void>.delayed(const Duration(milliseconds: 16));
+    if (!mounted) {
+      return false;
+    }
 
+    try {
       setState(() {
         _isPreparingPreview = true;
         _setupStatus = 'Analyzing your source...';
       });
 
-      final preview = _preparedPreview != null && _previewReviewed
-          ? _preparedPreview!
-          : await _previewGenerator.buildPreview(
-              noteText: text,
-              targetCount: previewTargetCount,
-              quizTypes: _selectedQuizTypes,
-              difficulty: _exactMode ? 'exact' : _difficulty,
-              preserveSourceWording: true,
-              forceRefresh: true,
-            );
+      final existingPreview = _preparedPreview;
+      final prepared = existingPreview == null
+          ? await _preparePreviewForReview(text: text)
+          : null;
+      final preview = existingPreview ?? prepared!.preview;
+      final usedSyncFallback = prepared?.usedSyncFallback ?? false;
 
       if (!mounted) {
         return false;
       }
 
-      final reviewed = await Navigator.of(context).push<SmartQuizPreview>(
-        MaterialPageRoute(
-          builder: (_) => SmartQuizPreviewScreen(
-            initialPreview: preview,
-            difficulty: _exactMode ? 'exact' : _difficulty,
-            quizTypes: _selectedQuizTypes,
-            usesOfflineExtraction: _usesOfflineExtraction,
-            modeLabel: _modeStatusLabel,
-          ),
-        ),
-      );
+      setState(() {
+        _preparedPreview = preview;
+        _setupStatus = usedSyncFallback
+            ? 'Review structure is ready (fallback mode). Opening now...'
+            : 'Review structure is ready. Opening now...';
+      });
+
+      if (usedSyncFallback) {
+        ModernToast.show(
+          context,
+          message:
+              'Preview opened using fallback mode so you can continue reviewing now.',
+          type: ToastType.info,
+          duration: const Duration(milliseconds: 2400),
+        );
+      }
+
+      final reviewed = await _openReviewStructurePreview(preview);
 
       if (!mounted || reviewed == null) {
         setState(() {
-          _setupStatus = 'Preview canceled. Review the structure first.';
+          _previewReviewed = false;
+          _setupStatus =
+              'Review structure canceled. Your prepared preview is still available.';
         });
         return false;
       }
@@ -1548,7 +2257,28 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
       });
       _applyAvailableQuizTypeCounts(availableCounts);
       return true;
-    } catch (_) {
+    } on TimeoutException {
+      if (!mounted) {
+        return false;
+      }
+      setState(() {
+        _setupStatus =
+            'Review structure is taking too long to prepare. Please try again.';
+      });
+      ModernToast.show(
+        context,
+        message:
+            'Review structure took too long to prepare. Please try again with shorter text or retry once more.',
+        type: ToastType.warning,
+        duration: const Duration(milliseconds: 3200),
+      );
+      return false;
+    } catch (error, stackTrace) {
+      await _logUnexpectedGenerationFailure(
+        stage: 'prepare_preview_unexpected_exception',
+        error: error,
+        stackTrace: stackTrace,
+      );
       if (!mounted) {
         return false;
       }
@@ -1613,13 +2343,6 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
           type: ToastType.warning,
           duration: const Duration(milliseconds: 2600),
         );
-      } else if (result.usedFallback) {
-        ModernToast.show(
-          context,
-          message: result.message,
-          type: ToastType.info,
-          duration: const Duration(milliseconds: 2600),
-        );
       }
       return result.granted;
     } finally {
@@ -1654,7 +2377,7 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
         children: [
           AppSectionHeader(
             eyebrow: 'Preview',
-            title: _previewReviewed ? 'Preview ready' : 'Review preview',
+            title: _previewReviewed ? 'Preview ready' : 'Review structure',
             description: _previewReviewed
                 ? 'You can reopen it any time before saving.'
                 : 'Check the parsed structure before saving.',
@@ -1704,6 +2427,254 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
     );
   }
 
+  Widget _buildExtractedImagesCard(ThemeData theme) {
+    final colorScheme = theme.colorScheme;
+    final images = _extractedImages
+        .where((image) => image.path.trim().isNotEmpty)
+        .toList(growable: false);
+    final imageCount = images.length;
+
+    return AppSectionCard(
+      accentColor: colorScheme.tertiary,
+      backgroundColor: Color.alphaBlend(
+        colorScheme.tertiary.withValues(alpha: 0.05),
+        colorScheme.surface,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          AppSectionHeader(
+            eyebrow: 'Media',
+            title: 'Extracted images',
+            description: imageCount > 0
+                ? '$imageCount embedded image${imageCount == 1 ? '' : 's'} linked to this source file.'
+                : 'No embedded images were detected in this file yet.',
+            icon: imageCount > 0
+                ? Icons.collections_outlined
+                : Icons.image_not_supported_outlined,
+            accentColor: colorScheme.tertiary,
+          ),
+          const SizedBox(height: 10),
+          if (images.isEmpty)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
+              decoration: BoxDecoration(
+                color: colorScheme.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: colorScheme.outlineVariant),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.filter_none_outlined,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'This upload has no embedded images. Text extraction still works normally.',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  ),
+                ],
+              ),
+            )
+          else
+            SizedBox(
+              height: 146,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: images.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 10),
+                itemBuilder: (context, index) {
+                  final image = images[index];
+                  final imageFile = File(image.path);
+                  final hasFile = imageFile.existsSync();
+                  final dimensions =
+                      (image.width != null && image.height != null)
+                      ? '${image.width} x ${image.height}'
+                      : 'Size unavailable';
+                  return InkWell(
+                    onTap: hasFile
+                        ? () => _openExtractedImagePreview(
+                            image: image,
+                            index: index,
+                            total: images.length,
+                          )
+                        : null,
+                    borderRadius: BorderRadius.circular(14),
+                    child: Container(
+                      width: 156,
+                      decoration: BoxDecoration(
+                        color: colorScheme.surface,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: colorScheme.outlineVariant),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Expanded(
+                            child: ClipRRect(
+                              borderRadius: const BorderRadius.vertical(
+                                top: Radius.circular(14),
+                              ),
+                              child: hasFile
+                                  ? Image.file(
+                                      imageFile,
+                                      fit: BoxFit.cover,
+                                      errorBuilder:
+                                          (context, error, stackTrace) =>
+                                              _buildBrokenImagePlaceholder(
+                                                colorScheme,
+                                              ),
+                                    )
+                                  : _buildBrokenImagePlaceholder(colorScheme),
+                            ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Image ${index + 1}',
+                                  style: theme.textTheme.labelMedium,
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  dimensions,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.bodySmall,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _openExtractedImagePreview({
+    required ExtractedImageModel image,
+    required int index,
+    required int total,
+  }) async {
+    if (!mounted) {
+      return;
+    }
+
+    final imagePath = image.path.trim();
+    if (imagePath.isEmpty) {
+      return;
+    }
+
+    final imageFile = File(imagePath);
+    if (!imageFile.existsSync()) {
+      ModernToast.show(
+        context,
+        message: 'This extracted image is no longer available on this device.',
+        type: ToastType.warning,
+        duration: const Duration(milliseconds: 2200),
+      );
+      return;
+    }
+
+    final theme = Theme.of(context);
+    final sizeLabel = (image.width != null && image.height != null)
+        ? '${image.width} x ${image.height}'
+        : 'Size unavailable';
+    final typeLabel = (image.mimeType?.trim().isNotEmpty ?? false)
+        ? image.mimeType!.trim()
+        : 'Image';
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        final media = MediaQuery.of(dialogContext);
+        return Dialog(
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: 24,
+          ),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: 620,
+              maxHeight: media.size.height * 0.9,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 6, 12),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Extracted image ${index + 1} of $total',
+                          style: theme.textTheme.titleMedium,
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: () => Navigator.of(dialogContext).pop(),
+                        icon: const Icon(Icons.close_rounded),
+                        tooltip: 'Close',
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: Container(
+                    color: theme.colorScheme.surfaceContainerLowest,
+                    padding: const EdgeInsets.all(12),
+                    child: InteractiveViewer(
+                      minScale: 0.8,
+                      maxScale: 4.0,
+                      child: Center(
+                        child: Image.file(
+                          imageFile,
+                          fit: BoxFit.contain,
+                          errorBuilder: (context, error, stackTrace) =>
+                              _buildBrokenImagePlaceholder(theme.colorScheme),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+                  child: Text(
+                    '$sizeLabel • $typeLabel',
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildBrokenImagePlaceholder(ColorScheme colorScheme) {
+    return Container(
+      color: colorScheme.surfaceContainerLow,
+      alignment: Alignment.center,
+      child: Icon(
+        Icons.broken_image_outlined,
+        color: colorScheme.onSurfaceVariant,
+      ),
+    );
+  }
+
   String _generateButtonLabel() {
     if (_isGenerating) {
       return 'Generating...';
@@ -1715,7 +2686,7 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
       return 'Preparing ad...';
     }
     if (!_previewReviewed) {
-      return 'Review Preview';
+      return 'Review structure';
     }
     return 'Watch ad to generate';
   }
@@ -1723,6 +2694,7 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
   Future<void> _pickFile() async {
     setState(() {
       _isExtracting = true;
+      _extractedImages = const <ExtractedImageModel>[];
       _setupStatus = 'Selecting file...';
     });
 
@@ -1796,22 +2768,39 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
         filePath,
         fileNameHint: fileNameHint,
       );
+      if (mounted) {
+        setState(
+          () => _setupStatus = 'Extracting embedded images from file...',
+        );
+      }
+      final extractedImages =
+          await FileTextExtractionService.extractImagesFromFile(
+            filePath,
+            fileNameHint: fileNameHint,
+            sourceFileName: fileNameHint,
+          );
       if (!mounted) {
         return;
       }
 
-      if (extracted.trim().isEmpty) {
+      if (extracted.trim().isEmpty && extractedImages.isEmpty) {
         final hintMessage = _buildExtractionHintMessage(fileNameHint);
+        final nextTitle = _resolvedTitleForSelectedSource(
+          suggestedStudyFileTitle(fileNameHint),
+        );
         setState(() {
           _selectedFilePath = filePath;
-          _titleController.text = fileNameHint;
+          _selectedSourceFileName = fileNameHint;
+          _titleController.text = nextTitle;
           _textController.clear();
+          _extractedImages = const <ExtractedImageModel>[];
           _isExtracting = false;
           _preparedPreview = null;
           _previewReviewed = false;
           _availableQuizTypeCounts = const <QuizType, int>{};
           _setupStatus = hintMessage;
         });
+        _syncInputReadiness(notifyWizardUi: true);
         _refreshGuidedStep();
         ModernToast.show(
           context,
@@ -1823,21 +2812,66 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
         return;
       }
 
+      if (extracted.trim().isEmpty && extractedImages.isNotEmpty) {
+        final imageCount = extractedImages.length;
+        final message =
+            'No readable text found, but extracted $imageCount embedded image${imageCount == 1 ? '' : 's'}.';
+        final nextTitle = _resolvedTitleForSelectedSource(
+          suggestedStudyFileTitle(fileNameHint),
+        );
+        setState(() {
+          _selectedFilePath = filePath;
+          _selectedSourceFileName = fileNameHint;
+          _titleController.text = nextTitle;
+          _textController.clear();
+          _extractedImages = extractedImages;
+          _isExtracting = false;
+          _preparedPreview = null;
+          _previewReviewed = false;
+          _availableQuizTypeCounts = const <QuizType, int>{};
+          _setupStatus = message;
+        });
+        _syncInputReadiness(notifyWizardUi: true);
+        _refreshGuidedStep();
+        ModernToast.show(
+          context,
+          message: message,
+          type: ToastType.info,
+          duration: const Duration(milliseconds: 2400),
+        );
+        await OnboardingService.markUploaded();
+        return;
+      }
+
+      final imageCount = extractedImages.length;
+      final readyMessage = _usesOfflineExtraction
+          ? 'File ready. Offline mode will use the exact text.'
+          : 'File ready. Generate quiz questions to continue.';
+      final statusWithImages = imageCount > 0
+          ? '$readyMessage Embedded images linked: $imageCount.'
+          : '$readyMessage No embedded images found.';
+      final nextTitle = _resolvedTitleForSelectedSource(
+        suggestedStudyFileTitle(fileNameHint),
+      );
+
       setState(() {
         _selectedFilePath = filePath;
-        _titleController.text = fileNameHint;
+        _selectedSourceFileName = fileNameHint;
+        _titleController.text = nextTitle;
         _textController.text = extracted;
+        _extractedImages = extractedImages;
         _isExtracting = false;
         _preparedPreview = null;
         _previewReviewed = false;
         _availableQuizTypeCounts = const <QuizType, int>{};
-        _setupStatus = _usesOfflineExtraction
-            ? 'File ready. Offline mode will use the exact text.'
-            : 'File ready. Generate quiz questions to continue.';
+        _setupStatus = statusWithImages;
       });
+      _syncInputReadiness(notifyWizardUi: true);
       ModernToast.show(
         context,
-        message: 'File extracted successfully. Content is ready to use.',
+        message: imageCount > 0
+            ? 'File extracted successfully with $imageCount embedded image${imageCount == 1 ? '' : 's'}.'
+            : 'File extracted successfully. No embedded images found in this file.',
         type: ToastType.success,
         duration: const Duration(milliseconds: 2200),
       );
@@ -1880,7 +2914,9 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
 
   Future<bool> _generate({bool guidedStep = false}) async {
     final hadReviewedPreview = _previewReviewed;
-    final previewReady = await _ensurePreviewReviewed();
+    final previewReady = hadReviewedPreview
+        ? true
+        : await _ensurePreviewReviewed();
     if (!previewReady) {
       return false;
     }
@@ -1900,29 +2936,28 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
       return false;
     }
 
-    if (!previewLooksReadyForGeneration(_preparedPreview)) {
-      if (mounted) {
-        setState(() {
-          _setupStatus = QuizGenerationFeedbackService.weakContentStatus;
-        });
-        ModernToast.show(
-          context,
-          message: QuizGenerationFeedbackService.weakContentMessage,
-          type: ToastType.error,
-          duration: const Duration(milliseconds: 3200),
-        );
-      }
-      return false;
+    if (!previewLooksReadyForGeneration(_preparedPreview) && mounted) {
+      setState(() {
+        _setupStatus =
+            'Preview confidence is low. Trying generation with your reviewed content...';
+      });
+      ModernToast.show(
+        context,
+        message:
+            'Preview confidence is low. LockIn will still try to generate from your reviewed content.',
+        type: ToastType.info,
+        duration: const Duration(milliseconds: 2800),
+      );
     }
 
-    final accessGranted = await _requireQuizActionAccess(
+    final accessGranted = await _requestQuizActionAccess(
       QuizAdAction.generateQuiz,
     );
     if (!accessGranted) {
       return false;
     }
 
-    await _refreshGenerationEnvironment();
+    unawaited(_refreshGenerationEnvironment());
 
     final title = _titleController.text.trim();
     final text = _textController.text;
@@ -1946,24 +2981,57 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
       }
       return false;
     }
-    final requestedQuizTypes = _selectedQuizTypes
+    var requestedQuizTypes = _selectedQuizTypes
         .where((type) => _countForQuizType(type) > 0)
         .toSet();
-    if (requestedQuizTypes.isEmpty) {
+    if (requestedQuizTypes.isEmpty && _selectedQuizTypes.isNotEmpty) {
+      requestedQuizTypes = Set<QuizType>.from(_selectedQuizTypes);
+    }
+
+    final requestedTypeCounts = <QuizType, int>{
+      for (final type in requestedQuizTypes)
+        type: _countForQuizType(type) > 0 ? _countForQuizType(type) : 2,
+    };
+
+    if (requestedQuizTypes.isEmpty || requestedTypeCounts.isEmpty) {
       if (mounted) {
         ModernToast.show(
           context,
-          message:
-              'No reliable quiz items are ready for the selected quiz types yet. Review the content or choose different quiz types.',
+          message: 'Select at least one quiz type.',
           type: ToastType.warning,
         );
       }
       return false;
     }
 
+    final generatedSourceFile = _resolveGeneratedSourceFileName(title: title);
+    final generatedSourceType = _resolveGeneratedSourceFileType(
+      sourceFileName: generatedSourceFile,
+    );
+    final previousGeneratedSourceFile = _findStudyFileByName(
+      generatedSourceFile,
+    );
+    final optimisticImagesSnapshot = List<ExtractedImageModel>.from(
+      _extractedImages,
+    );
+    var insertedOptimisticPlaceholder = false;
+    var generationCompleted = false;
+
+    void rollbackOptimisticPlaceholderIfNeeded() {
+      if (generationCompleted || !insertedOptimisticPlaceholder) {
+        return;
+      }
+      _rollbackGeneratedQuizSetPlaceholder(
+        sourceFileName: generatedSourceFile,
+        previousFile: previousGeneratedSourceFile,
+      );
+      insertedOptimisticPlaceholder = false;
+    }
+
     try {
       setState(() {
         _isGenerating = true;
+        _activeGeneratingSourceFileName = generatedSourceFile;
         _setupStatus = _usesOfflineExtraction
             ? 'Generating questions from exact text...'
             : 'Generating quiz questions...';
@@ -1975,22 +3043,30 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
             : 'Generating quiz questions...',
         type: ToastType.info,
       );
+
+      _insertGeneratedQuizSetPlaceholder(
+        sourceFileName: generatedSourceFile,
+        extractedText: text,
+        extractedImages: optimisticImagesSnapshot,
+      );
+      insertedOptimisticPlaceholder = true;
+
       final result = await _service.createQuestionsAndSaveWithConfig(
         config: QuizGenerationConfig(
           title: title,
           rawNoteText: text,
           filePath: _selectedFilePath,
+          sourceFileNameOverride: generatedSourceFile,
+          sourceFileTypeOverride: generatedSourceType,
           difficulty: _difficulty,
           exactMode: _exactMode,
           aiOnlyMode: _aiOnlyMode,
           quizTypes: requestedQuizTypes,
-          questionCountByType: {
-            for (final type in requestedQuizTypes)
-              type: _countForQuizType(type),
-          },
+          questionCountByType: requestedTypeCounts,
           preparedPreview: _preparedPreview,
         ),
       );
+      generationCompleted = true;
 
       if (!mounted) {
         return false;
@@ -1998,13 +3074,13 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
 
       ModernToast.show(
         context,
-        message: 'Generated ${result.questionCount} questions.',
+        message:
+            'Quiz created successfully. Generated ${result.questionCount} questions.',
         type: ToastType.success,
       );
-      final generatedSourceFile = _extractFileName(_selectedFilePath);
-      final requestedTypeCounts = {
-        for (final type in requestedQuizTypes) type: _countForQuizType(type),
-      };
+      final generatedImagesSnapshot = List<ExtractedImageModel>.from(
+        _extractedImages,
+      );
       setState(() {
         _setupStatus = result.execution.usesOfflineExtraction
             ? 'Offline quiz generated from the reviewed structure.'
@@ -2013,18 +3089,38 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
         _previewReviewed = false;
         _availableQuizTypeCounts = const <QuizType, int>{};
         _selectedFilePath = null;
+        _selectedSourceFileName = null;
+        _extractedImages = const <ExtractedImageModel>[];
       });
+      _insertGeneratedQuizSetPlaceholder(
+        sourceFileName: generatedSourceFile,
+        extractedText: result.extractedText,
+        extractedImages: generatedImagesSnapshot,
+      );
+      if (mounted) {
+        setState(() {
+          _setupStatus = 'Saving quiz and updating Upload list...';
+        });
+      }
       _titleController.clear();
+      _lastAutoSuggestedTitle = '';
       _textController.clear();
       await _runGenerationSuccessFollowUps(
         result: result,
         requestedQuizTypes: requestedQuizTypes,
         requestedTypeCounts: requestedTypeCounts,
         sourceFileName: generatedSourceFile,
+        extractedImages: generatedImagesSnapshot,
         guidedStep: guidedStep,
       );
+      if (mounted) {
+        setState(() {
+          _setupStatus = 'Quiz ready. It is now visible in Upload.';
+        });
+      }
       return true;
     } on StateError catch (e) {
+      rollbackOptimisticPlaceholderIfNeeded();
       if (!mounted) {
         return false;
       }
@@ -2038,6 +3134,7 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
         duration: const Duration(milliseconds: 3200),
       );
     } on PlatformException catch (e, stackTrace) {
+      rollbackOptimisticPlaceholderIfNeeded();
       await _logUnexpectedGenerationFailure(
         stage: 'generate_platform_exception',
         error: e,
@@ -2059,6 +3156,7 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
         duration: const Duration(milliseconds: 3200),
       );
     } catch (e, stackTrace) {
+      rollbackOptimisticPlaceholderIfNeeded();
       await _logUnexpectedGenerationFailure(
         stage: 'generate_unexpected_exception',
         error: e,
@@ -2081,7 +3179,10 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
       );
     } finally {
       if (mounted) {
-        setState(() => _isGenerating = false);
+        setState(() {
+          _isGenerating = false;
+          _activeGeneratingSourceFileName = null;
+        });
       }
     }
     return false;
@@ -2092,6 +3193,7 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
     required Set<QuizType> requestedQuizTypes,
     required Map<QuizType, int> requestedTypeCounts,
     required String? sourceFileName,
+    required List<ExtractedImageModel> extractedImages,
     required bool guidedStep,
   }) async {
     final syncPayload = {
@@ -2122,10 +3224,56 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
       'preview_average_confidence': result.preview.averageConfidence,
       'preview_enabled_item_count': result.preview.enabledItems.length,
       'preview_group_count': result.preview.groups.length,
+      'extracted_image_count': extractedImages.length,
       'created_at': DateTime.now().toIso8601String(),
     };
 
-    final steps = <String, Future<void> Function()>{
+    // Keep the UI responsive: refresh visible Upload data first.
+    await QuizGenerationFollowUpService.runSteps(
+      steps: {'reload_files': _loadFiles},
+      onStepError: (step, error, stackTrace) => _logUnexpectedGenerationFailure(
+        stage: 'post_generation_$step',
+        error: error,
+        stackTrace: stackTrace,
+      ),
+    );
+
+    if (guidedStep && mounted) {
+      setState(() {
+        _guidedCompleted = true;
+      });
+    }
+
+    try {
+      await AchievementService.instance.recordQuizSetCreated(
+        selectedQuizTypeCount: requestedQuizTypes.length,
+      );
+      if (mounted) {
+        unawaited(
+          AchievementUnlockFeedbackService.checkAndNotify(
+            context,
+            trigger: 'quiz_set_created',
+          ),
+        );
+      }
+    } catch (error, stackTrace) {
+      await _logUnexpectedGenerationFailure(
+        stage: 'post_generation_record_achievement',
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+
+    // Run non-critical follow-up work in the background.
+    final deferredSteps = <String, Future<void> Function()>{
+      if (sourceFileName != null && sourceFileName.trim().isNotEmpty)
+        'persist_extracted_images': () => _persistExtractedImagesForSourceFile(
+          sourceFileName: sourceFileName,
+          extractedText: result.extractedText,
+          extractedImages: extractedImages,
+        ),
+      if (sourceFileName != null && sourceFileName.trim().isNotEmpty)
+        'reload_files_after_image_persist': _loadFiles,
       'mark_generated': OnboardingService.markGenerated,
       if (sourceFileName != null && sourceFileName.trim().isNotEmpty)
         'save_source_file_quiz_set_config': () =>
@@ -2140,39 +3288,145 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
         action: 'create',
         payload: syncPayload,
       ),
-      'reload_files': _loadFiles,
       'reload_weak_topics': _loadWeakTopics,
-      if (mounted)
+      if (mounted && (ModalRoute.of(context)?.isCurrent ?? false))
         'show_generation_report': () => _showGenerationReportCard(result),
-      if (guidedStep && widget.onGuidedGenerateComplete != null)
-        'guided_generate_complete': widget.onGuidedGenerateComplete!,
     };
 
-    await QuizGenerationFollowUpService.runSteps(
-      steps: steps,
-      onStepError: (step, error, stackTrace) => _logUnexpectedGenerationFailure(
-        stage: 'post_generation_$step',
-        error: error,
-        stackTrace: stackTrace,
-      ),
-    );
-
-    if (guidedStep && mounted) {
-      setState(() {
-        _guidedCompleted = true;
-      });
-      await QuizGenerationFollowUpService.runSteps(
-        steps: {
-          'guided_completion_notifications': _showGuidedCompletionNotifications,
-        },
+    unawaited(
+      QuizGenerationFollowUpService.runSteps(
+        steps: deferredSteps,
         onStepError: (step, error, stackTrace) =>
             _logUnexpectedGenerationFailure(
               stage: 'post_generation_$step',
               error: error,
               stackTrace: stackTrace,
             ),
-      );
+      ),
+    );
+  }
+
+  StudyFileModel? _findStudyFileByName(String? sourceFileName) {
+    final normalized = sourceFileName?.trim().toLowerCase() ?? '';
+    if (normalized.isEmpty) {
+      return null;
     }
+    for (final file in _files) {
+      if (file.fileName.trim().toLowerCase() == normalized) {
+        return file;
+      }
+    }
+    return null;
+  }
+
+  void _rollbackGeneratedQuizSetPlaceholder({
+    required String? sourceFileName,
+    required StudyFileModel? previousFile,
+  }) {
+    if (!mounted) {
+      return;
+    }
+    final normalized = sourceFileName?.trim().toLowerCase() ?? '';
+    if (normalized.isEmpty) {
+      return;
+    }
+
+    setState(() {
+      final next = List<StudyFileModel>.from(_files, growable: true)
+        ..removeWhere(
+          (file) => file.fileName.trim().toLowerCase() == normalized,
+        );
+      if (previousFile != null) {
+        next.insert(0, previousFile);
+      }
+      _files = next;
+    });
+  }
+
+  void _insertGeneratedQuizSetPlaceholder({
+    required String? sourceFileName,
+    required String extractedText,
+    required List<ExtractedImageModel> extractedImages,
+  }) {
+    if (!mounted) {
+      return;
+    }
+    final normalizedFileName = sourceFileName?.trim() ?? '';
+    if (normalizedFileName.isEmpty) {
+      return;
+    }
+
+    final normalizedNameLower = normalizedFileName.toLowerCase();
+    final existingIndex = _files.indexWhere(
+      (file) => file.fileName.trim().toLowerCase() == normalizedNameLower,
+    );
+
+    final inferredType = _normalizeUploadExtension(
+      _extractExtension(normalizedFileName),
+    );
+    final resolvedType = inferredType.isEmpty
+        ? (existingIndex >= 0 ? _files[existingIndex].fileType : 'manual')
+        : inferredType;
+    final existing = existingIndex >= 0 ? _files[existingIndex] : null;
+    final updated = StudyFileModel(
+      id: existing?.id,
+      fileName: normalizedFileName,
+      fileType: resolvedType,
+      extractedText: extractedText,
+      extractedImages: extractedImages,
+      createdAt: existing?.createdAt ?? DateTime.now(),
+    );
+
+    setState(() {
+      final next = List<StudyFileModel>.from(_files, growable: true);
+      if (existingIndex >= 0) {
+        next.removeAt(existingIndex);
+      }
+      next.insert(0, updated);
+      _files = next;
+    });
+  }
+
+  Future<void> _persistExtractedImagesForSourceFile({
+    required String sourceFileName,
+    required String extractedText,
+    required List<ExtractedImageModel> extractedImages,
+  }) async {
+    final normalizedFileName = sourceFileName.trim();
+    if (normalizedFileName.isEmpty) {
+      return;
+    }
+
+    final normalizedImages = extractedImages
+        .where((image) => image.path.trim().isNotEmpty)
+        .map((image) => image.copyWith(sourceFileName: normalizedFileName))
+        .toList(growable: false);
+
+    StudyFileModel? existingFile;
+    for (final file in _files) {
+      if (file.fileName.trim().toLowerCase() ==
+          normalizedFileName.toLowerCase()) {
+        existingFile = file;
+        break;
+      }
+    }
+
+    final inferredType = _normalizeUploadExtension(
+      _extractExtension(normalizedFileName),
+    );
+    final resolvedFileType = (existingFile?.fileType.trim().isNotEmpty ?? false)
+        ? existingFile!.fileType
+        : (inferredType.isNotEmpty ? inferredType : 'manual');
+
+    await _db.insertStudyFile(
+      StudyFileModel(
+        fileName: normalizedFileName,
+        fileType: resolvedFileType,
+        extractedText: extractedText,
+        extractedImages: normalizedImages,
+        createdAt: existingFile?.createdAt ?? DateTime.now(),
+      ),
+    );
   }
 
   Future<void> _logUnexpectedGenerationFailure({
@@ -2358,16 +3612,20 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
   }
 
   bool _isCurrentCreateStepReady() {
+    final hasTitle =
+        _titleInputReady || _hasValidTitleInput(_titleController.text);
+    final hasSource =
+        _sourceInputReady || _hasUsableSourceText(_textController.text);
     switch (_createQuizStep) {
       case _createStepTitle:
-        return _titleInputReady;
+        return hasTitle;
       case _createStepDifficulty:
         return true;
       case _createStepQuizType:
         return _selectedQuizTypes.isNotEmpty;
       case _createStepContent:
-        return _titleInputReady &&
-            _sourceInputReady &&
+        return hasTitle &&
+            hasSource &&
             (!_previewReviewed || _selectedQuizTypes.isNotEmpty);
       default:
         return false;
@@ -2375,11 +3633,14 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
   }
 
   Future<bool> _nextCreateQuizStep() async {
+    _syncInputReadiness(notifyWizardUi: true);
+
     if (!_isCurrentCreateStepReady()) {
       return false;
     }
 
     if (_createQuizStep < _createStepContent) {
+      var movedToContentStep = false;
       setState(() {
         _createQuizStep += 1;
         if (_createQuizStep == _createStepDifficulty) {
@@ -2387,26 +3648,21 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
         } else if (_createQuizStep == _createStepQuizType) {
           _setupStatus = 'Step 3: Select one or more quiz types.';
         } else if (_createQuizStep == _createStepContent) {
+          movedToContentStep = true;
           _setupStatus = _usesOfflineExtraction
               ? 'Step 4: Extract content, review exact lines, then generate the offline quiz.'
               : 'Step 4: Upload, review, and generate.';
         }
       });
+      _syncInputReadiness(notifyWizardUi: true);
+      if (movedToContentStep) {
+        _resetCreateWizardScrollPosition();
+      }
       return false;
     }
 
     if (!_previewReviewed) {
       await _ensurePreviewReviewed();
-      return false;
-    }
-
-    if (!_selectedQuizTypes.any((type) => _countForQuizType(type) > 0)) {
-      ModernToast.show(
-        context,
-        message:
-            'No reliable quiz items are ready for the selected quiz types yet. Review the content or choose different quiz types.',
-        type: ToastType.warning,
-      );
       return false;
     }
 
@@ -2459,6 +3715,9 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
       return;
     }
 
+    _ensureTitleFromSelectedFile();
+    _syncInputReadiness(notifyWizardUi: true);
+
     final previousSelectedQuizTypes = Set<QuizType>.from(_selectedQuizTypes);
     final previousQuizTypeQuestionCounts = Map<QuizType, int>.from(
       _quizTypeQuestionCounts,
@@ -2470,147 +3729,199 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
       _selectedQuizTypes = <QuizType>{};
       _quizTypeQuestionCounts.clear();
       _focusedQuizTypeExample = null;
+      _preparedPreview = null;
+      _previewReviewed = false;
+      _availableQuizTypeCounts = const <QuizType, int>{};
       _createQuizStep = _createStepTitle;
       _setupStatus = 'Step 1: Enter your quiz title.';
     });
 
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (wizardContext) {
-          return StatefulBuilder(
-            builder: (wizardContext, setWizardState) {
-              final theme = Theme.of(wizardContext);
-              final media = MediaQuery.of(wizardContext);
-              final editorHeight = media.size.height < 760 ? 170.0 : 220.0;
-              final isFinalStep = _createQuizStep == _createStepContent;
-              final stepLabel = _createQuizStep == _createStepTitle
-                  ? 'Step 1 of 4: Title'
-                  : _createQuizStep == _createStepDifficulty
-                  ? 'Step 2 of 4: Difficulty'
-                  : _createQuizStep == _createStepQuizType
-                  ? 'Step 3 of 4: Quiz Type'
-                  : (_usesOfflineExtraction
-                        ? 'Step 4 of 4: Extract and Build'
-                        : 'Step 4 of 4: Extract and Generate');
+    try {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (wizardContext) {
+            return StatefulBuilder(
+              builder: (wizardContext, setWizardState) {
+                _refreshCreateQuizWizardUi = () {
+                  if (wizardContext.mounted) {
+                    setWizardState(() {});
+                  }
+                };
+                final theme = Theme.of(wizardContext);
+                final media = MediaQuery.of(wizardContext);
+                final keyboardInset = media.viewInsets.bottom;
+                final keyboardVisible = keyboardInset > 0;
+                final isFinalStep = _createQuizStep == _createStepContent;
+                final editingSourceText =
+                    isFinalStep && _extractedTextFocusNode.hasFocus;
+                final collapseActionRow = keyboardVisible && editingSourceText;
+                final editorHeight = collapseActionRow
+                    ? 150.0
+                    : (keyboardVisible
+                          ? 170.0
+                          : (media.size.height < 760 ? 170.0 : 220.0));
+                final stepLabel = _createQuizStep == _createStepTitle
+                    ? 'Step 1 of 4: Title'
+                    : _createQuizStep == _createStepDifficulty
+                    ? 'Step 2 of 4: Difficulty'
+                    : _createQuizStep == _createStepQuizType
+                    ? 'Step 3 of 4: Quiz Type'
+                    : (_usesOfflineExtraction
+                          ? 'Step 4 of 4: Extract and Build'
+                          : 'Step 4 of 4: Extract and Generate');
 
-              Future<void> goNext() async {
-                final shouldClose = await _nextCreateQuizStep();
-                if (!wizardContext.mounted) {
-                  return;
+                Future<void> goNext() async {
+                  final shouldClose = await _nextCreateQuizStep();
+                  if (!wizardContext.mounted) {
+                    return;
+                  }
+                  if (shouldClose) {
+                    generatedQuiz = true;
+                    Navigator.of(wizardContext).pop();
+                    return;
+                  }
+                  setWizardState(() {});
                 }
-                if (shouldClose) {
-                  generatedQuiz = true;
-                  Navigator.of(wizardContext).pop();
-                  return;
-                }
-                setWizardState(() {});
-              }
 
-              void goBack() {
-                if (_createQuizStep == _createStepTitle) {
-                  Navigator.of(wizardContext).pop();
-                  return;
+                void goBack() {
+                  if (_createQuizStep == _createStepTitle) {
+                    Navigator.of(wizardContext).pop();
+                    return;
+                  }
+                  _previousCreateQuizStep();
+                  setWizardState(() {});
                 }
-                _previousCreateQuizStep();
-                setWizardState(() {});
-              }
 
-              return Scaffold(
-                appBar: AppBar(title: const Text('Create a Quiz')),
-                body: SafeArea(
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        _buildJourneyCard(
-                          theme,
-                          title: stepLabel,
-                          subtitle: _setupStatus,
-                          progress: _normalizedCreateFlowProgress(),
-                          icon: isFinalStep
-                              ? Icons.auto_awesome_rounded
-                              : Icons.extension_rounded,
-                          accentColor: theme.colorScheme.primary,
-                        ),
-                        const SizedBox(height: 10),
-                        Expanded(
-                          child: AppSectionCard(
-                            accentColor: theme.colorScheme.primary,
-                            child: SingleChildScrollView(
-                              child: _buildCreateQuizStepContent(
-                                theme,
-                                editorHeight,
-                                onUiChanged: () {
-                                  if (wizardContext.mounted) {
-                                    setWizardState(() {});
-                                  }
-                                },
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        Row(
+                return Scaffold(
+                  appBar: AppBar(title: const Text('Create a Quiz')),
+                  body: SafeArea(
+                    child: AnimatedPadding(
+                      duration: const Duration(milliseconds: 180),
+                      curve: Curves.easeOut,
+                      padding: EdgeInsets.only(bottom: keyboardVisible ? 4 : 0),
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
+                            if (!(keyboardVisible && isFinalStep)) ...[
+                              _buildJourneyCard(
+                                theme,
+                                title: stepLabel,
+                                subtitle: _setupStatus,
+                                progress: _normalizedCreateFlowProgress(),
+                                icon: isFinalStep
+                                    ? Icons.auto_awesome_rounded
+                                    : Icons.extension_rounded,
+                                accentColor: theme.colorScheme.primary,
+                              ),
+                              const SizedBox(height: 10),
+                            ],
                             Expanded(
-                              child: OutlinedButton(
-                                onPressed:
-                                    (_isExtracting ||
-                                        _isGenerating ||
-                                        _isActionGateBusy)
-                                    ? null
-                                    : goBack,
-                                style: OutlinedButton.styleFrom(
-                                  minimumSize: const Size(0, _buttonHeight),
-                                ),
-                                child: Text(
-                                  _createQuizStep == _createStepTitle
-                                      ? 'Back'
-                                      : 'Previous',
+                              child: AppSectionCard(
+                                accentColor: theme.colorScheme.primary,
+                                child: SingleChildScrollView(
+                                  controller: _createQuizWizardScrollController,
+                                  keyboardDismissBehavior:
+                                      ScrollViewKeyboardDismissBehavior.onDrag,
+                                  padding: EdgeInsets.only(
+                                    bottom: keyboardInset + 16,
+                                  ),
+                                  child: _buildCreateQuizStepContent(
+                                    theme,
+                                    editorHeight,
+                                    onUiChanged: () {
+                                      if (wizardContext.mounted) {
+                                        setWizardState(() {});
+                                      }
+                                    },
+                                  ),
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: FilledButton.icon(
-                                onPressed:
-                                    (_isExtracting ||
-                                        _isGenerating ||
-                                        _isActionGateBusy ||
-                                        !_isCurrentCreateStepReady())
-                                    ? null
-                                    : goNext,
-                                icon: Icon(
-                                  isFinalStep
-                                      ? (_previewReviewed
-                                            ? Icons.auto_awesome_rounded
-                                            : Icons.remove_red_eye_outlined)
-                                      : Icons.arrow_forward_rounded,
-                                ),
-                                label: Text(
-                                  isFinalStep ? _generateButtonLabel() : 'Next',
-                                ),
-                                style: FilledButton.styleFrom(
-                                  minimumSize: const Size(0, _buttonHeight),
-                                ),
+                            if (!collapseActionRow) ...[
+                              SizedBox(height: keyboardVisible ? 6 : 10),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: OutlinedButton(
+                                      onPressed:
+                                          (_isExtracting ||
+                                              _isGenerating ||
+                                              _isActionGateBusy)
+                                          ? null
+                                          : goBack,
+                                      style: OutlinedButton.styleFrom(
+                                        minimumSize: const Size(
+                                          0,
+                                          _buttonHeight,
+                                        ),
+                                      ),
+                                      child: Text(
+                                        _createQuizStep == _createStepTitle
+                                            ? 'Back'
+                                            : 'Previous',
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: FilledButton.icon(
+                                      onPressed:
+                                          (_isExtracting ||
+                                              _isGenerating ||
+                                              _isActionGateBusy ||
+                                              !_isCurrentCreateStepReady())
+                                          ? null
+                                          : goNext,
+                                      icon: Icon(
+                                        isFinalStep
+                                            ? (_previewReviewed
+                                                  ? Icons.auto_awesome_rounded
+                                                  : Icons
+                                                        .remove_red_eye_outlined)
+                                            : Icons.arrow_forward_rounded,
+                                      ),
+                                      label: Text(
+                                        isFinalStep
+                                            ? _generateButtonLabel()
+                                            : 'Next',
+                                      ),
+                                      style: FilledButton.styleFrom(
+                                        minimumSize: const Size(
+                                          0,
+                                          _buttonHeight,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
-                            ),
+                            ],
                           ],
                         ),
-                      ],
+                      ),
                     ),
                   ),
-                ),
-              );
-            },
-          );
-        },
-      ),
-    );
+                );
+              },
+            );
+          },
+        ),
+      );
+    } finally {
+      _refreshCreateQuizWizardUi = null;
+    }
 
-    if (generatedQuiz && mounted && !widget.guidedMode) {
-      widget.onQuizCreated?.call();
+    if (generatedQuiz && mounted) {
+      await _showPostCreationNextStepDialog(guidedMode: widget.guidedMode);
+      if (!mounted) {
+        return;
+      }
+      if (widget.guidedMode) {
+        await widget.onGuidedGenerateComplete?.call();
+        widget.onQuizCreated?.call();
+      }
     }
 
     if (!generatedQuiz && mounted) {
@@ -2690,48 +4001,6 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
     );
   }
 
-  Widget _buildSourceFileQuizSetsList(ThemeData theme, double listHeight) {
-    return AppSectionCard(
-      accentColor: theme.colorScheme.primary,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          AppSectionHeader(
-            eyebrow: 'Saved quiz banks',
-            title: 'Source file quiz sets',
-            description: 'Open and manage saved quiz sets.',
-            icon: Icons.folder_copy_rounded,
-            accentColor: theme.colorScheme.primary,
-            trailing: AppMetricPill(
-              label: 'Files',
-              value: '${_files.length}',
-              accentColor: theme.colorScheme.primary,
-            ),
-          ),
-          const SizedBox(height: 12),
-          SizedBox(
-            height: listHeight,
-            child: _files.isEmpty
-                ? AppEmptyStateCard(
-                    icon: Icons.upload_file_rounded,
-                    title: 'No source files yet',
-                    message: 'Create a quiz set to build your study library.',
-                  )
-                : ListView.builder(
-                    keyboardDismissBehavior:
-                        ScrollViewKeyboardDismissBehavior.onDrag,
-                    itemCount: _files.length,
-                    itemBuilder: (context, index) {
-                      final file = _files[index];
-                      return _buildSourceFileQuizSetTile(file);
-                    },
-                  ),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _buildQuizTypeSelectionContent(
     ThemeData theme, {
     required bool guidedExperience,
@@ -2755,23 +4024,51 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
           ),
         Text('Quiz types (single or mixed)', style: theme.textTheme.labelLarge),
         const SizedBox(height: 8),
-        Wrap(
-          spacing: 10,
-          runSpacing: 10,
-          children: studyQuizTypes().map((type) {
-            final selected = _selectedQuizTypes.contains(type);
-            return _QuizTypeOptionTile(
-              label: type.label,
-              icon: _quizTypeIcon(type),
-              selected: selected,
-              guided: guidedExperience,
-              onTap: () => _toggleQuizTypeSelection(
-                type,
-                !selected,
-                onUiChanged: onUiChanged,
+        LayoutBuilder(
+          builder: (context, constraints) {
+            const spacing = 10.0;
+            const safeEdgeInset = 2.0;
+
+            final maxWidth = constraints.maxWidth;
+            final columns = maxWidth >= 900 ? 3 : (maxWidth >= 480 ? 2 : 1);
+            final safeContentWidth = (maxWidth - (safeEdgeInset * 2)).clamp(
+              140.0,
+              maxWidth,
+            );
+            final totalSpacing = spacing * (columns - 1);
+            final tileWidth = (safeContentWidth - totalSpacing) / columns;
+
+            return Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: safeEdgeInset,
+                vertical: 2,
+              ),
+              child: Wrap(
+                spacing: spacing,
+                runSpacing: spacing,
+                children: studyQuizTypes()
+                    .map((type) {
+                      final selected = _selectedQuizTypes.contains(type);
+                      return SizedBox(
+                        width: tileWidth,
+                        child: _QuizTypeOptionTile(
+                          key: ValueKey<String>('create-quiz-type-${type.id}'),
+                          label: type.label,
+                          icon: _quizTypeIcon(type),
+                          selected: selected,
+                          guided: guidedExperience,
+                          onTap: () => _toggleQuizTypeSelection(
+                            type,
+                            !selected,
+                            onUiChanged: onUiChanged,
+                          ),
+                        ),
+                      );
+                    })
+                    .toList(growable: false),
               ),
             );
-          }).toList(),
+          },
         ),
         const SizedBox(height: 12),
         AnimatedSwitcher(
@@ -2804,6 +4101,15 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
     required bool guidedExperience,
     VoidCallback? onUiChanged,
   }) {
+    final pendingGeneratedFileName = _isGenerating
+        ? ((_activeGeneratingSourceFileName?.trim().isNotEmpty ?? false)
+              ? _activeGeneratingSourceFileName!.trim()
+              : (_resolveGeneratedSourceFileName(
+                      title: _titleController.text.trim(),
+                    )?.trim() ??
+                    ''))
+        : '';
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -2836,6 +4142,19 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
         ),
         const SizedBox(height: 10),
         _buildPreviewCard(theme),
+        if (pendingGeneratedFileName.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          AppInfoBanner(
+            icon: Icons.save_alt_rounded,
+            title: 'Saving to Upload',
+            message: pendingGeneratedFileName,
+            accentColor: theme.colorScheme.primary,
+          ),
+        ],
+        if (_selectedFilePath != null || _extractedImages.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          _buildExtractedImagesCard(theme),
+        ],
         const SizedBox(height: 10),
         Text(
           _usesOfflineExtraction
@@ -2845,11 +4164,14 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
         ),
         const SizedBox(height: 8),
         SizedBox(
+          key: _extractedTextFieldKey,
           height: editorHeight,
           child: TextField(
             controller: _textController,
+            focusNode: _extractedTextFocusNode,
             onChanged: (_) =>
                 _handleInteractiveInputChanged(onUiChanged: onUiChanged),
+            scrollPadding: const EdgeInsets.fromLTRB(20, 20, 20, 260),
             maxLines: null,
             expands: true,
             decoration: InputDecoration(
@@ -2979,18 +4301,41 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
     VoidCallback? onUiChanged,
   }) {
     if (_createQuizStep == _createStepTitle) {
+      final titleText = _titleController.text.trim();
+      final selectedFileName = _selectedSourceDisplayName()?.trim() ?? '';
+      final suggestedFileTitle = selectedFileName.isEmpty
+          ? ''
+          : suggestedStudyFileTitle(selectedFileName);
+      final displayTitle = titleText.isNotEmpty
+          ? titleText
+          : suggestedFileTitle;
+      final showTitlePreview = displayTitle.isNotEmpty;
       return _buildCreateStepShell(
         theme: theme,
         step: _createStepTitle,
-        child: TextField(
-          controller: _titleController,
-          onChanged: (_) =>
-              _handleInteractiveInputChanged(onUiChanged: onUiChanged),
-          decoration: const InputDecoration(
-            labelText: 'Study file title',
-            hintText: 'Example: Communication Basics Reviewer',
-            border: OutlineInputBorder(),
-          ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextField(
+              controller: _titleController,
+              onChanged: (_) =>
+                  _handleInteractiveInputChanged(onUiChanged: onUiChanged),
+              decoration: const InputDecoration(
+                labelText: 'Study file title',
+                hintText: 'Example: Communication Basics Reviewer',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            if (showTitlePreview) ...[
+              const SizedBox(height: 10),
+              AppInfoBanner(
+                icon: Icons.title_rounded,
+                title: 'Quiz set name preview',
+                message: displayTitle,
+                accentColor: theme.colorScheme.primary,
+              ),
+            ],
+          ],
         ),
       );
     }
@@ -3664,6 +5009,46 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
     return parts.isEmpty ? null : parts.last;
   }
 
+  String? _resolveGeneratedSourceFileName({required String title}) {
+    return resolveGeneratedStudyFileName(
+      title: title,
+      existingFileNames: _files.map((file) => file.fileName),
+    );
+  }
+
+  String _resolveGeneratedSourceFileType({required String? sourceFileName}) {
+    final extension = _normalizeUploadExtension(
+      _extractExtension(sourceFileName ?? ''),
+    );
+    if (extension == 'pdf') {
+      return 'pdf';
+    }
+    if (extension == 'doc' || extension == 'docx' || extension == 'docm') {
+      return 'docx';
+    }
+    if (extension == 'ppt' || extension == 'pptx' || extension == 'pptm') {
+      return 'pptx';
+    }
+    if (extension == 'txt' ||
+        extension == 'text' ||
+        extension == 'md' ||
+        extension == 'csv' ||
+        extension == 'json' ||
+        extension == 'yaml' ||
+        extension == 'yml' ||
+        extension == 'xml' ||
+        extension == 'html' ||
+        extension == 'htm' ||
+        extension == 'log' ||
+        extension == 'rtf' ||
+        extension == 'tsv' ||
+        extension == 'ini' ||
+        extension == 'cfg') {
+      return 'text';
+    }
+    return _selectedFilePath == null ? 'manual' : 'file';
+  }
+
   String _extractExtension(String fileNameOrPath) {
     final normalized = fileNameOrPath.replaceAll('\\', '/').trim();
     if (normalized.isEmpty) {
@@ -3708,7 +5093,10 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
   }
 
   String _buildFileNameHint(String rawName, String extension) {
-    final cleaned = rawName.trim().isEmpty ? 'uploaded_file' : rawName.trim();
+    final normalizedRawName = _extractFileName(rawName) ?? rawName;
+    final cleaned = normalizedRawName.trim().isEmpty
+        ? 'uploaded_file'
+        : normalizedRawName.trim();
     if (_extractExtension(cleaned).isNotEmpty || extension.isEmpty) {
       return cleaned;
     }
@@ -4046,6 +5434,7 @@ class _DifficultyChip extends StatelessWidget {
 
 class _QuizTypeOptionTile extends StatelessWidget {
   const _QuizTypeOptionTile({
+    super.key,
     required this.label,
     required this.icon,
     required this.selected,
@@ -4064,54 +5453,53 @@ class _QuizTypeOptionTile extends StatelessWidget {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final accent = guided ? colorScheme.primary : colorScheme.secondary;
-    return AnimatedScale(
-      duration: const Duration(milliseconds: 180),
-      curve: Curves.easeOut,
-      scale: selected ? 1.03 : 1,
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(18),
-          onTap: onTap,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 220),
-            curve: Curves.easeOutCubic,
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-            decoration: BoxDecoration(
-              color: selected
-                  ? accent.withValues(alpha: 0.14)
-                  : colorScheme.surfaceContainerHighest,
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(
-                color: selected ? accent : colorScheme.outlineVariant,
-                width: selected ? 1.5 : 1,
-              ),
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(18),
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+          constraints: const BoxConstraints(minHeight: 58),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: BoxDecoration(
+            color: selected
+                ? accent.withValues(alpha: 0.14)
+                : colorScheme.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: selected ? accent : colorScheme.outlineVariant,
+              width: selected ? 1.5 : 1,
             ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 34,
-                  height: 34,
-                  decoration: BoxDecoration(
-                    color: selected
-                        ? accent.withValues(alpha: 0.16)
-                        : Colors.white.withValues(alpha: 0.62),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  alignment: Alignment.center,
-                  child: Icon(icon, size: 18, color: accent),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: selected
+                      ? accent.withValues(alpha: 0.16)
+                      : Colors.white.withValues(alpha: 0.62),
+                  borderRadius: BorderRadius.circular(12),
                 ),
-                const SizedBox(width: 10),
-                Text(
+                alignment: Alignment.center,
+                child: Icon(icon, size: 18, color: accent),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
                   label,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.labelLarge?.copyWith(
                     color: selected ? accent : colorScheme.onSurface,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),

@@ -600,11 +600,15 @@ class StructuredCoverageReport {
     this.entries = const <StructuredCoverageEntry>[],
     this.topics = const <StructuredCoverageTopicSummary>[],
     this.skipReasons = const <String, int>{},
+    this.recordTypeCounts = const <String, int>{},
+    this.uncoveredUsefulCandidates = const <StructuredCoverageEntry>[],
   });
 
   final List<StructuredCoverageEntry> entries;
   final List<StructuredCoverageTopicSummary> topics;
   final Map<String, int> skipReasons;
+  final Map<String, int> recordTypeCounts;
+  final List<StructuredCoverageEntry> uncoveredUsefulCandidates;
 
   int get totalLineCount => entries.length;
 
@@ -626,6 +630,8 @@ class StructuredCoverageReport {
 
   int get coveredLineCount => parsedLineCount + groupedLineCount;
 
+  int get uncoveredUsefulCandidateCount => uncoveredUsefulCandidates.length;
+
   double get coverageRatio =>
       totalLineCount == 0 ? 0.0 : coveredLineCount / totalLineCount;
 
@@ -633,11 +639,16 @@ class StructuredCoverageReport {
     List<StructuredCoverageEntry>? entries,
     List<StructuredCoverageTopicSummary>? topics,
     Map<String, int>? skipReasons,
+    Map<String, int>? recordTypeCounts,
+    List<StructuredCoverageEntry>? uncoveredUsefulCandidates,
   }) {
     return StructuredCoverageReport(
       entries: entries ?? this.entries,
       topics: topics ?? this.topics,
       skipReasons: skipReasons ?? this.skipReasons,
+      recordTypeCounts: recordTypeCounts ?? this.recordTypeCounts,
+      uncoveredUsefulCandidates:
+          uncoveredUsefulCandidates ?? this.uncoveredUsefulCandidates,
     );
   }
 
@@ -646,6 +657,10 @@ class StructuredCoverageReport {
       'entries': entries.map((entry) => entry.toMap()).toList(growable: false),
       'topics': topics.map((topic) => topic.toMap()).toList(growable: false),
       'skip_reasons': skipReasons,
+      'record_type_counts': recordTypeCounts,
+      'uncovered_useful_candidates': uncoveredUsefulCandidates
+          .map((entry) => entry.toMap())
+          .toList(growable: false),
     };
   }
 
@@ -673,12 +688,34 @@ class StructuredCoverageReport {
               value is num ? value.toInt() : int.tryParse('$value') ?? 0,
             ),
           ),
+      recordTypeCounts:
+          ((map['record_type_counts'] as Map?) ?? const <Object?, Object?>{})
+              .map(
+                (key, value) => MapEntry(
+                  '$key',
+                  value is num ? value.toInt() : int.tryParse('$value') ?? 0,
+                ),
+              ),
+      uncoveredUsefulCandidates:
+          ((map['uncovered_useful_candidates'] as List?) ??
+                  const <Object?>[])
+              .whereType<Map>()
+              .map(
+                (entry) => StructuredCoverageEntry.fromMap(
+                  Map<String, Object?>.from(entry),
+                ),
+              )
+              .toList(growable: false),
     );
   }
 }
 
 enum StructuredRecordType {
   termDefinition,
+  conceptExplanation,
+  formulaExplanation,
+  variableMeaning,
+  theoremRuleStatement,
   questionAnswer,
   statementFact,
   categoryItems,
@@ -687,7 +724,7 @@ enum StructuredRecordType {
   compareContrast,
   causeEffect,
   acronymMeaning,
-  conceptExplanation,
+  exampleConcept,
   truthStatement,
   promptKeyPoints,
   matchingPairs,
@@ -698,6 +735,14 @@ extension StructuredRecordTypeX on StructuredRecordType {
     switch (this) {
       case StructuredRecordType.termDefinition:
         return 'term_definition';
+      case StructuredRecordType.conceptExplanation:
+        return 'concept_explanation';
+      case StructuredRecordType.formulaExplanation:
+        return 'formula_explanation';
+      case StructuredRecordType.variableMeaning:
+        return 'variable_meaning';
+      case StructuredRecordType.theoremRuleStatement:
+        return 'theorem_rule_statement';
       case StructuredRecordType.questionAnswer:
         return 'question_answer';
       case StructuredRecordType.statementFact:
@@ -714,12 +759,12 @@ extension StructuredRecordTypeX on StructuredRecordType {
         return 'cause_effect';
       case StructuredRecordType.acronymMeaning:
         return 'acronym_meaning';
-      case StructuredRecordType.conceptExplanation:
-        return 'concept_explanation';
+      case StructuredRecordType.exampleConcept:
+        return 'example_concept';
       case StructuredRecordType.truthStatement:
         return 'truth_statement';
       case StructuredRecordType.promptKeyPoints:
-        return 'prompt_key_points';
+        return 'prompt_keypoints';
       case StructuredRecordType.matchingPairs:
         return 'matching_pairs';
     }
@@ -729,6 +774,14 @@ extension StructuredRecordTypeX on StructuredRecordType {
     switch (this) {
       case StructuredRecordType.termDefinition:
         return 'Term / Definition';
+      case StructuredRecordType.conceptExplanation:
+        return 'Concept / Explanation';
+      case StructuredRecordType.formulaExplanation:
+        return 'Formula / Explanation';
+      case StructuredRecordType.variableMeaning:
+        return 'Variable / Meaning';
+      case StructuredRecordType.theoremRuleStatement:
+        return 'Theorem / Rule';
       case StructuredRecordType.questionAnswer:
         return 'Question / Answer';
       case StructuredRecordType.statementFact:
@@ -745,8 +798,8 @@ extension StructuredRecordTypeX on StructuredRecordType {
         return 'Cause / Effect';
       case StructuredRecordType.acronymMeaning:
         return 'Acronym / Meaning';
-      case StructuredRecordType.conceptExplanation:
-        return 'Concept / Explanation';
+      case StructuredRecordType.exampleConcept:
+        return 'Example / Concept';
       case StructuredRecordType.truthStatement:
         return 'Truth Statement';
       case StructuredRecordType.promptKeyPoints:
@@ -764,6 +817,30 @@ extension StructuredRecordTypeX on StructuredRecordType {
           QuizType.flashcard,
           QuizType.fillInTheBlanks,
           QuizType.multipleChoice,
+        ];
+      case StructuredRecordType.conceptExplanation:
+        return const <QuizType>[
+          QuizType.identification,
+          QuizType.flashcard,
+          QuizType.evaluation,
+        ];
+      case StructuredRecordType.formulaExplanation:
+        return const <QuizType>[
+          QuizType.identification,
+          QuizType.fillInTheBlanks,
+          QuizType.multipleChoice,
+        ];
+      case StructuredRecordType.variableMeaning:
+        return const <QuizType>[
+          QuizType.matching,
+          QuizType.identification,
+          QuizType.fillInTheBlanks,
+        ];
+      case StructuredRecordType.theoremRuleStatement:
+        return const <QuizType>[
+          QuizType.trueFalse,
+          QuizType.fillInTheBlanks,
+          QuizType.identification,
         ];
       case StructuredRecordType.questionAnswer:
         return const <QuizType>[
@@ -815,13 +892,11 @@ extension StructuredRecordTypeX on StructuredRecordType {
           QuizType.identification,
           QuizType.flashcard,
         ];
-      case StructuredRecordType.conceptExplanation:
+      case StructuredRecordType.exampleConcept:
         return const <QuizType>[
-          QuizType.identification,
-          QuizType.flashcard,
-          QuizType.fillInTheBlanks,
+          QuizType.matching,
           QuizType.multipleChoice,
-          QuizType.evaluation,
+          QuizType.identification,
         ];
       case StructuredRecordType.truthStatement:
         return const <QuizType>[
@@ -830,12 +905,10 @@ extension StructuredRecordTypeX on StructuredRecordType {
       case StructuredRecordType.promptKeyPoints:
         return const <QuizType>[
           QuizType.evaluation,
-          QuizType.flashcard,
         ];
       case StructuredRecordType.matchingPairs:
         return const <QuizType>[
           QuizType.matching,
-          QuizType.multipleChoice,
         ];
     }
   }
@@ -844,9 +917,11 @@ extension StructuredRecordTypeX on StructuredRecordType {
     final normalized = value.trim().toLowerCase();
     switch (normalized) {
       case 'concept_example':
-        return StructuredRecordType.conceptExplanation;
+        return StructuredRecordType.exampleConcept;
       case 'statement_truth':
-        return StructuredRecordType.statementFact;
+        return StructuredRecordType.truthStatement;
+      case 'prompt_key_points':
+        return StructuredRecordType.promptKeyPoints;
     }
     for (final type in StructuredRecordType.values) {
       if (type.id == normalized) {

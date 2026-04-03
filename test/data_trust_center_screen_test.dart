@@ -69,4 +69,53 @@ void main() {
       Brightness.dark,
     );
   });
+
+  testWidgets('export and portability section is removed', (tester) async {
+    await tester.pumpWidget(
+      AnimatedBuilder(
+        animation: ThemeModeService.instance,
+        builder: (context, _) {
+          return MaterialApp(
+            theme: AppTheme.lightTheme,
+            darkTheme: AppTheme.darkTheme,
+            themeMode: ThemeModeService.instance.themeMode,
+            home: const DataTrustCenterScreen(),
+          );
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Export & Portability'), findsNothing);
+    expect(find.text('Export stats and notes (JSON)'), findsNothing);
+    expect(find.text('Import notes backup (JSON)'), findsNothing);
+    expect(find.text('Export quiz pack (JSON)'), findsNothing);
+    expect(find.text('Import quiz pack (JSON)'), findsNothing);
+    expect(find.text('Export optional PDF summary'), findsNothing);
+  });
+
+  testWidgets('remove ads section shows secure purchase controls', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      AnimatedBuilder(
+        animation: ThemeModeService.instance,
+        builder: (context, _) {
+          return MaterialApp(
+            theme: AppTheme.lightTheme,
+            darkTheme: AppTheme.darkTheme,
+            themeMode: ThemeModeService.instance.themeMode,
+            home: const DataTrustCenterScreen(),
+          );
+        },
+      ),
+    );
+
+    await tester.pumpAndSettle();
+
+    expect(find.text('Remove Ads (Google Play)'), findsOneWidget);
+    expect(find.textContaining('One-time purchase at PHP 99'), findsOneWidget);
+    expect(find.text('Restore purchase'), findsOneWidget);
+    expect(find.textContaining('Buy Remove Ads'), findsOneWidget);
+  });
 }

@@ -1,25 +1,34 @@
 import 'package:fl_chart/fl_chart.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../../../core/db/database_helper.dart';
 import '../../../../core/models/models.dart';
 import '../../../../core/models/quiz_type.dart';
+import '../../../../core/services/achievement_service.dart';
 import '../../../../core/services/quiz_personalization_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/theme/layout_tokens.dart';
 import '../../../../core/widgets/app_surfaces.dart';
+import 'achievements_screen.dart';
 import 'missing_quiz_screen.dart';
 import 'review_notes_screen.dart';
-import 'widgets/statistics_chart.dart';
 
 class StatisticsScreen extends StatefulWidget {
-  const StatisticsScreen({super.key});
+  const StatisticsScreen({
+    super.key,
+    this.achievementService,
+    this.activeTabIndexListenable,
+    this.statisticsTabIndex = 4,
+  });
+
+  final AchievementService? achievementService;
+  final ValueListenable<int>? activeTabIndexListenable;
+  final int statisticsTabIndex;
 
   @override
   State<StatisticsScreen> createState() => _StatisticsScreenState();
 }
-
-enum ChartMetric { questions, streak, time }
 
 const double _kCardRadius = AppLayoutTokens.cardRadius;
 const double _kSectionGap = AppLayoutTokens.sectionGap;
@@ -35,19 +44,35 @@ class _StatisticsScreenState extends State<StatisticsScreen>
   List<DifficultyAnalyticsModel> _difficultyAnalytics = const [];
   List<QuizTypePerformance> _quizTypePerformance = const [];
   List<WeakTopicPerformance> _weakTopics = const [];
+  AchievementSnapshot? _achievementSnapshot;
+  int _unseenAchievementCount = 0;
   String? _selectedWeakTopic;
+  bool _isStatisticsTabActive = true;
 
-  ChartMetric _selectedMetric = ChartMetric.questions;
+  AchievementService get _achievementService =>
+      widget.achievementService ?? AchievementService.instance;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _bindActiveTabListener();
     _load();
   }
 
   @override
+  void didUpdateWidget(covariant StatisticsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.activeTabIndexListenable != widget.activeTabIndexListenable ||
+        oldWidget.statisticsTabIndex != widget.statisticsTabIndex) {
+      oldWidget.activeTabIndexListenable?.removeListener(_handleActiveTabChanged);
+      _bindActiveTabListener();
+    }
+  }
+
+  @override
   void dispose() {
+    widget.activeTabIndexListenable?.removeListener(_handleActiveTabChanged);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -59,6 +84,32 @@ class _StatisticsScreenState extends State<StatisticsScreen>
     }
   }
 
+  void _bindActiveTabListener() {
+    final listenable = widget.activeTabIndexListenable;
+    if (listenable == null) {
+      _isStatisticsTabActive = true;
+      return;
+    }
+    _isStatisticsTabActive = listenable.value == widget.statisticsTabIndex;
+    listenable.addListener(_handleActiveTabChanged);
+  }
+
+  void _handleActiveTabChanged() {
+    final listenable = widget.activeTabIndexListenable;
+    if (listenable == null) {
+      return;
+    }
+
+    final nextIsActive = listenable.value == widget.statisticsTabIndex;
+    if (_isStatisticsTabActive == nextIsActive) {
+      return;
+    }
+    _isStatisticsTabActive = nextIsActive;
+    if (_isStatisticsTabActive) {
+      _load();
+    }
+  }
+
   Future<void> _load() async {
     final stat = await _db.getTodayStats();
     final weekly = await _db.getStudyStatsRange(days: 7);
@@ -66,6 +117,9 @@ class _StatisticsScreenState extends State<StatisticsScreen>
     final quizTypePerformance =
         await QuizPersonalizationService.getPerTypePerformance();
     final weakTopics = await QuizPersonalizationService.getWeakTopics();
+    final achievementSnapshot = await _achievementService.loadSnapshot();
+    final unseenAchievementCount = await _achievementService
+        .getUnreadUnlockedCount(snapshot: achievementSnapshot);
     if (!mounted) return;
     setState(() {
       _today = stat;
@@ -73,6 +127,8 @@ class _StatisticsScreenState extends State<StatisticsScreen>
       _difficultyAnalytics = difficultyAnalytics;
       _quizTypePerformance = quizTypePerformance;
       _weakTopics = weakTopics;
+      _achievementSnapshot = achievementSnapshot;
+      _unseenAchievementCount = unseenAchievementCount;
       if (_selectedWeakTopic != null &&
           !_weakTopics.any((item) => item.topic == _selectedWeakTopic)) {
         _selectedWeakTopic = null;
@@ -131,6 +187,22 @@ class _StatisticsScreenState extends State<StatisticsScreen>
         builder: (_) => StatisticsReviewNotesScreen(topic: topic),
       ),
     );
+  }
+
+  Future<void> _openAchievements() async {
+    if (!mounted) {
+      return;
+    }
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) =>
+            AchievementsScreen(achievementService: _achievementService),
+      ),
+    );
+    if (!mounted) {
+      return;
+    }
+    await _load();
   }
 
   Future<void> _openWeakTopicActions(WeakTopicPerformance topic) async {
@@ -351,13 +423,31 @@ class _StatisticsScreenState extends State<StatisticsScreen>
                                             children: [
                                               FilledButton.tonalIcon(
                                                 onPressed: () =>
-                                                    _openWeakTopicActions(item),
+                                                    _openMissingQuiz(item),
                                                 icon: const Icon(
-                                                  Icons.play_arrow_rounded,
+                                                  Icons.refresh_rounded,
                                                 ),
                                                 label: const Text(
-                                                  'Open actions',
+                                                  'Practice again',
                                                 ),
+                                              ),
+                                              OutlinedButton.icon(
+                                                onPressed: () =>
+                                                    _openReviewNotes(item),
+                                                icon: const Icon(
+                                                  Icons.menu_book_rounded,
+                                                ),
+                                                label: const Text(
+                                                  'Review notes',
+                                                ),
+                                              ),
+                                              TextButton.icon(
+                                                onPressed: () =>
+                                                    _openWeakTopicActions(item),
+                                                icon: const Icon(
+                                                  Icons.more_horiz_rounded,
+                                                ),
+                                                label: const Text('More'),
                                               ),
                                             ],
                                           ),
@@ -378,62 +468,101 @@ class _StatisticsScreenState extends State<StatisticsScreen>
     );
   }
 
-  List<FlSpot> _getChartData() {
-    // If _weekly is empty, return empty
-    if (_weekly.isEmpty) return [];
+  Widget _buildAchievementsPanel(ThemeData theme, ColorScheme colorScheme) {
+    final snapshot = _achievementSnapshot;
+    if (snapshot == null) {
+      return AppSectionCard(
+        accentColor: colorScheme.secondary,
+        child: const SizedBox(
+          height: 90,
+          child: Center(child: CircularProgressIndicator()),
+        ),
+      );
+    }
 
-    // Correct order: Oldest -> Newest
-    // Assuming DB returns Newest -> Oldest (standard for logs), verify?
-    // Usually "getStudyStatsRange" in likely impl returns `ORDER BY date DESC`.
-    // So we reserve it.
-    final data = List.of(_weekly.reversed);
-
-    return List.generate(data.length, (index) {
-      final stat = data[index];
-      double yVal = 0;
-      switch (_selectedMetric) {
-        case ChartMetric.questions:
-          yVal = stat.questionsAnswered.toDouble();
-          break;
-        case ChartMetric.streak:
-          yVal = stat.streak.toDouble();
-          break;
-        case ChartMetric.time:
-          yVal = stat.distractionSecondsPrevented / 60.0;
-          break;
-      }
-      return FlSpot(index.toDouble(), yVal);
-    });
+    final next = snapshot.nextLockedBadge;
+    return AppSectionCard(
+      accentColor: colorScheme.secondary,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(
+            AppLayoutTokens.sectionRadius - 2,
+          ),
+          onTap: _openAchievements,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              AppSectionHeader(
+                eyebrow: 'Achievements',
+                title: snapshot.totalCount == 0
+                    ? 'No badges found'
+                    : '${snapshot.unlockedCount}/${snapshot.totalCount} unlocked',
+                description: snapshot.totalCount == 0
+                    ? 'No achievement badges were found in the current asset catalog.'
+                    : (next == null
+                          ? 'Every badge is unlocked.'
+                          : 'Next: ${next.title} (${next.progressText})'),
+                icon: Icons.emoji_events_rounded,
+                accentColor: colorScheme.secondary,
+                trailing: _buildAchievementsTrailing(colorScheme),
+              ),
+              const SizedBox(height: 12),
+              LinearProgressIndicator(
+                value: snapshot.completionRatio,
+                minHeight: 10,
+                borderRadius: BorderRadius.circular(999),
+                backgroundColor: colorScheme.surfaceContainerHighest,
+                color: colorScheme.secondary,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
-  List<String> _getChartLabels() {
-    if (_weekly.isEmpty) {
-      return const <String>[];
+  Widget _buildAchievementsTrailing(ColorScheme colorScheme) {
+    if (_unseenAchievementCount <= 0) {
+      return const Icon(Icons.chevron_right_rounded);
     }
-    final data = List.of(_weekly.reversed);
-    return data.map((stat) => _dayLabel(stat.dateKey)).toList(growable: false);
-  }
 
-  String _getChartTitle() {
-    switch (_selectedMetric) {
-      case ChartMetric.questions:
-        return 'Questions Answered';
-      case ChartMetric.streak:
-        return 'Streak (Days)';
-      case ChartMetric.time:
-        return 'Time Saved (Min)';
-    }
-  }
+    final unreadLabel = _unseenAchievementCount > 99
+        ? '99+'
+        : '$_unseenAchievementCount';
 
-  Color _getChartColor() {
-    switch (_selectedMetric) {
-      case ChartMetric.questions:
-        return AppTheme.highlightColor;
-      case ChartMetric.streak:
-        return AppTheme.secondaryColor;
-      case ChartMetric.time:
-        return AppTheme.primaryColor;
-    }
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        const Icon(Icons.chevron_right_rounded),
+        Positioned(
+          right: -10,
+          top: -8,
+          child: Semantics(
+            label: '$_unseenAchievementCount unread achievements',
+            child: Container(
+              key: const Key('statistics_achievements_unread_badge'),
+              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+              constraints: const BoxConstraints(minWidth: 18, minHeight: 18),
+              decoration: BoxDecoration(
+                color: colorScheme.error,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: colorScheme.surface, width: 1.2),
+              ),
+              alignment: Alignment.center,
+              child: Text(
+                unreadLabel,
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  color: colorScheme.onError,
+                  fontWeight: FontWeight.w800,
+                  height: 1.0,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
   }
 
   Color _performanceColor(double score) {
@@ -814,105 +943,14 @@ class _StatisticsScreenState extends State<StatisticsScreen>
                   ),
                   const SizedBox(height: _kSectionGap),
 
+                  _buildSectionTitle(theme, colorScheme, 'Achievements'),
+                  const SizedBox(height: _kSectionTitleGap),
+                  _buildAchievementsPanel(theme, colorScheme),
+                  const SizedBox(height: _kSectionGap),
+
                   _buildSectionTitle(theme, colorScheme, 'Quiz vs App Usage'),
                   const SizedBox(height: _kSectionTitleGap),
                   _buildUsageBalanceSection(theme, colorScheme),
-                  const SizedBox(height: _kSectionGap),
-
-                  // Chart Section
-                  _buildSectionTitle(
-                    theme,
-                    colorScheme,
-                    'Trends (Last 7 Days)',
-                  ),
-                  const SizedBox(height: _kSectionTitleGap),
-                  Card(
-                    elevation: 0,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(_kCardRadius),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.all(_kCardPadding),
-                      child: Column(
-                        children: [
-                          // Toggles
-                          LayoutBuilder(
-                            builder: (context, constraints) {
-                              const spacing = 8.0;
-                              final compact = constraints.maxWidth < 360;
-                              final itemWidth = compact
-                                  ? (constraints.maxWidth - spacing) / 2
-                                  : (constraints.maxWidth - (spacing * 2)) / 3;
-                              return Wrap(
-                                spacing: spacing,
-                                runSpacing: spacing,
-                                children: [
-                                  SizedBox(
-                                    width: itemWidth,
-                                    child: _ChartFilterChip(
-                                      label: 'Questions',
-                                      isSelected:
-                                          _selectedMetric ==
-                                          ChartMetric.questions,
-                                      color: colorScheme.primary,
-                                      onTap: () => setState(
-                                        () => _selectedMetric =
-                                            ChartMetric.questions,
-                                      ),
-                                    ),
-                                  ),
-                                  SizedBox(
-                                    width: itemWidth,
-                                    child: _ChartFilterChip(
-                                      label: 'Streak',
-                                      isSelected:
-                                          _selectedMetric == ChartMetric.streak,
-                                      color: colorScheme.secondary,
-                                      onTap: () => setState(
-                                        () => _selectedMetric =
-                                            ChartMetric.streak,
-                                      ),
-                                    ),
-                                  ),
-                                  SizedBox(
-                                    width: compact
-                                        ? constraints.maxWidth
-                                        : itemWidth,
-                                    child: _ChartFilterChip(
-                                      label: 'Time Saved',
-                                      isSelected:
-                                          _selectedMetric == ChartMetric.time,
-                                      color: colorScheme.tertiary,
-                                      onTap: () => setState(
-                                        () =>
-                                            _selectedMetric = ChartMetric.time,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              );
-                            },
-                          ),
-                          const SizedBox(height: 20),
-                          SizedBox(
-                            height: 200,
-                            child: _weekly.isEmpty
-                                ? const Center(
-                                    child: Text(
-                                      'Play some quizzes to see data!',
-                                    ),
-                                  )
-                                : StatisticBarChart(
-                                    spots: _getChartData(),
-                                    color: _getChartColor(),
-                                    title: _getChartTitle(),
-                                    xAxisLabels: _getChartLabels(),
-                                  ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
                   const SizedBox(height: _kSectionGap),
 
                   // Difficulty Section
@@ -1277,56 +1315,6 @@ class _StatSummaryCard extends StatelessWidget {
               textAlign: TextAlign.center,
             ),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-class _ChartFilterChip extends StatelessWidget {
-  const _ChartFilterChip({
-    required this.label,
-    required this.isSelected,
-    required this.color,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool isSelected;
-  final Color color;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return SizedBox(
-      height: 38,
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(999),
-          child: Ink(
-            decoration: BoxDecoration(
-              color: isSelected ? color.withValues(alpha: 0.16) : null,
-              borderRadius: BorderRadius.circular(999),
-              border: Border.all(
-                color: isSelected ? color : colorScheme.outlineVariant,
-              ),
-            ),
-            child: Center(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: isSelected ? color : colorScheme.onSurfaceVariant,
-                  fontWeight: FontWeight.w600,
-                  fontSize: 12,
-                ),
-              ),
-            ),
-          ),
         ),
       ),
     );

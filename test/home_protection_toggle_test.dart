@@ -1,0 +1,360 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:lockin_study_before_scroll/features/home/presentation/home_modern_dashboard.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  const channel = MethodChannel('lockin/native');
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+  });
+
+  tearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, null);
+    SharedPreferences.setMockInitialValues({});
+  });
+
+  testWidgets('start protection activates on first tap', (tester) async {
+    var startMonitoringCalls = 0;
+    var monitoringRunning = false;
+    var heartbeatMs = 0;
+    var healthChecksAfterStart = 0;
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          switch (call.method) {
+            case 'checkPermissions':
+              return {
+                'usageStats': true,
+                'overlay': true,
+                'accessibility': true,
+              };
+            case 'getMonitoringHealth':
+              if (monitoringRunning) {
+                healthChecksAfterStart += 1;
+                if (healthChecksAfterStart >= 2 && heartbeatMs == 0) {
+                  heartbeatMs = DateTime.now().millisecondsSinceEpoch;
+                }
+              }
+              return {
+                'is_running': monitoringRunning,
+                'last_heartbeat_at_ms': heartbeatMs,
+              };
+            case 'startMonitoring':
+              startMonitoringCalls += 1;
+              monitoringRunning = true;
+              healthChecksAfterStart = 0;
+              return true;
+            case 'stopMonitoring':
+              monitoringRunning = false;
+              heartbeatMs = 0;
+              return true;
+            case 'getMonitoringDiagnostics':
+              return {
+                'loop_count': 0,
+                'avg_poll_delay_ms': 0.0,
+                'lock_triggers': 0,
+                'used_heap_mb': 0.0,
+                'process_pss_mb': 0.0,
+                'battery_percent': -1,
+                'monitor_profile': 'unknown',
+              };
+            default:
+              return null;
+          }
+        });
+
+    final tabIndex = ValueNotifier<int>(0);
+    addTearDown(tabIndex.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeDashboardScreen(
+          activeTabIndexListenable: tabIndex,
+          showUploadHint: false,
+          onTapUploadCta: () {},
+          onStartGuidedSetup: () async {},
+        ),
+      ),
+    );
+
+    await tester.pumpAndSettle(const Duration(milliseconds: 300));
+
+    expect(find.text('Start protection'), findsOneWidget);
+
+    await tester.tap(find.text('Start protection'));
+    await tester.pump();
+    expect(
+      find.text('Starting...').evaluate().isNotEmpty ||
+          find.text('Starting protection...').evaluate().isNotEmpty,
+      isTrue,
+    );
+    await tester.pump(const Duration(milliseconds: 700));
+
+    expect(startMonitoringCalls, 1);
+    expect(find.text('Start protection'), findsNothing);
+    expect(find.text('Protection on'), findsOneWidget);
+  });
+
+  testWidgets(
+    'start protection does not show active state when activation cannot be confirmed',
+    (tester) async {
+      var startMonitoringCalls = 0;
+      var stopMonitoringCalls = 0;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'checkPermissions':
+                return {
+                  'usageStats': true,
+                  'overlay': true,
+                  'accessibility': true,
+                };
+              case 'getMonitoringHealth':
+                // Simulate slow native startup where health still reports not
+                // running for several seconds.
+                return {'is_running': false, 'last_heartbeat_at_ms': 0};
+              case 'startMonitoring':
+                startMonitoringCalls += 1;
+                return true;
+              case 'stopMonitoring':
+                stopMonitoringCalls += 1;
+                return true;
+              case 'getMonitoringDiagnostics':
+                return {
+                  'loop_count': 0,
+                  'avg_poll_delay_ms': 0.0,
+                  'lock_triggers': 0,
+                  'used_heap_mb': 0.0,
+                  'process_pss_mb': 0.0,
+                  'battery_percent': -1,
+                  'monitor_profile': 'unknown',
+                };
+              default:
+                return null;
+            }
+          });
+
+      final tabIndex = ValueNotifier<int>(0);
+      addTearDown(tabIndex.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: HomeDashboardScreen(
+            activeTabIndexListenable: tabIndex,
+            showUploadHint: false,
+            onTapUploadCta: () {},
+            onStartGuidedSetup: () async {},
+          ),
+        ),
+      );
+
+      await tester.pumpAndSettle(const Duration(milliseconds: 300));
+
+      expect(find.text('Start protection'), findsOneWidget);
+
+      await tester.tap(find.text('Start protection'));
+      await tester.pump();
+      expect(
+        find.text('Starting...').evaluate().isNotEmpty ||
+            find.text('Starting protection...').evaluate().isNotEmpty,
+        isTrue,
+      );
+      await tester.pump(const Duration(seconds: 10));
+
+      expect(startMonitoringCalls, 1);
+      expect(stopMonitoringCalls, 1);
+      expect(find.text('Protection on'), findsNothing);
+      expect(find.text('Start protection'), findsOneWidget);
+
+      expect(find.text('Protection is now active.'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'first tap keeps startup in progress when heartbeat is delayed and does not force a retry tap',
+    (tester) async {
+      var startMonitoringCalls = 0;
+      var stopMonitoringCalls = 0;
+      var monitoringRunning = false;
+      var heartbeatMs = 0;
+      var healthChecksAfterStart = 0;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'checkPermissions':
+                return {
+                  'usageStats': true,
+                  'overlay': true,
+                  'accessibility': true,
+                };
+              case 'getMonitoringHealth':
+                if (monitoringRunning) {
+                  healthChecksAfterStart += 1;
+                  if (healthChecksAfterStart >= 40 && heartbeatMs == 0) {
+                    heartbeatMs = DateTime.now().millisecondsSinceEpoch;
+                  }
+                }
+                return {
+                  'is_running': monitoringRunning,
+                  'last_heartbeat_at_ms': heartbeatMs,
+                };
+              case 'startMonitoring':
+                startMonitoringCalls += 1;
+                monitoringRunning = true;
+                healthChecksAfterStart = 0;
+                return true;
+              case 'stopMonitoring':
+                stopMonitoringCalls += 1;
+                monitoringRunning = false;
+                heartbeatMs = 0;
+                return true;
+              case 'getMonitoringDiagnostics':
+                return {
+                  'loop_count': 0,
+                  'avg_poll_delay_ms': 0.0,
+                  'lock_triggers': 0,
+                  'used_heap_mb': 0.0,
+                  'process_pss_mb': 0.0,
+                  'battery_percent': -1,
+                  'monitor_profile': 'unknown',
+                };
+              default:
+                return null;
+            }
+          });
+
+      final tabIndex = ValueNotifier<int>(0);
+      addTearDown(tabIndex.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: HomeDashboardScreen(
+            activeTabIndexListenable: tabIndex,
+            showUploadHint: false,
+            onTapUploadCta: () {},
+            onStartGuidedSetup: () async {},
+          ),
+        ),
+      );
+
+      await tester.pumpAndSettle(const Duration(milliseconds: 300));
+
+      await tester.tap(find.text('Start protection'));
+      await tester.pump();
+      expect(
+        find.text('Starting...').evaluate().isNotEmpty ||
+            find.text('Starting protection...').evaluate().isNotEmpty,
+        isTrue,
+      );
+
+      // Initial service start should succeed on first tap even if heartbeat
+      // confirmation takes longer.
+      await tester.pump(const Duration(seconds: 2));
+      expect(startMonitoringCalls, 1);
+      expect(stopMonitoringCalls, 0);
+      expect(find.text('Start protection'), findsNothing);
+      expect(find.text('Starting protection...'), findsWidgets);
+
+      // Once delayed heartbeat arrives, the same first tap transitions to
+      // active protection without another button press.
+      await tester.pump(const Duration(seconds: 10));
+      expect(startMonitoringCalls, 1);
+      expect(stopMonitoringCalls, 0);
+      expect(find.text('Protection on'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'first tap stays valid across pause-resume during startup and does not rollback',
+    (tester) async {
+      var startMonitoringCalls = 0;
+      var stopMonitoringCalls = 0;
+      var monitoringRunning = false;
+      var heartbeatMs = 0;
+      var healthChecksAfterStart = 0;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'checkPermissions':
+                return {
+                  'usageStats': true,
+                  'overlay': true,
+                  'accessibility': true,
+                };
+              case 'getMonitoringHealth':
+                if (monitoringRunning) {
+                  healthChecksAfterStart += 1;
+                  if (healthChecksAfterStart >= 6 && heartbeatMs == 0) {
+                    heartbeatMs = DateTime.now().millisecondsSinceEpoch;
+                  }
+                }
+                return {
+                  'is_running': monitoringRunning,
+                  'last_heartbeat_at_ms': heartbeatMs,
+                };
+              case 'startMonitoring':
+                startMonitoringCalls += 1;
+                monitoringRunning = true;
+                healthChecksAfterStart = 0;
+                return true;
+              case 'stopMonitoring':
+                stopMonitoringCalls += 1;
+                monitoringRunning = false;
+                heartbeatMs = 0;
+                return true;
+              case 'getMonitoringDiagnostics':
+                return {
+                  'loop_count': 0,
+                  'avg_poll_delay_ms': 0.0,
+                  'lock_triggers': 0,
+                  'used_heap_mb': 0.0,
+                  'process_pss_mb': 0.0,
+                  'battery_percent': -1,
+                  'monitor_profile': 'unknown',
+                };
+              default:
+                return null;
+            }
+          });
+
+      final tabIndex = ValueNotifier<int>(0);
+      addTearDown(tabIndex.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: HomeDashboardScreen(
+            activeTabIndexListenable: tabIndex,
+            showUploadHint: false,
+            onTapUploadCta: () {},
+            onStartGuidedSetup: () async {},
+          ),
+        ),
+      );
+
+      await tester.pumpAndSettle(const Duration(milliseconds: 300));
+
+      await tester.tap(find.text('Start protection'));
+      await tester.pump();
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump(const Duration(milliseconds: 500));
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+
+      await tester.pump(const Duration(seconds: 2));
+
+      expect(startMonitoringCalls, 1);
+      expect(stopMonitoringCalls, 0);
+      expect(find.text('Protection on'), findsOneWidget);
+    },
+  );
+}

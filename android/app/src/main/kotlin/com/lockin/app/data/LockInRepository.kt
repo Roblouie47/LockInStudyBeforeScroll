@@ -8,6 +8,8 @@ import com.lockin.app.data.room.entities.QuestionEntity
 import com.lockin.app.data.room.entities.StudyAttemptEntity
 import com.lockin.app.data.room.entities.StudyFileEntity
 import com.lockin.app.data.room.entities.StudyStatEntity
+import org.json.JSONArray
+import org.json.JSONObject
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
@@ -18,6 +20,10 @@ import java.time.format.DateTimeFormatter
 class LockInRepository(context: Context) {
     private val db = LockInDatabase.get(context)
     private val systemZone: ZoneId = ZoneId.systemDefault()
+    private val quizAnchorSourceType = "system_quiz_anchor"
+    private val quizAnchorTitle = "System quiz anchor"
+    private val quizAnchorContent =
+        "System-managed anchor note used to preserve quiz data when user notes are deleted."
 
     suspend fun insertNote(noteMap: Map<String, Any?>): Int {
         val id = db.noteDao().insert(
@@ -32,7 +38,9 @@ class LockInRepository(context: Context) {
     }
 
     suspend fun getNotes(): List<Map<String, Any?>> {
-        return db.noteDao().getAll().map {
+        return db.noteDao().getAll().asSequence()
+            .filter { it.sourceType != quizAnchorSourceType }
+            .map {
             mapOf(
                 "id" to it.id,
                 "title" to it.title,
@@ -40,11 +48,38 @@ class LockInRepository(context: Context) {
                 "source_type" to it.sourceType,
                 "created_at" to it.createdAt
             )
-        }
+        }.toList()
     }
 
     suspend fun deleteNote(id: Int) {
+        if (id <= 0) {
+            return
+        }
+
+        val linkedQuestionCount = db.questionDao().countByNoteId(id)
+        if (linkedQuestionCount > 0) {
+            val anchorId = ensureQuizAnchorNoteId(excludingId = id)
+            db.questionDao().reassignNoteId(oldNoteId = id, newNoteId = anchorId)
+        }
+
         db.noteDao().deleteById(id)
+        db.noteDao().deleteUnreferencedBySourceType(quizAnchorSourceType)
+    }
+
+    private suspend fun ensureQuizAnchorNoteId(excludingId: Int): Int {
+        val existing = db.noteDao().getLatestBySourceType(quizAnchorSourceType)
+        if (existing != null && existing.id != excludingId) {
+            return existing.id
+        }
+
+        return db.noteDao().insert(
+            NoteEntity(
+                title = quizAnchorTitle,
+                content = quizAnchorContent,
+                sourceType = quizAnchorSourceType,
+                createdAt = LocalDate.now().toString(),
+            )
+        ).toInt()
     }
 
     suspend fun updateNote(noteMap: Map<String, Any?>): Boolean {
@@ -161,6 +196,7 @@ class LockInRepository(context: Context) {
         val fileName = (raw["file_name"] as? String)?.trim().orEmpty().ifBlank { "Unknown" }
         val fileType = (raw["file_type"] as? String)?.trim().orEmpty().ifBlank { "text" }
         val extractedText = raw["extracted_text"] as? String ?: ""
+        val extractedImages = normalizeExtractedImagesJson(raw["extracted_images"])
         val createdAt = raw["created_at"] as? String ?: LocalDate.now().toString()
         val existing = db.studyFileDao().findLatestByFileNameNormalized(fileName)
 
@@ -170,6 +206,7 @@ class LockInRepository(context: Context) {
                 fileName = fileName,
                 fileType = fileType,
                 extractedText = extractedText,
+                extractedImages = extractedImages,
                 createdAt = createdAt,
             )
             db.studyFileDao().deleteDuplicateRowsByNormalizedFileNameExceptId(
@@ -184,6 +221,7 @@ class LockInRepository(context: Context) {
                 fileName = fileName,
                 fileType = fileType,
                 extractedText = extractedText,
+                extractedImages = extractedImages,
                 createdAt = createdAt
             )
         )
@@ -197,6 +235,7 @@ class LockInRepository(context: Context) {
                 "file_name" to it.fileName,
                 "file_type" to it.fileType,
                 "extracted_text" to it.extractedText,
+                "extracted_images" to it.extractedImages,
                 "created_at" to it.createdAt
             )
         }
@@ -463,5 +502,79 @@ class LockInRepository(context: Context) {
             ?: runCatching {
                 LocalDateTime.parse(normalized).atZone(systemZone).toInstant()
             }.getOrNull()
+    }
+
+    private fun normalizeExtractedImagesJson(raw: Any?): String {
+        val rows = when (raw) {
+            is String -> decodeExtractedImageRows(raw)
+            is List<*> -> raw.mapNotNull { entry -> entry as? Map<*, *> }
+            else -> emptyList()
+        }
+
+        if (rows.isEmpty()) {
+            return "[]"
+        }
+
+        val json = JSONArray()
+        rows.forEach { row ->
+            val normalized = normalizeExtractedImageRow(row) ?: return@forEach
+            json.put(normalized)
+        }
+        return json.toString()
+    }
+
+    private fun decodeExtractedImageRows(raw: String): List<Map<*, *>> {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) {
+            return emptyList()
+        }
+        return try {
+            val json = JSONArray(trimmed)
+            buildList {
+                for (index in 0 until json.length()) {
+                    val item = json.optJSONObject(index) ?: continue
+                    add(item.toMap())
+                }
+            }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    private fun normalizeExtractedImageRow(raw: Map<*, *>): JSONObject? {
+        val path = (raw["path"] as? String)?.trim().orEmpty()
+        if (path.isBlank()) {
+            return null
+        }
+
+        val sourceFileName = (raw["source_file_name"] as? String)?.trim().orEmpty()
+        val mimeType = (raw["mime_type"] as? String)?.trim().orEmpty()
+        val width = (raw["width"] as? Number)?.toInt() ?: 0
+        val height = (raw["height"] as? Number)?.toInt() ?: 0
+
+        return JSONObject().apply {
+            put("path", path)
+            if (sourceFileName.isNotEmpty()) {
+                put("source_file_name", sourceFileName)
+            }
+            if (mimeType.isNotEmpty()) {
+                put("mime_type", mimeType)
+            }
+            put("width", width)
+            put("height", height)
+        }
+    }
+
+    private fun JSONObject.toMap(): Map<String, Any?> {
+        val out = mutableMapOf<String, Any?>()
+        val iterator = keys()
+        while (iterator.hasNext()) {
+            val key = iterator.next()
+            out[key] = when (val value = opt(key)) {
+                JSONObject.NULL -> null
+                else -> value
+            }
+        }
+        return out
     }
 }

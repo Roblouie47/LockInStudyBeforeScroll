@@ -102,11 +102,28 @@ Effective communication includes planning, organization, listening, response, ac
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+
+    final emptyManifest = const StandardMessageCodec().encodeMessage(
+      <String, Object?>{},
+    );
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMessageHandler('flutter/assets', (message) async {
+          final key = const StringCodec().decodeMessage(message);
+          if (key == 'AssetManifest.bin') {
+            return emptyManifest;
+          }
+          if (key == 'AssetManifest.json') {
+            return const StringCodec().encodeMessage('{}');
+          }
+          return null;
+        });
   });
 
   tearDown(() async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, null);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMessageHandler('flutter/assets', null);
     SharedPreferences.setMockInitialValues({});
   });
 
@@ -157,6 +174,10 @@ Effective communication includes planning, organization, listening, response, ac
         ),
         findsOneWidget,
       );
+      expect(
+        find.text('Complete the required quiz set fields before saving.'),
+        findsNothing,
+      );
 
       final storedPrefs = await SharedPreferences.getInstance();
       final raw = storedPrefs.getString('source_file_quiz_set_config_v1_1');
@@ -168,6 +189,9 @@ Effective communication includes planning, organization, listening, response, ac
         decoded['question_count_by_type'] as Map,
       );
       expect(counts['multiple_choice'], 1);
+
+      await tester.pump(const Duration(milliseconds: 3000));
+      await tester.pumpAndSettle();
     },
   );
 
@@ -211,9 +235,8 @@ Effective communication includes planning, organization, listening, response, ac
         file: file,
         adGateOverride: (_, __) async => const QuizAdGateResult(
           granted: true,
-          usedFallback: true,
-          message:
-              'Generate Quiz continued without an ad because AdMob was unavailable.',
+          usedFallback: false,
+          message: 'Generate Quiz unlocked after ad completion.',
         ),
         onRegenerateQuizSet: (config) async {
           regeneratedConfig = config;
@@ -250,10 +273,231 @@ Effective communication includes planning, organization, listening, response, ac
       expect(regeneratedConfig!.questionCountByType[QuizType.trueFalse], 1);
       expect(find.text('Quiz set updated and regenerated.'), findsOneWidget);
       expect(
+        find.text('Complete the required quiz set fields before saving.'),
+        findsNothing,
+      );
+      expect(
         find.text(
           'Feedback is the response sent back to the sender after a message is received.',
         ),
         findsOneWidget,
+      );
+
+      await tester.pump(const Duration(milliseconds: 3000));
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'Save Changes and Regenerate is blocked when ad gate denies generation access',
+    (tester) async {
+      final file = buildFile();
+      final studyFiles = <Map<String, Object?>>[file.toMap()];
+      final currentQuestions = <Map<String, Object?>>[
+        buildQuestionRow(sourceFile: file.fileName),
+      ];
+      QuizGenerationConfig? regeneratedConfig;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'getQuestionsBySourceFile':
+                return List<Map<String, Object?>>.from(currentQuestions);
+              case 'getStudyFiles':
+                return studyFiles;
+              case 'updateStudyFileQuizSet':
+                return true;
+              default:
+                return null;
+            }
+          });
+
+      await pumpEditor(
+        tester,
+        file: file,
+        adGateOverride: (_, __) async => const QuizAdGateResult(
+          granted: false,
+          usedFallback: false,
+          message:
+              'An internet connection is required to load the ad before generating a quiz.',
+        ),
+        onRegenerateQuizSet: (config) async {
+          regeneratedConfig = config;
+        },
+      );
+
+      final regenerateButton = find.text(
+        'Save Changes and Regenerate',
+        skipOffstage: false,
+      );
+      await tester.ensureVisible(regenerateButton);
+      await tester.tap(regenerateButton);
+      await tester.pumpAndSettle();
+
+      expect(regeneratedConfig, isNull);
+      expect(
+        find.textContaining(
+          'An internet connection is required to load the ad before generating a quiz.',
+        ),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'Save Set keeps working when File type is blank and does not show false required-fields error',
+    (tester) async {
+      final file = buildFile();
+      final studyFiles = <Map<String, Object?>>[file.toMap()];
+      final questionRows = <Map<String, Object?>>[
+        buildQuestionRow(sourceFile: file.fileName),
+      ];
+      Map<String, Object?>? updatedStudyFilePayload;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'getQuestionsBySourceFile':
+                return questionRows;
+              case 'getStudyFiles':
+                return studyFiles;
+              case 'updateStudyFileQuizSet':
+                updatedStudyFilePayload = Map<String, Object?>.from(
+                  ((call.arguments as Map)['studyFile'] as Map)
+                      .cast<String, Object?>(),
+                );
+                return true;
+              default:
+                return null;
+            }
+          });
+
+      await pumpEditor(tester, file: file);
+
+      final fileTypeField = find.byType(TextFormField).at(1);
+      expect(fileTypeField, findsOneWidget);
+      await tester.enterText(fileTypeField, '');
+      await tester.pumpAndSettle();
+
+      await tester.scrollUntilVisible(
+        find.text('Save Set').last,
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(find.text('Save Set').last);
+      await tester.pumpAndSettle();
+
+      expect(updatedStudyFilePayload, isNotNull);
+      expect(updatedStudyFilePayload!['file_type'], 'text');
+      expect(
+        find.text(
+          'Quiz set settings saved. Regenerate to apply new quiz types or counts.',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Complete the required quiz set fields before saving.'),
+        findsNothing,
+      );
+    },
+  );
+
+  testWidgets(
+    'Save Set shows an accurate required-field message when quiz set name is missing',
+    (tester) async {
+      final file = buildFile();
+      final questionRows = <Map<String, Object?>>[
+        buildQuestionRow(sourceFile: file.fileName),
+      ];
+      var updateCalled = false;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'getQuestionsBySourceFile':
+                return questionRows;
+              case 'updateStudyFileQuizSet':
+                updateCalled = true;
+                return true;
+              default:
+                return <Object?>[];
+            }
+          });
+
+      await pumpEditor(tester, file: file);
+
+      final fileNameField = find.byType(TextFormField).at(0);
+      expect(fileNameField, findsOneWidget);
+      await tester.enterText(fileNameField, '   ');
+      await tester.pumpAndSettle();
+
+      await tester.scrollUntilVisible(
+        find.text('Save Set').last,
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(find.text('Save Set').last);
+      await tester.pumpAndSettle();
+
+      expect(updateCalled, isFalse);
+      expect(
+        find.text('Required field missing: Quiz set name.'),
+        findsOneWidget,
+      );
+      expect(find.text('Enter a quiz set name.'), findsOneWidget);
+      expect(
+        find.text('Complete the required quiz set fields before saving.'),
+        findsNothing,
+      );
+    },
+  );
+
+  testWidgets(
+    'Save Set shows an accurate required-field message when extracted source text is missing',
+    (tester) async {
+      final file = buildFile();
+      final questionRows = <Map<String, Object?>>[
+        buildQuestionRow(sourceFile: file.fileName),
+      ];
+      var updateCalled = false;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'getQuestionsBySourceFile':
+                return questionRows;
+              case 'updateStudyFileQuizSet':
+                updateCalled = true;
+                return true;
+              default:
+                return <Object?>[];
+            }
+          });
+
+      await pumpEditor(tester, file: file);
+
+      final extractedTextField = find.byType(TextFormField).at(2);
+      expect(extractedTextField, findsOneWidget);
+      await tester.enterText(extractedTextField, '   ');
+      await tester.pumpAndSettle();
+
+      await tester.scrollUntilVisible(
+        find.text('Save Set').last,
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(find.text('Save Set').last);
+      await tester.pumpAndSettle();
+
+      expect(updateCalled, isFalse);
+      expect(
+        find.text('Required field missing: Extracted source text.'),
+        findsOneWidget,
+      );
+      expect(find.text('Enter extracted source text.'), findsOneWidget);
+      expect(
+        find.text('Complete the required quiz set fields before saving.'),
+        findsNothing,
       );
     },
   );
@@ -314,6 +558,225 @@ Effective communication includes planning, organization, listening, response, ac
 
       expect(updatedQuestionPayload, isNotNull);
       expect(updatedQuestionPayload!['difficulty'], 'hard');
+    },
+  );
+
+  testWidgets(
+    'Save Set shows clear feedback when the quiz set record is missing',
+    (tester) async {
+      final fileWithoutId = StudyFileModel(
+        fileName: 'missing_record.txt',
+        fileType: 'txt',
+        extractedText: buildFile().extractedText,
+        createdAt: DateTime(2026, 3, 28),
+      );
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'getQuestionsBySourceFile':
+                return <Map<String, Object?>>[
+                  buildQuestionRow(sourceFile: fileWithoutId.fileName),
+                ];
+              case 'getStudyFiles':
+                fail('getStudyFiles should not run when file id is missing.');
+              default:
+                return <Object?>[];
+            }
+          });
+
+      await pumpEditor(tester, file: fileWithoutId);
+
+      await tester.scrollUntilVisible(
+        find.text('Save Set').last,
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(find.text('Save Set').last);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text(
+          'This quiz set record is missing. Reopen it from Upload and try again.',
+        ),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'Save Set and Save Changes and Regenerate have matched filled button proportions',
+    (tester) async {
+      final file = buildFile();
+      final questionRows = <Map<String, Object?>>[
+        buildQuestionRow(sourceFile: file.fileName),
+      ];
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'getQuestionsBySourceFile':
+                return questionRows;
+              case 'getStudyFiles':
+                return <Map<String, Object?>>[file.toMap()];
+              default:
+                return <Object?>[];
+            }
+          });
+
+      await pumpEditor(tester, file: file);
+
+      await tester.scrollUntilVisible(
+        find.text('Save Changes and Regenerate', skipOffstage: false),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+
+      final saveButtonFinder = find
+          .widgetWithText(FilledButton, 'Save Set')
+          .last;
+      final regenerateButtonFinder = find
+          .widgetWithText(FilledButton, 'Save Changes and Regenerate')
+          .last;
+
+      expect(saveButtonFinder, findsOneWidget);
+      expect(regenerateButtonFinder, findsOneWidget);
+      expect(find.widgetWithText(OutlinedButton, 'Save Set'), findsNothing);
+
+      final saveSize = tester.getSize(saveButtonFinder);
+      final regenerateSize = tester.getSize(regenerateButtonFinder);
+
+      expect(saveSize.height, regenerateSize.height);
+      expect((saveSize.width - regenerateSize.width).abs(), lessThan(0.1));
+    },
+  );
+
+  testWidgets(
+    'Question type filters use count-based chips only and keep All filtering behavior',
+    (tester) async {
+      final file = buildFile();
+      final questionRows = <Map<String, Object?>>[
+        buildQuestionRow(
+          id: 71,
+          sourceFile: file.fileName,
+          questionType: 'identification',
+          question: 'Identify the receiver in communication.',
+          options: const ['Receiver', 'Sender', 'Noise', 'Channel'],
+          correctIndex: 0,
+        ),
+        buildQuestionRow(
+          id: 72,
+          sourceFile: file.fileName,
+          questionType: 'multiple_choice',
+          question: 'Which element carries the message to the receiver?',
+          options: const ['Feedback', 'Context', 'Channel', 'Tone'],
+          correctIndex: 2,
+        ),
+      ];
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'getQuestionsBySourceFile':
+                return questionRows;
+              case 'getStudyFiles':
+                return <Map<String, Object?>>[file.toMap()];
+              default:
+                return <Object?>[];
+            }
+          });
+
+      await pumpEditor(tester, file: file);
+
+      await tester.scrollUntilVisible(
+        find.textContaining('Questions in this quiz set'),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.widgetWithText(FilterChip, 'All'), findsOneWidget);
+      expect(find.widgetWithText(FilterChip, 'Identification'), findsNothing);
+      expect(find.widgetWithText(FilterChip, 'Multiple Choice'), findsNothing);
+      expect(
+        find.widgetWithText(FilterChip, 'Identification: 1'),
+        findsOneWidget,
+      );
+      expect(
+        find.widgetWithText(FilterChip, 'Multiple Choice: 1'),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.widgetWithText(FilterChip, 'Identification: 1'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Showing 1 question(s)'), findsOneWidget);
+      expect(
+        find.text('Identify the receiver in communication.'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Which element carries the message to the receiver?'),
+        findsNothing,
+      );
+
+      await tester.tap(find.widgetWithText(FilterChip, 'All'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Showing 2 question(s)'), findsOneWidget);
+      expect(
+        find.text('Which element carries the message to the receiver?'),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'Generation settings no longer show Difficulty section or Easy/Medium/Hard/Exact chips',
+    (tester) async {
+      final file = buildFile();
+      final questionRows = <Map<String, Object?>>[
+        buildQuestionRow(sourceFile: file.fileName),
+      ];
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'getQuestionsBySourceFile':
+                return questionRows;
+              case 'getStudyFiles':
+                return <Map<String, Object?>>[file.toMap()];
+              default:
+                return <Object?>[];
+            }
+          });
+
+      await pumpEditor(tester, file: file);
+
+      await tester.scrollUntilVisible(
+        find.text('Generation settings'),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Update quiz types and target counts for this source file.'),
+        findsOneWidget,
+      );
+      expect(find.text('Difficulty'), findsNothing);
+
+      expect(find.widgetWithText(ChoiceChip, 'Easy'), findsNothing);
+      expect(find.widgetWithText(ChoiceChip, 'Medium'), findsNothing);
+      expect(find.widgetWithText(ChoiceChip, 'Hard'), findsNothing);
+      expect(find.widgetWithText(ChoiceChip, 'Exact'), findsNothing);
+
+      expect(find.text('Quiz types'), findsOneWidget);
+      expect(
+        find.text('Save Changes and Regenerate', skipOffstage: false),
+        findsOneWidget,
+      );
     },
   );
 }

@@ -847,4 +847,68 @@ class LockInDatabaseMigrationTest {
         }
         db.close()
     }
+
+    @Test
+    fun migrate7To8_addsExtractedImagesColumnWithDefaultValue() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        context.deleteDatabase(dbName)
+        val factory = FrameworkSQLiteOpenHelperFactory()
+
+        val v7Config = SupportSQLiteOpenHelper.Configuration.builder(context)
+            .name(dbName)
+            .callback(object : SupportSQLiteOpenHelper.Callback(7) {
+                override fun onCreate(db: SupportSQLiteDatabase) {
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS StudyFiles (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            file_name TEXT NOT NULL,
+                            file_type TEXT NOT NULL,
+                            extracted_text TEXT NOT NULL,
+                            created_at TEXT NOT NULL
+                        )
+                        """.trimIndent()
+                    )
+                    db.execSQL(
+                        "INSERT INTO StudyFiles (file_name, file_type, extracted_text, created_at) VALUES ('legacy.pdf', 'pdf', 'legacy text', '2026-03-15')"
+                    )
+                }
+
+                override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+            })
+            .build()
+
+        factory.create(v7Config).writableDatabase.close()
+
+        val v8Config = SupportSQLiteOpenHelper.Configuration.builder(context)
+            .name(dbName)
+            .callback(object : SupportSQLiteOpenHelper.Callback(8) {
+                override fun onCreate(db: SupportSQLiteDatabase) {}
+
+                override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
+                    if (oldVersion == 7 && newVersion == 8) {
+                        LockInDatabase.MIGRATION_7_8.migrate(db)
+                    }
+                }
+            })
+            .build()
+
+        val db = factory.create(v8Config).writableDatabase
+        db.query("PRAGMA table_info('StudyFiles')").use { cursor ->
+            var hasExtractedImages = false
+            while (cursor.moveToNext()) {
+                if (cursor.getString(1) == "extracted_images") {
+                    hasExtractedImages = true
+                    break
+                }
+            }
+            assertEquals(true, hasExtractedImages)
+        }
+
+        db.query("SELECT extracted_images FROM StudyFiles WHERE file_name = 'legacy.pdf'").use { cursor ->
+            cursor.moveToFirst()
+            assertEquals("[]", cursor.getString(0))
+        }
+        db.close()
+    }
 }

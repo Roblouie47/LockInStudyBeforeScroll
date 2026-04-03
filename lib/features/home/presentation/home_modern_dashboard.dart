@@ -43,6 +43,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
 
   Map<String, dynamic> _permissions = {};
   bool _startingMonitor = false;
+  bool _startingTargetRunning = false;
   OnboardingProgress _onboardingProgress = const OnboardingProgress(
     uploaded: false,
     generated: false,
@@ -52,6 +53,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   Timer? _monitoringHealthSampler;
   bool _samplingVitals = false;
   MonitoringHealthModel? _monitoringHealth;
+  int _monitoringTransitionToken = 0;
   bool _isActiveTab = true;
   bool _isAppResumed = true;
 
@@ -181,15 +183,65 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
       if (!mounted || !_isActiveTab || !_isAppResumed) {
         return;
       }
-      final previous = _monitoringHealth;
-      if (previous?.isRunning == health.isRunning &&
-          previous?.lastHeartbeatAtMs == health.lastHeartbeatAtMs) {
-        return;
-      }
-      setState(() => _monitoringHealth = health);
+      _setMonitoringHealthIfChanged(health);
     } catch (_) {
       // Keep dashboard stable even if health endpoint is transiently unavailable.
     }
+  }
+
+  void _setMonitoringHealthIfChanged(MonitoringHealthModel health) {
+    final previous = _monitoringHealth;
+    if (previous?.isRunning == health.isRunning &&
+        previous?.lastHeartbeatAtMs == health.lastHeartbeatAtMs) {
+      return;
+    }
+    setState(() => _monitoringHealth = health);
+  }
+
+  Future<bool> _waitForMonitoringRunningState({
+    required bool targetRunning,
+    int maxAttempts = 8,
+    Duration retryDelay = const Duration(milliseconds: 180),
+    bool requireHealthy = false,
+    bool applyIntermediateState = true,
+    bool allowBackgroundDuringWait = false,
+  }) async {
+    var reachedTarget = false;
+    for (var attempt = 0; attempt < maxAttempts; attempt++) {
+      if (!_isActiveTab || !_isAppResumed) {
+        if (!allowBackgroundDuringWait) {
+          return false;
+        }
+      }
+      if (!mounted) {
+        return false;
+      }
+      try {
+        final health = await NativeChannelService.getMonitoringHealth();
+        if (!mounted) {
+          return false;
+        }
+        if ((!_isActiveTab || !_isAppResumed) && !allowBackgroundDuringWait) {
+          return false;
+        }
+        final healthyMatch = !requireHealthy || health.isHealthy();
+        reachedTarget =
+            targetRunning == health.isRunning &&
+            (targetRunning ? healthyMatch : true);
+        if (applyIntermediateState || reachedTarget) {
+          _setMonitoringHealthIfChanged(health);
+        }
+        if (reachedTarget) {
+          return true;
+        }
+      } catch (_) {
+        // Retry transient failures while the service transitions.
+      }
+      if (attempt < maxAttempts - 1) {
+        await Future<void>.delayed(retryDelay);
+      }
+    }
+    return reachedTarget;
   }
 
   Future<void> _sampleVitalsNow() async {
@@ -267,6 +319,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     final titleController = TextEditingController();
     final descriptionController = TextEditingController();
     String? screenshotPath;
+    bool includeDebugReport = false;
     bool submitting = false;
     String? formError;
 
@@ -314,6 +367,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                   title: title,
                   description: description,
                   screenshotPath: screenshotPath,
+                  includeDebugReport: includeDebugReport,
                 );
                 if (!mounted) {
                   return;
@@ -397,6 +451,29 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                           ),
                       ],
                     ),
+                    ExpansionTile(
+                      tilePadding: EdgeInsets.zero,
+                      childrenPadding: EdgeInsets.zero,
+                      title: const Text('Advanced options'),
+                      subtitle: const Text(
+                        'Enable only when support asks for diagnostics.',
+                      ),
+                      children: [
+                        CheckboxListTile.adaptive(
+                          contentPadding: EdgeInsets.zero,
+                          value: includeDebugReport,
+                          onChanged: submitting
+                              ? null
+                              : (value) => setSheetState(
+                                  () => includeDebugReport = value ?? false,
+                                ),
+                          title: const Text('Include debug report'),
+                          subtitle: const Text(
+                            'Adds internal diagnostics only when you request it.',
+                          ),
+                        ),
+                      ],
+                    ),
                     if (formError != null) ...[
                       const SizedBox(height: 8),
                       Text(
@@ -439,11 +516,15 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   bool get _hasAllRequiredPermissions =>
       _permissions['usageStats'] == true && _permissions['overlay'] == true;
 
+  bool get _isProtectionRunning => _monitoringHealth?.isRunning == true;
+
   bool get _isProtectionActive => _monitoringHealth?.isHealthy() == true;
 
   String get _protectionStatusLabel {
     if (_startingMonitor) {
-      return 'Updating protection...';
+      return _startingTargetRunning
+          ? 'Starting protection...'
+          : 'Stopping protection...';
     }
     if (_isProtectionActive) {
       return 'Protected';
@@ -458,6 +539,11 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   }
 
   String get _protectionStatusSubtitle {
+    if (_startingMonitor) {
+      return _startingTargetRunning
+          ? 'Turning on the protection service.'
+          : 'Turning off the protection service.';
+    }
     if (_isProtectionActive) {
       return 'Distracting apps stay behind your quiz gate.';
     }
@@ -530,18 +616,83 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   }
 
   Future<void> _startMonitoring() async {
-    setState(() => _startingMonitor = true);
+    if (_startingMonitor) {
+      return;
+    }
+    final transitionToken = ++_monitoringTransitionToken;
+    setState(() {
+      _startingMonitor = true;
+      _startingTargetRunning = true;
+    });
     try {
       await NativeChannelService.startMonitoring();
-      if (!context.mounted) {
+      if (!context.mounted || transitionToken != _monitoringTransitionToken) {
         return;
       }
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Protection is now active.')),
+        const SnackBar(content: Text('Starting protection...')),
       );
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-      await _loadMonitoringHealth();
-      await _sampleVitalsNow();
+
+      final runningConfirmed = await _waitForMonitoringRunningState(
+        targetRunning: true,
+        maxAttempts: 45,
+        retryDelay: const Duration(milliseconds: 200),
+        requireHealthy: false,
+        applyIntermediateState: true,
+        allowBackgroundDuringWait: true,
+      );
+
+      if (!context.mounted || transitionToken != _monitoringTransitionToken) {
+        return;
+      }
+
+      if (!runningConfirmed) {
+        try {
+          await NativeChannelService.stopMonitoring();
+          await _waitForMonitoringRunningState(
+            targetRunning: false,
+            maxAttempts: 10,
+            retryDelay: const Duration(milliseconds: 200),
+            applyIntermediateState: true,
+          );
+        } catch (_) {
+          // Keep feedback stable even if rollback cannot be confirmed.
+        }
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Protection could not be activated. Please try again.',
+              ),
+            ),
+          );
+        }
+        return;
+      }
+
+      // Service is running on first tap. Continue with health confirmation
+      // without forcing a second tap if heartbeat arrives later.
+      if (_isProtectionActive) {
+        await _sampleVitalsNow();
+        if (context.mounted && transitionToken == _monitoringTransitionToken) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Protection is now active.')),
+          );
+        }
+        return;
+      }
+
+      if (context.mounted && transitionToken == _monitoringTransitionToken) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Protection is starting. Final health check is in progress.',
+            ),
+          ),
+        );
+      }
+
+      unawaited(_completeProtectionStartupHealthCheck(transitionToken));
     } on PlatformException catch (e) {
       if (!context.mounted) {
         return;
@@ -557,10 +708,58 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
         context,
       ).showSnackBar(SnackBar(content: Text(message)));
     } finally {
-      if (mounted) {
+      if (mounted && transitionToken == _monitoringTransitionToken) {
         setState(() => _startingMonitor = false);
       }
     }
+  }
+
+  Future<void> _completeProtectionStartupHealthCheck(int transitionToken) async {
+    final activated = await _waitForMonitoringRunningState(
+      targetRunning: true,
+      maxAttempts: 120,
+      retryDelay: const Duration(milliseconds: 250),
+      requireHealthy: true,
+      applyIntermediateState: true,
+      allowBackgroundDuringWait: true,
+    );
+
+    if (!mounted || transitionToken != _monitoringTransitionToken) {
+      return;
+    }
+
+    if (activated) {
+      await _sampleVitalsNow();
+      if (!mounted || transitionToken != _monitoringTransitionToken) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Protection is now active.')),
+      );
+      return;
+    }
+
+    await _loadMonitoringHealth();
+    if (!mounted || transitionToken != _monitoringTransitionToken) {
+      return;
+    }
+
+    if (_isProtectionRunning && !_isProtectionActive) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Protection is still starting. Keep this screen open for a moment.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Protection could not be activated. Please try again.'),
+      ),
+    );
   }
 
   @override
@@ -695,7 +894,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                       width: itemWidth,
                       child: _HeroMetric(
                         label: 'Protection',
-                        value: _isProtectionActive ? 'On' : 'Off',
+                        value: _isProtectionRunning ? 'On' : 'Off',
                       ),
                     ),
                     SizedBox(
@@ -717,11 +916,13 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
 
   Widget _buildActionPanel(ThemeData theme) {
     final bool canToggle = !_startingMonitor;
+    final bool isRunning = _isProtectionRunning;
     final bool isProtected = _isProtectionActive;
-    final Color stateAccent = _startingMonitor
+    final bool isTransitioning = _startingMonitor || (isRunning && !isProtected);
+    final Color stateAccent = isTransitioning
         ? AppTheme.infoColor
         : (isProtected ? AppTheme.successColor : AppTheme.highlightColor);
-    final IconData stateIcon = _startingMonitor
+    final IconData stateIcon = isTransitioning
         ? Icons.sync_rounded
         : (isProtected ? Icons.verified_user_rounded : Icons.gpp_bad_rounded);
     return AppHeroPanel(
@@ -733,7 +934,9 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
       metrics: [
         AppHeroMetric(
           label: 'Protection',
-          value: isProtected ? 'Enabled' : 'Off',
+          value: isProtected
+              ? 'Enabled'
+              : (isRunning ? 'Starting' : 'Off'),
           icon: Icons.verified_user_rounded,
           color: stateAccent,
         ),
@@ -755,7 +958,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
       primaryAction: FilledButton.icon(
         onPressed: canToggle
             ? () {
-                if (_isProtectionActive) {
+                if (isRunning) {
                   _stopMonitoring();
                 } else {
                   _startMonitoring();
@@ -768,7 +971,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
           foregroundColor: theme.colorScheme.primary,
         ),
         icon: Icon(
-          _startingMonitor
+          (_startingMonitor || (isRunning && !isProtected))
               ? Icons.sync_rounded
               : (isProtected
                     ? Icons.verified_user_rounded
@@ -776,8 +979,10 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
         ),
         label: Text(
           _startingMonitor
-              ? 'Updating...'
-              : (isProtected ? 'Protection on' : 'Start protection'),
+            ? (_startingTargetRunning ? 'Starting...' : 'Stopping...')
+              : (isProtected
+                    ? 'Protection on'
+                    : (isRunning ? 'Starting protection...' : 'Start protection')),
         ),
       ),
       secondaryAction: ConstrainedBox(
@@ -875,7 +1080,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   // ignore: unused_element
   Widget _buildActionCard(ThemeData theme) {
     final bool canToggle = !_startingMonitor;
-    final bool isProtected = _isProtectionActive;
+    final bool isProtected = _isProtectionRunning;
     final Color stateAccent = _startingMonitor
         ? AppTheme.infoColor
         : (isProtected ? AppTheme.successColor : AppTheme.highlightColor);
@@ -925,7 +1130,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
             child: ElevatedButton(
               onPressed: canToggle
                   ? () {
-                      if (_isProtectionActive) {
+                      if (isProtected) {
                         _stopMonitoring();
                       } else {
                         _startMonitoring();
@@ -979,13 +1184,23 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   }
 
   Future<void> _stopMonitoring() async {
-    setState(() => _startingMonitor = true);
+    if (_startingMonitor) {
+      return;
+    }
+    final transitionToken = ++_monitoringTransitionToken;
+    setState(() {
+      _startingMonitor = true;
+      _startingTargetRunning = false;
+    });
     try {
       await NativeChannelService.stopMonitoring();
       if (!context.mounted) {
         return;
       }
-      await Future<void>.delayed(const Duration(milliseconds: 250));
+      await _waitForMonitoringRunningState(
+        targetRunning: false,
+        applyIntermediateState: true,
+      );
       await _loadMonitoringHealth();
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Lock protection turned off.')),
@@ -1000,7 +1215,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
         ),
       );
     } finally {
-      if (mounted) {
+      if (mounted && transitionToken == _monitoringTransitionToken) {
         setState(() => _startingMonitor = false);
       }
     }

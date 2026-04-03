@@ -5,11 +5,15 @@ import 'package:flutter/material.dart';
 import '../../../../core/db/database_helper.dart';
 import '../../../../core/models/models.dart';
 import '../../../../core/models/quiz_type.dart';
+import '../../../../core/services/achievement_service.dart';
 import '../../../../core/services/locked_app_quiz_service.dart';
+import '../../../../core/services/achievement_unlock_feedback_service.dart';
 import '../../../../core/services/native_channel_service.dart';
 import '../../../../core/services/sync_queue_service.dart';
 import '../../../../core/theme/layout_tokens.dart';
 import '../../../../core/widgets/app_surfaces.dart';
+
+enum _LockedAppsViewFilter { all, locked, available }
 
 class LockedAppsScreen extends StatefulWidget {
   const LockedAppsScreen({super.key});
@@ -31,6 +35,7 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
   final Set<String> _iconLoading = <String>{};
   bool _isLoading = true;
   String _query = '';
+  _LockedAppsViewFilter _activeFilter = _LockedAppsViewFilter.all;
 
   @override
   void initState() {
@@ -109,6 +114,28 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
     await _syncLockedPackages();
   }
 
+  Future<void> _refreshInstalledApps() async {
+    await _loadInstalledApps();
+  }
+
+  void _setActiveFilter(_LockedAppsViewFilter filter) {
+    if (_activeFilter == filter || !mounted) {
+      return;
+    }
+    setState(() => _activeFilter = filter);
+  }
+
+  List<LockedAppModel> _appsForActiveFilter(List<LockedAppModel> apps) {
+    switch (_activeFilter) {
+      case _LockedAppsViewFilter.locked:
+        return apps.where((app) => app.isLocked).toList(growable: false);
+      case _LockedAppsViewFilter.available:
+        return apps.where((app) => !app.isLocked).toList(growable: false);
+      case _LockedAppsViewFilter.all:
+        return apps;
+    }
+  }
+
   Future<void> _loadRuleConfigs() async {
     final configs = await LockedAppQuizService.loadConfigs();
     _ruleConfigs
@@ -157,6 +184,13 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
     });
 
     await _syncLockedPackages();
+    if (shouldLock && mounted) {
+      await AchievementService.instance.recordLockedAppAdded(app.packageName);
+      await AchievementUnlockFeedbackService.checkAndNotify(
+        context,
+        trigger: 'locked_app_toggled',
+      );
+    }
   }
 
   Future<void> _syncLockedPackages() async {
@@ -621,7 +655,7 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
                               setModalState(() {
                                 updateDraft(
                                   draft.copyWith(
-                            requiredCorrectAnswers: value.round(),
+                                    requiredCorrectAnswers: value.round(),
                                   ),
                                 );
                               });
@@ -719,20 +753,173 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
     }
   }
 
+  Widget _buildAppsList(
+    ThemeData theme,
+    List<LockedAppModel> visibleApps, {
+    required _LockedAppsViewFilter activeFilter,
+  }) {
+    if (_isLoading) {
+      return ListView(
+        physics: const BouncingScrollPhysics(
+          parent: AlwaysScrollableScrollPhysics(),
+        ),
+        children: const [
+          SizedBox(height: 120),
+          Center(child: CircularProgressIndicator()),
+          SizedBox(height: 120),
+        ],
+      );
+    }
+
+    if (visibleApps.isEmpty) {
+      final hasSearchQuery = _query.trim().isNotEmpty;
+      final emptyTitle = hasSearchQuery
+          ? 'No apps match your search'
+          : (activeFilter == _LockedAppsViewFilter.locked
+                ? 'No locked apps yet'
+                : (activeFilter == _LockedAppsViewFilter.available
+                      ? 'No available apps'
+                      : 'No apps found'));
+      final emptyMessage = hasSearchQuery
+          ? 'Try a different search or switch to another filter.'
+          : (activeFilter == _LockedAppsViewFilter.locked
+                ? 'Enable lock on an app to see it here.'
+                : (activeFilter == _LockedAppsViewFilter.available
+                      ? 'All detected apps are currently locked.'
+                      : 'Try pulling down to refresh the app list.'));
+      return ListView(
+        physics: const BouncingScrollPhysics(
+          parent: AlwaysScrollableScrollPhysics(),
+        ),
+        children: [
+          AppEmptyStateCard(
+            icon: Icons.apps_outlined,
+            title: emptyTitle,
+            message: emptyMessage,
+          ),
+        ],
+      );
+    }
+
+    return ListView.builder(
+      physics: const BouncingScrollPhysics(
+        parent: AlwaysScrollableScrollPhysics(),
+      ),
+      itemCount: visibleApps.length,
+      itemBuilder: (context, index) {
+        final app = visibleApps[index];
+        final rule = _ruleFor(app.packageName);
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: AppSectionCard(
+            padding: const EdgeInsets.all(16),
+            accentColor: app.isLocked
+                ? theme.colorScheme.primary
+                : theme.colorScheme.secondary,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _AppIcon(
+                  packageName: app.packageName,
+                  bytes: _iconCache[app.packageName],
+                  onVisible: _loadIconIfNeeded,
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              app.appName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.titleSmall,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 6,
+                            ),
+                            decoration: BoxDecoration(
+                              color:
+                                  (app.isLocked
+                                          ? theme.colorScheme.primary
+                                          : theme
+                                                .colorScheme
+                                                .surfaceContainerHighest)
+                                      .withValues(
+                                        alpha: app.isLocked ? 0.12 : 1,
+                                      ),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              app.isLocked ? 'Locked' : 'Open',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: app.isLocked
+                                    ? theme.colorScheme.primary
+                                    : theme.colorScheme.onSurfaceVariant,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        _subtitleForRule(rule),
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall,
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: () => _openRuleEditor(app),
+                              icon: const Icon(Icons.edit_rounded),
+                              label: const Text('Edit'),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Switch(
+                            value: app.isLocked,
+                            onChanged: (value) => _toggleLock(app, value),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final screenWidth = MediaQuery.sizeOf(context).width;
+    final filteredByLockState = _appsForActiveFilter(_apps);
     final visibleApps = _query.isEmpty
-        ? _apps
-        : _apps
+        ? filteredByLockState
+        : filteredByLockState
               .where(
                 (app) =>
                     app.appName.toLowerCase().contains(_query) ||
                     app.packageName.toLowerCase().contains(_query),
               )
-              .toList();
+              .toList(growable: false);
     final lockedCount = _apps.where((e) => e.isLocked).length;
+    final availableCount = _apps.where((e) => !e.isLocked).length;
 
     return SafeArea(
       child: AppPageFrame(
@@ -756,11 +943,6 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
                         'Choose locked apps and tune each unlock rule.',
                     icon: Icons.lock_outline_rounded,
                     accentColor: theme.colorScheme.primary,
-                    trailing: IconButton(
-                      onPressed: _loadInstalledApps,
-                      icon: const Icon(Icons.refresh_rounded),
-                      tooltip: 'Refresh installed apps',
-                    ),
                   ),
                   const SizedBox(height: 16),
                   TextField(
@@ -772,22 +954,51 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
                     ),
                   ),
                   const SizedBox(height: 14),
+                  Text('Filter apps', style: theme.textTheme.labelLarge),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      _AppFilterChip(
+                        key: const ValueKey<String>('locked-apps-filter-all'),
+                        label: 'All',
+                        count: _apps.length,
+                        icon: Icons.apps_rounded,
+                        selected: _activeFilter == _LockedAppsViewFilter.all,
+                        onTap: () =>
+                            _setActiveFilter(_LockedAppsViewFilter.all),
+                      ),
+                      _AppFilterChip(
+                        key: const ValueKey<String>(
+                          'locked-apps-filter-locked',
+                        ),
+                        label: 'Locked',
+                        count: lockedCount,
+                        icon: Icons.lock_rounded,
+                        selected: _activeFilter == _LockedAppsViewFilter.locked,
+                        onTap: () =>
+                            _setActiveFilter(_LockedAppsViewFilter.locked),
+                      ),
+                      _AppFilterChip(
+                        key: const ValueKey<String>(
+                          'locked-apps-filter-available',
+                        ),
+                        label: 'Available',
+                        count: availableCount,
+                        icon: Icons.lock_open_rounded,
+                        selected:
+                            _activeFilter == _LockedAppsViewFilter.available,
+                        onTap: () =>
+                            _setActiveFilter(_LockedAppsViewFilter.available),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
                   Wrap(
                     spacing: 10,
                     runSpacing: 10,
                     children: [
-                      AppMetricPill(
-                        label: 'Locked',
-                        value: '$lockedCount',
-                        icon: Icons.lock_rounded,
-                        accentColor: theme.colorScheme.primary,
-                      ),
-                      AppMetricPill(
-                        label: 'Available',
-                        value: '${_apps.length}',
-                        icon: Icons.apps_rounded,
-                        accentColor: theme.colorScheme.secondary,
-                      ),
                       AppMetricPill(
                         label: 'Search results',
                         value: '${visibleApps.length}',
@@ -801,131 +1012,64 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
             ),
             const SizedBox(height: AppLayoutTokens.compactSectionGap),
             Expanded(
-              child: _isLoading
-                  ? const Center(child: CircularProgressIndicator())
-                  : visibleApps.isEmpty
-                  ? const AppEmptyStateCard(
-                      icon: Icons.apps_outlined,
-                      title: 'No apps found',
-                      message: 'Try a different search or refresh the list.',
-                    )
-                  : ListView.builder(
-                      itemCount: visibleApps.length,
-                      itemBuilder: (context, index) {
-                        final app = visibleApps[index];
-                        final rule = _ruleFor(app.packageName);
-                        return Padding(
-                          padding: const EdgeInsets.only(bottom: 12),
-                          child: AppSectionCard(
-                            padding: const EdgeInsets.all(16),
-                            accentColor: app.isLocked
-                                ? theme.colorScheme.primary
-                                : theme.colorScheme.secondary,
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                _AppIcon(
-                                  packageName: app.packageName,
-                                  bytes: _iconCache[app.packageName],
-                                  onVisible: _loadIconIfNeeded,
-                                ),
-                                const SizedBox(width: 14),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Row(
-                                        children: [
-                                          Expanded(
-                                            child: Text(
-                                              app.appName,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: theme.textTheme.titleSmall,
-                                            ),
-                                          ),
-                                          const SizedBox(width: 8),
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 10,
-                                              vertical: 6,
-                                            ),
-                                            decoration: BoxDecoration(
-                                              color:
-                                                  (app.isLocked
-                                                          ? theme
-                                                                .colorScheme
-                                                                .primary
-                                                          : theme
-                                                                .colorScheme
-                                                                .surfaceContainerHighest)
-                                                      .withValues(
-                                                        alpha: app.isLocked
-                                                            ? 0.12
-                                                            : 1,
-                                                      ),
-                                              borderRadius:
-                                                  BorderRadius.circular(999),
-                                            ),
-                                            child: Text(
-                                              app.isLocked ? 'Locked' : 'Open',
-                                              style: theme.textTheme.bodySmall
-                                                  ?.copyWith(
-                                                    color: app.isLocked
-                                                        ? theme
-                                                              .colorScheme
-                                                              .primary
-                                                        : theme
-                                                              .colorScheme
-                                                              .onSurfaceVariant,
-                                                    fontWeight: FontWeight.w700,
-                                                  ),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                      const SizedBox(height: 6),
-                                      Text(
-                                        _subtitleForRule(rule),
-                                        maxLines: 3,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: theme.textTheme.bodySmall,
-                                      ),
-                                      const SizedBox(height: 12),
-                                      Row(
-                                        children: [
-                                          Expanded(
-                                            child: OutlinedButton.icon(
-                                              onPressed: () =>
-                                                  _openRuleEditor(app),
-                                              icon: const Icon(
-                                                Icons.edit_rounded,
-                                              ),
-                                              label: const Text('Edit'),
-                                            ),
-                                          ),
-                                          const SizedBox(width: 12),
-                                          Switch(
-                                            value: app.isLocked,
-                                            onChanged: (value) =>
-                                                _toggleLock(app, value),
-                                          ),
-                                        ],
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        );
-                      },
-                    ),
+              child: RefreshIndicator.adaptive(
+                onRefresh: _refreshInstalledApps,
+                child: _buildAppsList(
+                  theme,
+                  visibleApps,
+                  activeFilter: _activeFilter,
+                ),
+              ),
             ),
           ],
         ),
       ),
+    );
+  }
+}
+
+class _AppFilterChip extends StatelessWidget {
+  const _AppFilterChip({
+    super.key,
+    required this.label,
+    required this.count,
+    required this.icon,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final int count;
+  final IconData icon;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+
+    return ChoiceChip(
+      avatar: Icon(
+        icon,
+        size: 16,
+        color: selected ? colorScheme.primary : colorScheme.onSurfaceVariant,
+      ),
+      label: Text('$label ($count)'),
+      selected: selected,
+      showCheckmark: false,
+      visualDensity: VisualDensity.compact,
+      backgroundColor: colorScheme.surfaceContainerHighest,
+      selectedColor: colorScheme.primaryContainer.withValues(alpha: 0.55),
+      side: BorderSide(
+        color: selected ? colorScheme.primary : colorScheme.outlineVariant,
+        width: selected ? 1.4 : 1,
+      ),
+      labelStyle: theme.textTheme.labelMedium?.copyWith(
+        fontWeight: FontWeight.w700,
+        color: selected ? colorScheme.primary : colorScheme.onSurface,
+      ),
+      onSelected: (_) => onTap(),
     );
   }
 }

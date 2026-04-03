@@ -992,6 +992,46 @@ xqz // 11 77 @@
     );
 
     test(
+      'rejects random nearby keyword bags instead of inventing fake definitions',
+      () {
+        const source = '''
+Photosynthesis
+leaf chlorophyll sunlight plant
+
+Mitochondria
+process of producing usable energy for the cell
+''';
+
+        final preview = engine.buildPreviewSync(
+          sourceText: source,
+          quizTypes: allQuizTypes(),
+          targetCount: 8,
+          difficulty: 'medium',
+          preserveSourceWording: true,
+        );
+
+        expect(
+          preview.records.any(
+            (record) =>
+                record.title == 'Photosynthesis' &&
+                (record.type == StructuredRecordType.termDefinition ||
+                    record.type == StructuredRecordType.conceptExplanation),
+          ),
+          isFalse,
+        );
+        expect(
+          preview.records.any(
+            (record) =>
+                record.title == 'Mitochondria' &&
+                (record.type == StructuredRecordType.termDefinition ||
+                    record.type == StructuredRecordType.conceptExplanation),
+          ),
+          isTrue,
+        );
+      },
+    );
+
+    test(
       'builds richer structured records and tracks extraction coverage by topic',
       () {
         const source = '''
@@ -1030,6 +1070,223 @@ Steps in Communication Process: Sender, Message, Receiver
         expect(
           preview.coverage.skipReasons.keys.join(' ').toLowerCase(),
           contains('validated structured relationship'),
+        );
+      },
+    );
+
+    test(
+      'recovers heading-owned paragraph explanations across blank-separated sections',
+      () {
+        const source = '''
+Communication
+
+The process of sharing information between people to create common understanding.
+
+Barriers to Communication
+
+Noise is anything that disrupts the message.
+''';
+
+        final preview = engine.buildPreviewSync(
+          sourceText: source,
+          quizTypes: allQuizTypes(),
+          targetCount: 8,
+          difficulty: 'medium',
+          preserveSourceWording: true,
+        );
+
+        final communicationRecord = preview.records.firstWhere(
+          (record) =>
+              record.type == StructuredRecordType.conceptExplanation &&
+              record.title == 'Communication',
+        );
+        expect(
+          '${communicationRecord.fields['concept'] ?? ''}',
+          'Communication',
+        );
+        expect(
+          communicationRecord.content.toLowerCase(),
+          contains('sharing information'),
+        );
+        expect(communicationRecord.sectionId, 'communication');
+
+        final noiseRecord = preview.records.firstWhere(
+          (record) =>
+              record.type == StructuredRecordType.termDefinition &&
+              record.title == 'Noise',
+        );
+        expect(noiseRecord.sectionId, 'barriers_to_communication');
+      },
+    );
+
+    test(
+      'balances validated generation across later sections instead of taking only the earliest section',
+      () {
+        const source = '''
+Cell Parts
+Nucleus - control center of the cell
+Mitochondria - produces energy for the cell
+Ribosome - makes proteins
+Membrane - regulates what enters and leaves the cell
+
+Forces
+Mass - amount of matter in an object
+Force - push or pull on an object
+Acceleration - rate of change in velocity
+Velocity - speed with direction
+''';
+
+        final preview = engine.buildPreviewSync(
+          sourceText: source,
+          quizTypes: {QuizType.identification},
+          targetCount: 4,
+          difficulty: 'medium',
+          preserveSourceWording: true,
+        );
+        final result = engine.generate(
+          preview: preview,
+          config: const SmartQuizGenerationConfig(
+            noteId: 12,
+            sourceText: source,
+            targetCount: 4,
+            quizTypes: {QuizType.identification},
+            perTypeTargetCounts: {QuizType.identification: 4},
+            difficulty: 'medium',
+            sourceFile: null,
+            preserveSourceWording: true,
+          ),
+        );
+
+        final sections = result.candidates
+            .map(
+              (candidate) =>
+                  '${candidate.traceability.metadata['record_section_id'] ?? ''}'
+                      .trim(),
+            )
+            .where((value) => value.isNotEmpty)
+            .toSet();
+
+        expect(sections, contains('cell_parts'));
+        expect(sections, contains('forces'));
+      },
+    );
+
+    test(
+      'preserves formula expressions and variable meanings for exact subject content',
+      () {
+        const source = '''
+Kinetic Energy
+The formula for kinetic energy is KE = 1/2mv^2
+where m is mass (kg)
+where v is velocity (m/s)
+''';
+
+        final preview = engine.buildPreviewSync(
+          sourceText: source,
+          quizTypes: {QuizType.fillInTheBlanks, QuizType.identification},
+          targetCount: 6,
+          difficulty: 'medium',
+          preserveSourceWording: true,
+        );
+
+        expect(
+          preview.items,
+          isNotEmpty,
+          reason: 'normalized=${preview.normalizedText}',
+        );
+        expect(
+          preview.records.map((record) => record.type).toList(),
+          contains(StructuredRecordType.formulaExplanation),
+          reason: preview.records
+              .map(
+                (record) =>
+                    '${record.type.id}:${record.title}:${record.content}',
+              )
+              .join(' || '),
+        );
+        final formulaRecord = preview.records.firstWhere(
+          (record) => record.type == StructuredRecordType.formulaExplanation,
+        );
+        expect(
+          '${formulaRecord.fields['formula_expression'] ?? ''}'
+              .replaceAll(' ', '')
+              .toLowerCase(),
+          'ke=1/2mv^2',
+        );
+        expect(
+          preview.records.any(
+            (record) =>
+                record.type == StructuredRecordType.variableMeaning &&
+                '${record.fields['variable_symbol'] ?? ''}' == 'm' &&
+                '${record.fields['meaning'] ?? record.content}'
+                    .toLowerCase()
+                    .contains('mass'),
+          ),
+          isTrue,
+        );
+        expect(
+          preview.records.any(
+            (record) =>
+                record.type == StructuredRecordType.variableMeaning &&
+                '${record.fields['variable_symbol'] ?? ''}' == 'v' &&
+                '${record.fields['meaning'] ?? record.content}'
+                    .toLowerCase()
+                    .contains('velocity'),
+          ),
+          isTrue,
+        );
+
+        final result = engine.generate(
+          preview: preview,
+          config: const SmartQuizGenerationConfig(
+            noteId: 13,
+            sourceText: source,
+            targetCount: 4,
+            quizTypes: {QuizType.fillInTheBlanks, QuizType.identification},
+            perTypeTargetCounts: {
+              QuizType.fillInTheBlanks: 2,
+              QuizType.identification: 2,
+            },
+            difficulty: 'medium',
+            sourceFile: null,
+            preserveSourceWording: true,
+          ),
+        );
+
+        final formulaCandidates = result.candidates
+            .where(
+              (candidate) =>
+                  candidate.questionTypeId == QuizType.fillInTheBlanks.id &&
+                  ((candidate.answerPayload['acceptable_answers'] as List?) ??
+                          const [])
+                      .map(
+                        (value) => '$value'.replaceAll(' ', '').toLowerCase(),
+                      )
+                      .contains('ke=1/2mv^2'),
+            )
+            .toList(growable: false);
+        expect(
+          formulaCandidates,
+          isNotEmpty,
+          reason:
+              'warnings=${result.validationWarnings.join(" || ")} candidates=${result.candidates.map((candidate) => "${candidate.questionTypeId}:${candidate.question}:${candidate.answerPayload["acceptable_answers"] ?? candidate.options}").join(" || ")}',
+        );
+        final formulaItem = formulaCandidates.first;
+        final acceptableAnswers =
+            (formulaItem.answerPayload['acceptable_answers'] as List)
+                .map((value) => '$value'.replaceAll(' ', '').toLowerCase())
+                .toSet();
+        expect(acceptableAnswers, contains('ke=1/2mv^2'));
+        expect(
+          result.candidates.any(
+            (candidate) =>
+                candidate.questionTypeId == QuizType.fillInTheBlanks.id &&
+                ((candidate.answerPayload['acceptable_answers'] as List?) ??
+                        const [])
+                    .map((value) => '$value'.trim().toLowerCase())
+                    .contains('m'),
+          ),
+          isTrue,
         );
       },
     );

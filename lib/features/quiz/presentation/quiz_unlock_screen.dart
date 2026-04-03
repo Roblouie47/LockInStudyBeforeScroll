@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -15,6 +17,8 @@ import '../../../../core/services/locked_app_quiz_service.dart';
 import '../../../../core/services/native_channel_service.dart';
 import '../../../../core/services/onboarding_service.dart';
 import '../../../../core/services/evaluation_answer_service.dart';
+import '../../../../core/services/achievement_service.dart';
+import '../../../../core/services/achievement_unlock_feedback_service.dart';
 import '../../../../core/services/quiz_session_service.dart';
 import '../../../../core/services/scoped_quiz_selection_service.dart';
 import '../../../../core/services/study_file_integrity_service.dart';
@@ -63,11 +67,18 @@ class QuizUnlockScreen extends StatefulWidget {
 
 class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+  static const double _matchingAutoScrollActivationEdge = 104;
+  static const double _matchingAutoScrollMinVelocity = 140;
+  static const double _matchingAutoScrollMaxVelocity = 560;
+
   final _db = DatabaseHelper.instance;
   final _sync = SyncQueueService.instance;
   final _unlockMinutesController = TextEditingController();
   final _typedAnswerController = TextEditingController();
+  final _quizScrollController = ScrollController();
+  final _quizScrollViewKey = GlobalKey();
   Timer? _sessionPersistDebounce;
+  Timer? _matchingAutoScrollTimer;
 
   List<QuestionModel> _questions = [];
   List<QuestionModel> _challengeQuestions = [];
@@ -100,6 +111,7 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
       <int, PracticeQuizQuestionProgress>{};
   bool _attemptedSessionRestore = false;
   bool _quizSessionRecorded = false;
+  bool _suspendSessionPersistence = false;
   List<QuestionModel> _practiceSessionQuestions = const <QuestionModel>[];
   bool _practiceRetryWrongOnlyRound = false;
   LockedAppQuizConfig _lockedQuizConfig = LockedAppQuizConfig.defaultValue;
@@ -107,11 +119,22 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
   LockedAppQuizSelectionResult? _lockedQuizSelection;
   LockedAppQuizScoreSummary _lockedSessionScore =
       LockedAppQuizScoreSummary.empty;
+  Set<String> _lockedScopedQuestionKeys = const <String>{};
+  Set<String> _lockedAllPoolQuestionKeys = const <String>{};
+  Set<String> _lockedExhaustedQuestionKeys = const <String>{};
+  int _lockedAnsweredAcrossPoolCount = 0;
+  int _lockedAnsweredAcrossPoolCountAtRoundStart = 0;
+  int _lockedTotalAcrossPoolCount = 0;
+  bool _lockedSharedScopeIncludesOtherApps = false;
+  int _lockedAnsweredByOtherAppsCount = 0;
   Map<QuizType, int> _lockedRemainingAvailableCountsByType =
       const <QuizType, int>{};
   List<String> _assignedSourceFiles = const <String>[];
   Map<QuizType, int> _assignedQuestionCountByType = const <QuizType, int>{};
   int _requiredCorrectAnswersForSession = 3;
+  bool _matchingDragActive = false;
+  double _matchingAutoScrollVelocity = 0;
+  Offset? _matchingDragGlobalPosition;
 
   late final AnimationController _animationController;
   late final Animation<double> _fadeIn;
@@ -128,6 +151,9 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
       parent: _animationController,
       curve: Curves.easeInOut,
     );
+    GestureBinding.instance.pointerRouter.addGlobalRoute(
+      _handleGlobalPointerEvent,
+    );
 
     _loadConfigAndQuestions();
     if (!_isPracticeMode) {
@@ -142,11 +168,16 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     WidgetsBinding.instance.removeObserver(this);
     _animationController.dispose();
     _sessionPersistDebounce?.cancel();
-    if (_configReady) {
+    _matchingAutoScrollTimer?.cancel();
+    GestureBinding.instance.pointerRouter.removeGlobalRoute(
+      _handleGlobalPointerEvent,
+    );
+    if (_configReady && !_suspendSessionPersistence) {
       unawaited(_persistSessionState());
     }
     _unlockMinutesController.dispose();
     _typedAnswerController.dispose();
+    _quizScrollController.dispose();
     unawaited(_recordQuizSessionIfNeeded());
     super.dispose();
   }
@@ -196,6 +227,77 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
   int get _requiredCorrectAnswers => _requiredCorrectAnswersForSession <= 0
       ? widget.requiredCorrectAnswers
       : _requiredCorrectAnswersForSession;
+
+  int get _lockedQuizConfiguredTotal {
+    if (_hasStrictAssignedQuiz &&
+        !_isPracticeMode &&
+        _lockedSharedScopeIncludesOtherApps &&
+        _lockedAnsweredByOtherAppsCount > 0 &&
+        _lockedTotalAcrossPoolCount > 0) {
+      return _lockedTotalAcrossPoolCount;
+    }
+    final configuredCounts = _assignedQuestionCountByType.isNotEmpty
+        ? _assignedQuestionCountByType
+        : _lockedQuizConfig.questionCountByType;
+    final total = configuredCounts.values.fold<int>(
+      0,
+      (sum, value) => sum + (value > 0 ? value : 0),
+    );
+    if (total > 0) {
+      return total;
+    }
+    return _lockedQuizConfig.totalItemCount;
+  }
+
+  int get _lockedQuizCompletedCount {
+    final completedKeys = _lockedExhaustedQuestionKeys.isNotEmpty
+        ? _lockedExhaustedQuestionKeys
+        : _lockedQuizProgress.attemptedQuestionKeys;
+    final scopedKeys = _lockedScopedQuestionKeys;
+    final completed = scopedKeys.isEmpty
+        ? completedKeys.length
+        : completedKeys.where(scopedKeys.contains).length;
+    final total = _lockedQuizConfiguredTotal;
+    if (total <= 0) {
+      return completed;
+    }
+    if (completed <= 0) {
+      return 0;
+    }
+    if (completed >= total) {
+      return total;
+    }
+    return completed;
+  }
+
+  int get _lockedQuizTotalAcrossPool {
+    if (_lockedTotalAcrossPoolCount > 0) {
+      return _lockedTotalAcrossPoolCount;
+    }
+    if (_lockedAllPoolQuestionKeys.isNotEmpty) {
+      return _lockedAllPoolQuestionKeys.length;
+    }
+    return _lockedQuizConfiguredTotal;
+  }
+
+  int get _lockedQuizAnsweredAcrossPool {
+    final total = _lockedQuizTotalAcrossPool;
+    final fallback = _lockedQuizCompletedCount;
+    if (total <= 0) {
+      return fallback;
+    }
+    final answered =
+        _lockedAnsweredAcrossPoolCount > 0 || _lockedTotalAcrossPoolCount > 0
+        ? _lockedAnsweredAcrossPoolCount
+        : fallback;
+    return answered.clamp(0, total);
+  }
+
+  bool get _isFullLockedQuizCompleted =>
+      _hasStrictAssignedQuiz &&
+      !_isPracticeMode &&
+      _lockedQuizConfiguredTotal > 0 &&
+      _lockedQuizCompletedCount >= _lockedQuizConfiguredTotal;
 
   Map<QuizType, int> get _requestedPracticeQuestionCountByType => {
     for (final entry
@@ -260,7 +362,7 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
   }
 
   void _scheduleSessionPersist() {
-    if (!_configReady) {
+    if (!_configReady || _suspendSessionPersistence) {
       return;
     }
     _sessionPersistDebounce?.cancel();
@@ -296,7 +398,7 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
   }
 
   Future<void> _persistSessionState() async {
-    if (!_configReady) {
+    if (!_configReady || _suspendSessionPersistence) {
       return;
     }
 
@@ -349,7 +451,12 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     await prefs.setString(_sessionStorageKey, jsonEncode(payload));
   }
 
-  Future<void> _clearSessionState() async {
+  Future<void> _clearSessionState({bool suspendPersistence = false}) async {
+    _sessionPersistDebounce?.cancel();
+    _sessionPersistDebounce = null;
+    if (suspendPersistence) {
+      _suspendSessionPersistence = true;
+    }
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_sessionStorageKey);
   }
@@ -412,15 +519,31 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
   }
 
   Future<void> _loadConfigAndQuestions() async {
+    _suspendSessionPersistence = false;
     if (_hasStrictAssignedQuiz && !_isPracticeMode) {
       final lockedConfig = await LockedAppQuizService.loadConfig(
         widget.packageName,
       );
-      final lockedProgress = await LockedAppQuizService.loadProgress(
-        widget.packageName,
-      );
+      final allLockedConfigs = await LockedAppQuizService.loadConfigs();
+      final allLockedProgress = await LockedAppQuizService.loadAllProgress();
+      final lockedProgress =
+          allLockedProgress[widget.packageName] ?? LockedAppQuizProgress.empty;
+      final sharedScopePackages =
+          LockedAppQuizService.resolveSharedScopePackages(
+            packageName: widget.packageName,
+            configs: allLockedConfigs,
+            sourceFileNames: lockedConfig.sourceFileNames,
+          );
       _lockedQuizConfig = lockedConfig;
       _lockedQuizProgress = lockedProgress;
+      _lockedExhaustedQuestionKeys =
+          LockedAppQuizService.aggregateExhaustedQuestionKeysForPackages(
+            allLockedProgress,
+            sharedScopePackages,
+          );
+      _lockedSharedScopeIncludesOtherApps = sharedScopePackages.any(
+        (name) => name != widget.packageName,
+      );
       _assignedSourceFiles = lockedConfig.sourceFileNames;
       _assignedQuestionCountByType = lockedConfig.questionCountByType;
       _requiredCorrectAnswersForSession = lockedConfig.requiredCorrectAnswers;
@@ -451,6 +574,7 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     final persistedUnlockMinutes =
         (persisted?['unlock_interval_minutes'] as num?)?.toInt();
     final requestedSourceFiles = _requestedSourceFiles.toSet();
+    final strictAssignedSession = _hasStrictAssignedQuiz && !_isPracticeMode;
     final requestedPracticeTypeCounts = _requestedPracticeQuestionCountByType;
     final initialRequestedQuizTypes =
         ((_assignedQuestionCountByType.isNotEmpty
@@ -475,7 +599,9 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
         persistedSourceFile.isNotEmpty &&
         (requestedSourceFiles.isEmpty ||
             requestedSourceFiles.contains(persistedSourceFile));
-    final defaultSourceFile = canUsePersistedSource
+    final defaultSourceFile = strictAssignedSession
+        ? null
+        : canUsePersistedSource
         ? persistedSourceFile
         : requestedSourceFiles.length == 1
         ? requestedSourceFiles.first
@@ -565,6 +691,18 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
   }
 
   List<String> _effectiveScopedSourceFiles() {
+    if (_hasStrictAssignedQuiz) {
+      if (_requestedSourceFiles.isNotEmpty) {
+        return _requestedSourceFiles;
+      }
+      return _availableFiles
+          .map((file) => file.fileName.trim())
+          .where((value) => value.isNotEmpty)
+          .toSet()
+          .toList(growable: false)
+        ..sort();
+    }
+
     if (_selectedSourceFile != null &&
         _selectedSourceFile!.trim().isNotEmpty &&
         (_requestedSourceFiles.isEmpty ||
@@ -573,14 +711,6 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     }
     if (_requestedSourceFiles.isNotEmpty) {
       return _requestedSourceFiles;
-    }
-    if (_hasStrictAssignedQuiz) {
-      return _availableFiles
-          .map((file) => file.fileName.trim())
-          .where((value) => value.isNotEmpty)
-          .toSet()
-          .toList(growable: false)
-        ..sort();
     }
     return const <String>[];
   }
@@ -623,6 +753,20 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     );
   }
 
+  int? _nextUnmasteredQuestionIndex(int startIndex) {
+    if (!_hasStrictAssignedQuiz || _isPracticeMode) {
+      return null;
+    }
+    final masteredKeys = _lockedQuizProgress.masteredQuestionKeys;
+    for (var index = startIndex; index < _challengeQuestions.length; index++) {
+      final key = _overallQuestionKey(_challengeQuestions[index]);
+      if (!masteredKeys.contains(key)) {
+        return index;
+      }
+    }
+    return null;
+  }
+
   Future<void> _loadQuestions() async {
     final effectiveDifficulty = _selectedDifficulty == 'exact'
         ? 'exact'
@@ -641,6 +785,13 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     int? nextRequiredCorrectAnswersForSession;
     Map<QuizType, int>? nextRemainingCountsByType;
     List<QuestionModel>? preselectedPracticeQuestions;
+    Set<String>? nextLockedAllPoolQuestionKeys;
+    Set<String>? nextLockedExhaustedQuestionKeys;
+    int? nextLockedAnsweredAcrossPoolCount;
+    int? nextLockedTotalAcrossPoolCount;
+    bool? nextLockedSharedScopeIncludesOtherApps;
+    int? nextLockedAnsweredByOtherAppsCount;
+    LockedAppQuizProgress? nextLockedProgress;
 
     if (_hasScopedSourceSet) {
       final effectiveSourceFiles = _effectiveScopedSourceFiles();
@@ -648,6 +799,35 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
         effectiveSourceFiles,
       );
       if (_hasStrictAssignedQuiz && !_isPracticeMode) {
+        final allLockedConfigs = await LockedAppQuizService.loadConfigs();
+        final allLockedProgress = await LockedAppQuizService.loadAllProgress();
+        final packageProgress =
+            allLockedProgress[widget.packageName] ?? _lockedQuizProgress;
+        final sharedScopePackages =
+            LockedAppQuizService.resolveSharedScopePackages(
+              packageName: widget.packageName,
+              configs: allLockedConfigs,
+              sourceFileNames: effectiveSourceFiles,
+            );
+        nextLockedSharedScopeIncludesOtherApps = sharedScopePackages.any(
+          (name) => name != widget.packageName,
+        );
+        final attemptedQuestionKeys =
+            LockedAppQuizService.aggregateAttemptedQuestionKeysForPackages(
+              allLockedProgress,
+              sharedScopePackages,
+            );
+        final exhaustedQuestionKeys =
+            LockedAppQuizService.aggregateExhaustedQuestionKeysForPackages(
+              allLockedProgress,
+              sharedScopePackages,
+            );
+        nextLockedExhaustedQuestionKeys = exhaustedQuestionKeys;
+        final packageExhaustedQuestionKeys = <String>{
+          ...packageProgress.attemptedQuestionKeys,
+          ...packageProgress.masteredQuestionKeys,
+        };
+
         final lockedTypes = _assignedQuestionCountByType.isNotEmpty
             ? _assignedQuestionCountByType.keys.toSet()
             : _lockedQuizConfig.quizTypes;
@@ -667,17 +847,38 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
         nextRequiredCorrectAnswersForSession =
             effectiveConfig.requiredCorrectAnswers;
         nextSelectedQuizTypesOverride = effectiveConfig.quizTypes;
+
+        final allPoolQuestionKeys = <String>{
+          for (final question in scopedQuestions)
+            if (studyQuizTypes().contains(_quizTypeFor(question)))
+              LockedAppQuizService.questionKey(question),
+        };
+        nextLockedAllPoolQuestionKeys = allPoolQuestionKeys;
+        final answeredAcrossPoolCount = allPoolQuestionKeys
+            .where(exhaustedQuestionKeys.contains)
+            .length;
+        final answeredByOtherAppsCount = allPoolQuestionKeys
+            .where(
+              (questionKey) =>
+                  exhaustedQuestionKeys.contains(questionKey) &&
+                  !packageExhaustedQuestionKeys.contains(questionKey),
+            )
+            .length;
+        nextLockedAnsweredAcrossPoolCount = answeredAcrossPoolCount;
+        nextLockedTotalAcrossPoolCount = allPoolQuestionKeys.length;
+        nextLockedAnsweredByOtherAppsCount = answeredByOtherAppsCount;
+
         nextRemainingCountsByType = LockedAppQuizService.remainingCountsByType(
           questions: scopedQuestions,
-          attemptedQuestionKeys: _lockedQuizProgress.attemptedQuestionKeys,
-          masteredQuestionKeys: _lockedQuizProgress.masteredQuestionKeys,
-          quizTypes: effectiveConfig.quizTypes,
+          attemptedQuestionKeys: attemptedQuestionKeys,
+          masteredQuestionKeys: exhaustedQuestionKeys,
+          quizTypes: studyQuizTypes(),
         );
         lockedSelection = LockedAppQuizService.selectQuestions(
           questions: scopedQuestions,
           config: effectiveConfig,
-          masteredQuestionKeys: _lockedQuizProgress.masteredQuestionKeys,
-          attemptedQuestionKeys: _lockedQuizProgress.attemptedQuestionKeys,
+          masteredQuestionKeys: exhaustedQuestionKeys,
+          attemptedQuestionKeys: attemptedQuestionKeys,
           shuffleQuestions: widget.shuffleQuestions,
         );
         questions = scopedQuestions
@@ -686,6 +887,31 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
                   effectiveConfig.quizTypes.contains(_quizTypeFor(question)),
             )
             .toList(growable: false);
+
+        final remainingAcrossPoolCount = math.max(
+          0,
+          allPoolQuestionKeys.length - answeredAcrossPoolCount,
+        );
+        final snapshot = packageProgress.withPoolSnapshot(
+          answeredCount: answeredAcrossPoolCount,
+          totalPoolCount: allPoolQuestionKeys.length,
+          remainingPoolCount: remainingAcrossPoolCount,
+          poolExhausted: lockedSelection.allConfiguredQuestionsExhausted,
+        );
+        nextLockedProgress = snapshot;
+
+        final snapshotChanged =
+            snapshot.answeredCountSnapshot !=
+                packageProgress.answeredCountSnapshot ||
+            snapshot.totalPoolCountSnapshot !=
+                packageProgress.totalPoolCountSnapshot ||
+            snapshot.remainingPoolCountSnapshot !=
+                packageProgress.remainingPoolCountSnapshot ||
+            snapshot.currentPoolExhausted !=
+                packageProgress.currentPoolExhausted;
+        if (snapshotChanged) {
+          await LockedAppQuizService.saveProgress(widget.packageName, snapshot);
+        }
       } else {
         final selection = ScopedQuizSelectionService.selectQuestions(
           candidates: scopedQuestions,
@@ -694,7 +920,8 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
           enforceQuizTypes: false,
         );
         questions = selection.questions;
-        if (_isPracticeMode && _requestedPracticeQuestionCountByType.isNotEmpty) {
+        if (_isPracticeMode &&
+            _requestedPracticeQuestionCountByType.isNotEmpty) {
           final effectivePracticeCounts = <QuizType, int>{
             for (final entry in _requestedPracticeQuestionCountByType.entries)
               if ((selection.appliedQuizTypes.isEmpty ||
@@ -712,7 +939,8 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
               );
           questions = preselectedPracticeQuestions;
           if (effectivePracticeCounts.isNotEmpty) {
-            nextSelectedQuizTypesOverride = effectivePracticeCounts.keys.toSet();
+            nextSelectedQuizTypesOverride = effectivePracticeCounts.keys
+                .toSet();
           }
         }
         if (selection.usedQuizTypeFallback &&
@@ -773,7 +1001,7 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
 
     if (!_attemptedSessionRestore) {
       _attemptedSessionRestore = true;
-      final persisted = await _readSessionState();
+      var persisted = await _readSessionState();
       final savedPracticePoolIds =
           (persisted?['practice_pool_question_ids'] as List<dynamic>? ??
                   const <dynamic>[])
@@ -924,6 +1152,41 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
       _practiceSessionQuestions = nextPracticeSessionQuestions;
       _practiceRetryWrongOnlyRound = nextPracticeRetryWrongOnlyRound;
       _lockedQuizSelection = lockedSelection;
+      if (nextLockedProgress != null) {
+        _lockedQuizProgress = nextLockedProgress;
+      }
+      if (_hasStrictAssignedQuiz && !_isPracticeMode) {
+        _lockedScopedQuestionKeys = {
+          for (final question in questions)
+            LockedAppQuizService.questionKey(question),
+        };
+        _lockedAllPoolQuestionKeys =
+            nextLockedAllPoolQuestionKeys ?? _lockedAllPoolQuestionKeys;
+        _lockedExhaustedQuestionKeys =
+            nextLockedExhaustedQuestionKeys ?? _lockedExhaustedQuestionKeys;
+        _lockedAnsweredAcrossPoolCount =
+            nextLockedAnsweredAcrossPoolCount ?? _lockedAnsweredAcrossPoolCount;
+        _lockedAnsweredAcrossPoolCountAtRoundStart =
+            nextLockedAnsweredAcrossPoolCount ??
+            _lockedAnsweredAcrossPoolCountAtRoundStart;
+        _lockedTotalAcrossPoolCount =
+            nextLockedTotalAcrossPoolCount ?? _lockedTotalAcrossPoolCount;
+        _lockedSharedScopeIncludesOtherApps =
+            nextLockedSharedScopeIncludesOtherApps ??
+            _lockedSharedScopeIncludesOtherApps;
+        _lockedAnsweredByOtherAppsCount =
+            nextLockedAnsweredByOtherAppsCount ??
+            _lockedAnsweredByOtherAppsCount;
+      } else {
+        _lockedScopedQuestionKeys = const <String>{};
+        _lockedAllPoolQuestionKeys = const <String>{};
+        _lockedExhaustedQuestionKeys = const <String>{};
+        _lockedAnsweredAcrossPoolCount = 0;
+        _lockedAnsweredAcrossPoolCountAtRoundStart = 0;
+        _lockedTotalAcrossPoolCount = 0;
+        _lockedSharedScopeIncludesOtherApps = false;
+        _lockedAnsweredByOtherAppsCount = 0;
+      }
       if (nextSelectedQuizTypesOverride != null) {
         _selectedQuizTypes = nextSelectedQuizTypesOverride;
       }
@@ -1112,7 +1375,7 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     final available = <QuizType, int>{};
     for (final type in studyQuizTypes()) {
       final remaining = _lockedRemainingAvailableCountsByType[type] ?? 0;
-      if (remaining <= 0 || _selectedQuizTypes.contains(type)) {
+      if (remaining <= 0) {
         continue;
       }
       available[type] = remaining;
@@ -1130,8 +1393,8 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     if (_hasStrictAssignedQuiz) {
       if ((_lockedQuizSelection?.allConfiguredQuestionsExhausted ?? false)) {
         return _hasLockedContinuationOptions
-            ? 'You finished the current quiz type. You can continue with another available type or finish this unlock session.'
-            : 'You finished all currently available questions for this locked app.';
+            ? 'Quiz Completed. This current locked-app quiz pool is exhausted. Choose Yes to load new quiz items from existing quiz sets, or finish this unlock session.'
+            : 'Quiz Completed. This current locked-app quiz pool is exhausted, and no unused quiz items are available right now.';
       }
       return 'No questions are available in the assigned quiz yet.';
     }
@@ -1442,33 +1705,54 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     }
   }
 
-  Future<void> _continueWithLockedQuizType(
-    QuizType type, {
+  Map<QuizType, int> _normalizedLockedContinuationCounts(
+    Map<QuizType, int> rawCounts,
+  ) {
+    final normalized = <QuizType, int>{};
+    for (final entry in rawCounts.entries) {
+      if (entry.value <= 0) {
+        continue;
+      }
+      final available = _availableLockedContinuationCounts[entry.key] ?? 0;
+      if (available <= 0) {
+        continue;
+      }
+      normalized[entry.key] = math.min(entry.value, available);
+    }
+    return normalized;
+  }
+
+  Future<void> _applyLockedContinuationConfig({
+    required Map<QuizType, int> questionCountByType,
     required bool persistConfig,
+    required String successMessage,
   }) async {
-    final suggestedCount = _suggestedContinuationCount(type);
-    if (suggestedCount <= 0) {
+    final normalizedCounts = _normalizedLockedContinuationCounts(
+      questionCountByType,
+    );
+    if (normalizedCounts.isEmpty) {
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'No new quiz items are available yet in the existing quiz sets.',
+          ),
+        ),
+      );
       return;
     }
 
-    await _clearSessionState();
+    await _clearSessionState(suspendPersistence: true);
 
-    final nextCounts = persistConfig
-        ? <QuizType, int>{
-            ..._assignedQuestionCountByType,
-            type: math.max(
-              suggestedCount,
-              _assignedQuestionCountByType[type] ?? 0,
-            ),
-          }
-        : <QuizType, int>{type: suggestedCount};
-    final totalCount = nextCounts.values.fold<int>(
+    final totalCount = normalizedCounts.values.fold<int>(
       0,
       (sum, value) => sum + value,
     );
     final nextConfig = _lockedQuizConfig.copyWith(
-      quizTypeIds: nextCounts.keys.map((entry) => entry.id).toList(),
-      questionCountByType: nextCounts,
+      quizTypeIds: normalizedCounts.keys.map((entry) => entry.id).toList(),
+      questionCountByType: normalizedCounts,
       requiredCorrectAnswers: _lockedQuizConfig.requiredCorrectAnswers.clamp(
         1,
         totalCount > 0 ? totalCount : 1,
@@ -1484,8 +1768,8 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     }
 
     setState(() {
-      _selectedQuizTypes = <QuizType>{type};
-      _assignedQuestionCountByType = nextCounts;
+      _selectedQuizTypes = normalizedCounts.keys.toSet();
+      _assignedQuestionCountByType = normalizedCounts;
       _lockedQuizConfig = nextConfig;
       _requiredCorrectAnswersForSession = nextConfig.requiredCorrectAnswers;
       _answerStatesByQuestionKey.clear();
@@ -1502,83 +1786,76 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
       return;
     }
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          persistConfig
-              ? '${type.label} was added to this locked app quiz.'
-              : 'Continuing with ${type.label}.',
-        ),
-      ),
-    );
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(successMessage)));
   }
 
-  Future<void> _openLockedQuizTypeChooser({required bool persistConfig}) async {
-    final available = _availableLockedContinuationCounts.entries.toList()
-      ..sort((left, right) => left.key.label.compareTo(right.key.label));
-    if (available.isEmpty) {
+  Future<void> _continueWithNewLockedQuizItems() async {
+    if (!_hasStrictAssignedQuiz || _isPracticeMode) {
       return;
     }
 
-    final chosenType = await showModalBottomSheet<QuizType>(
-      context: context,
-      showDragHandle: true,
-      backgroundColor: Theme.of(context).colorScheme.surface,
-      builder: (context) {
-        final theme = Theme.of(context);
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  persistConfig
-                      ? 'Add a quiz type'
-                      : 'Continue with another type',
-                  style: theme.textTheme.titleLarge,
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  persistConfig
-                      ? 'Choose another quiz type to include in this locked app quiz.'
-                      : 'Choose another available quiz type to keep going with unused questions.',
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
-                const SizedBox(height: 16),
-                ...available.map((entry) {
-                  final suggestedCount = _suggestedContinuationCount(entry.key);
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: ListTile(
-                      onTap: () => Navigator.of(context).pop(entry.key),
-                      leading: Icon(
-                        Icons.auto_awesome_rounded,
-                        color: theme.colorScheme.primary,
-                      ),
-                      title: Text(entry.key.label),
-                      subtitle: Text(
-                        '${entry.value} unused item${entry.value == 1 ? '' : 's'} available${suggestedCount > 0 ? ' • next round: $suggestedCount' : ''}',
-                      ),
-                      trailing: const Icon(Icons.arrow_forward_rounded),
-                    ),
-                  );
-                }),
-              ],
-            ),
-          ),
+    final updatedProgress =
+        await LockedAppQuizService.markNewQuizItemsRequested(
+          widget.packageName,
         );
-      },
-    );
+    if (mounted) {
+      setState(() => _lockedQuizProgress = updatedProgress);
+    } else {
+      _lockedQuizProgress = updatedProgress;
+    }
 
-    if (chosenType == null || !mounted) {
+    var available = _availableLockedContinuationCounts;
+    if (available.isEmpty) {
+      await _loadQuestions();
+      available = _availableLockedContinuationCounts;
+    }
+    if (available.isEmpty) {
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'No new quiz items are available yet in the existing quiz sets.',
+          ),
+        ),
+      );
       return;
     }
 
-    await _continueWithLockedQuizType(chosenType, persistConfig: persistConfig);
+    final continuationCounts = <QuizType, int>{};
+    for (final type in _lockedQuizConfig.quizTypes) {
+      final remaining = available[type] ?? 0;
+      if (remaining <= 0) {
+        continue;
+      }
+      final configuredCount = _lockedQuizConfig.itemCountFor(type);
+      final suggested = configuredCount > 0
+          ? configuredCount
+          : _suggestedContinuationCount(type);
+      final normalizedSuggested = suggested > 0 ? suggested : 1;
+      continuationCounts[type] = math.min(remaining, normalizedSuggested);
+    }
+
+    if (continuationCounts.isEmpty) {
+      final fallback = available.entries.toList()
+        ..sort((left, right) => right.value.compareTo(left.value));
+      final selectedType = fallback.first.key;
+      final suggested = _suggestedContinuationCount(selectedType);
+      continuationCounts[selectedType] = math.min(
+        fallback.first.value,
+        suggested > 0 ? suggested : 1,
+      );
+    }
+
+    await _applyLockedContinuationConfig(
+      questionCountByType: continuationCounts,
+      persistConfig: false,
+      successMessage:
+          'Loaded new quiz items from your existing quiz sets. Previous answers were kept and skipped.',
+    );
   }
 
   Future<void> _advanceAfterAnswerReview() async {
@@ -1588,11 +1865,16 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
       return;
     }
 
-    final reachedEnd = _questionIndex + 1 >= _challengeQuestions.length;
+    final nextQuestionIndex = _hasStrictAssignedQuiz && !_isPracticeMode
+        ? _nextUnmasteredQuestionIndex(_questionIndex + 1)
+        : null;
+    final reachedEnd = _hasStrictAssignedQuiz && !_isPracticeMode
+        ? nextQuestionIndex == null
+        : _questionIndex + 1 >= _challengeQuestions.length;
 
     setState(() {
       if (!reachedEnd) {
-        _questionIndex += 1;
+        _questionIndex = nextQuestionIndex ?? (_questionIndex + 1);
       }
       _clearCurrentInteractionState();
       _isSubmitting = false;
@@ -1600,7 +1882,9 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     await _persistSessionState();
 
     if (reachedEnd) {
-      await _handleRoundCompleted();
+      await _handleRoundCompleted(
+        forceFullSetSummary: _isFullLockedQuizCompleted,
+      );
       return;
     }
 
@@ -1748,14 +2032,38 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
   }
 
   Future<void> _finishPracticeSession() async {
-    await _clearSessionState();
+    await _clearSessionState(suspendPersistence: true);
     if (!mounted) {
       return;
     }
     Navigator.of(context).pop(true);
   }
 
-  Future<void> _completeSuccessfulUnlock() async {
+  Future<void> _completeSuccessfulUnlock({
+    bool showFullSetResultSheet = false,
+  }) async {
+    if (showFullSetResultSheet && _hasStrictAssignedQuiz && !_isPracticeMode) {
+      await _showLockedRoundResults(
+        passed: true,
+        exhausted: true,
+        roundSummaryOverride: _lockedQuizProgress.overallScore,
+        overallSummaryOverride: _lockedQuizProgress.overallScore,
+        totalQuestionsOverride: _lockedQuizConfiguredTotal > 0
+            ? _lockedQuizConfiguredTotal
+            : _challengeQuestions.length,
+        requiredCorrectAnswersOverride: _lockedQuizConfiguredTotal > 0
+            ? _lockedQuizConfiguredTotal
+            : _requiredCorrectAnswers,
+        titleOverride: 'Quiz set completed',
+        messageOverride:
+            'You completed all configured questions. Review your final score before opening the app.',
+        scoreLabelOverride: 'Final score',
+      );
+      if (!mounted) {
+        return;
+      }
+    }
+
     final canUseExhaustedUnlock =
         _hasStrictAssignedQuiz &&
         !_isPracticeMode &&
@@ -1791,7 +2099,7 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
       SnackBar(content: Text('Unlocked for $_unlockIntervalMinutes minutes.')),
     );
     await _recordQuizSessionIfNeeded();
-    await _clearSessionState();
+    await _clearSessionState(suspendPersistence: true);
     final resumedTargetApp = await _launchUnlockedTargetAppIfNeeded();
     if (!resumedTargetApp && _shouldAttemptTargetLaunch && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1808,9 +2116,17 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
   Future<bool> _showLockedRoundResults({
     required bool passed,
     required bool exhausted,
+    LockedAppQuizScoreSummary? roundSummaryOverride,
+    LockedAppQuizScoreSummary? overallSummaryOverride,
+    int? totalQuestionsOverride,
+    int? requiredCorrectAnswersOverride,
+    String? titleOverride,
+    String? messageOverride,
+    String? scoreLabelOverride,
   }) async {
-    final roundSummary = _lockedSessionScore;
-    final overallSummary = _lockedQuizProgress.overallScore;
+    final roundSummary = roundSummaryOverride ?? _lockedSessionScore;
+    final overallSummary =
+        overallSummaryOverride ?? _lockedQuizProgress.overallScore;
     final action = await showModalBottomSheet<bool>(
       context: context,
       isDismissible: false,
@@ -1820,29 +2136,36 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
       builder: (context) {
         return _LockedQuizResultSheet(
           packageName: widget.packageName,
-          totalQuestions: _challengeQuestions.length,
-          requiredCorrectAnswers: _requiredCorrectAnswers,
+          totalQuestions: totalQuestionsOverride ?? _challengeQuestions.length,
+          requiredCorrectAnswers:
+              requiredCorrectAnswersOverride ?? _requiredCorrectAnswers,
           roundSummary: roundSummary,
           overallSummary: overallSummary,
           passed: passed,
           exhausted: exhausted,
+          titleOverride: titleOverride,
+          messageOverride: messageOverride,
+          scoreLabelOverride: scoreLabelOverride,
         );
       },
     );
     return action == true;
   }
 
-  Future<void> _handleRoundCompleted() async {
+  Future<void> _handleRoundCompleted({bool forceFullSetSummary = false}) async {
     final required = _requiredCorrectAnswers <= 0 ? 1 : _requiredCorrectAnswers;
     final passed = _correctCount >= required;
     final exhausted =
         _hasStrictAssignedQuiz &&
         !_isPracticeMode &&
-        (_lockedQuizSelection?.allConfiguredQuestionsExhausted ?? false);
+        ((_lockedQuizSelection?.allConfiguredQuestionsExhausted ?? false) ||
+            forceFullSetSummary);
 
     if (_hasStrictAssignedQuiz && !_isPracticeMode) {
       if (passed) {
-        await _completeSuccessfulUnlock();
+        await _completeSuccessfulUnlock(
+          showFullSetResultSheet: forceFullSetSummary,
+        );
         return;
       }
       final continueAction = await _showLockedRoundResults(
@@ -1979,15 +2302,54 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
       correct: isCorrect,
       answerState: normalizedAnswerState,
     );
+    await AchievementService.instance.recordAnswerAttempt(correct: isCorrect);
+    await AchievementUnlockFeedbackService.checkAndNotify(
+      context,
+      trigger: 'quiz_answer',
+    );
     if (_hasStrictAssignedQuiz && !_isPracticeMode) {
       await LockedAppQuizService.recordAnswer(
         packageName: widget.packageName,
         question: current,
         isCorrect: isCorrect,
       );
-      _lockedQuizProgress = await LockedAppQuizService.loadProgress(
-        widget.packageName,
+      final allLockedConfigs = await LockedAppQuizService.loadConfigs();
+      final allLockedProgress = await LockedAppQuizService.loadAllProgress();
+      final sharedScopePackages =
+          LockedAppQuizService.resolveSharedScopePackages(
+            packageName: widget.packageName,
+            configs: allLockedConfigs,
+            sourceFileNames: _effectiveScopedSourceFiles(),
+          );
+      _lockedQuizProgress =
+          allLockedProgress[widget.packageName] ?? LockedAppQuizProgress.empty;
+      _lockedSharedScopeIncludesOtherApps = sharedScopePackages.any(
+        (name) => name != widget.packageName,
       );
+      _lockedExhaustedQuestionKeys =
+          LockedAppQuizService.aggregateExhaustedQuestionKeysForPackages(
+            allLockedProgress,
+            sharedScopePackages,
+          );
+      if (_lockedAllPoolQuestionKeys.isNotEmpty) {
+        final packageExhaustedQuestionKeys = <String>{
+          ..._lockedQuizProgress.attemptedQuestionKeys,
+          ..._lockedQuizProgress.masteredQuestionKeys,
+        };
+        _lockedTotalAcrossPoolCount = _lockedAllPoolQuestionKeys.length;
+        _lockedAnsweredAcrossPoolCount = _lockedAllPoolQuestionKeys
+            .where(_lockedExhaustedQuestionKeys.contains)
+            .length;
+        _lockedAnsweredByOtherAppsCount = _lockedAllPoolQuestionKeys
+            .where(
+              (questionKey) =>
+                  _lockedExhaustedQuestionKeys.contains(questionKey) &&
+                  !packageExhaustedQuestionKeys.contains(questionKey),
+            )
+            .length;
+      } else {
+        _lockedAnsweredByOtherAppsCount = 0;
+      }
     }
     await _sync.enqueueChange(
       entityType: 'study_attempt',
@@ -2004,11 +2366,23 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     await _refreshAdaptiveSignals();
     final reachedEnd = _questionIndex + 1 >= _challengeQuestions.length;
     final nextCorrectCount = _correctCount + (isCorrect ? 1 : 0);
-    final shouldUnlockNow = QuizSessionService.shouldUnlockImmediately(
-      practiceMode: _isPracticeMode,
-      nextCorrectCount: nextCorrectCount,
-      requiredCorrectAnswers: _requiredCorrectAnswers,
-    );
+    final strictCumulativeCompleted =
+        _hasStrictAssignedQuiz &&
+        !_isPracticeMode &&
+        _lockedQuizConfiguredTotal > 0 &&
+        _lockedQuizCompletedCount >= _lockedQuizConfiguredTotal;
+    final nextQuestionIndex = _hasStrictAssignedQuiz && !_isPracticeMode
+        ? _nextUnmasteredQuestionIndex(_questionIndex + 1)
+        : null;
+    final reachedStrictFullCompletion =
+        _hasStrictAssignedQuiz && !_isPracticeMode && strictCumulativeCompleted;
+    final shouldUnlockNow =
+        reachedStrictFullCompletion ||
+        QuizSessionService.shouldUnlockImmediately(
+          practiceMode: _isPracticeMode,
+          nextCorrectCount: nextCorrectCount,
+          requiredCorrectAnswers: _requiredCorrectAnswers,
+        );
 
     if (!mounted) {
       return;
@@ -2021,7 +2395,9 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
         _isSubmitting = false;
       });
       await _persistSessionState();
-      await _completeSuccessfulUnlock();
+      await _completeSuccessfulUnlock(
+        showFullSetResultSheet: strictCumulativeCompleted,
+      );
       return;
     }
 
@@ -2036,15 +2412,34 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     setState(() {
       _correctCount = nextCorrectCount;
       if (!reachedEnd && !shouldUnlockNow) {
-        _questionIndex += 1;
+        if (_hasStrictAssignedQuiz && !_isPracticeMode) {
+          if (nextQuestionIndex != null) {
+            _questionIndex = nextQuestionIndex;
+          } else {
+            _questionIndex += 1;
+          }
+        } else {
+          _questionIndex += 1;
+        }
       }
       _clearCurrentInteractionState();
       _isSubmitting = false;
     });
     await _persistSessionState();
 
+    if (_hasStrictAssignedQuiz &&
+        !_isPracticeMode &&
+        nextQuestionIndex == null) {
+      await _handleRoundCompleted(
+        forceFullSetSummary: strictCumulativeCompleted,
+      );
+      return;
+    }
+
     if (reachedEnd) {
-      await _handleRoundCompleted();
+      await _handleRoundCompleted(
+        forceFullSetSummary: strictCumulativeCompleted,
+      );
       return;
     }
 
@@ -2189,6 +2584,160 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
       }
     });
     _scheduleSessionPersist();
+  }
+
+  bool get _isCurrentQuestionMatching {
+    if (_questionIndex < 0 || _questionIndex >= _challengeQuestions.length) {
+      return false;
+    }
+    return _quizTypeFor(_challengeQuestions[_questionIndex]) ==
+        QuizType.matching;
+  }
+
+  void _onMatchingDragStarted() {
+    if (!_isCurrentQuestionMatching) {
+      return;
+    }
+    _matchingDragActive = true;
+    _refreshMatchingAutoScrollVelocity();
+  }
+
+  void _onMatchingDragUpdated(Offset globalPosition) {
+    if (!_isCurrentQuestionMatching) {
+      _onMatchingDragEnded();
+      return;
+    }
+    _matchingDragActive = true;
+    _matchingDragGlobalPosition = globalPosition;
+    _refreshMatchingAutoScrollVelocity();
+  }
+
+  void _onMatchingDragEnded() {
+    _matchingDragActive = false;
+    _matchingDragGlobalPosition = null;
+    _setMatchingAutoScrollVelocity(0);
+  }
+
+  @visibleForTesting
+  double get debugMatchingScrollOffset =>
+      _quizScrollController.hasClients ? _quizScrollController.offset : 0;
+
+  @visibleForTesting
+  bool get debugMatchingDragActive => _matchingDragActive;
+
+  @visibleForTesting
+  void debugActivateMatchingDragAt(Offset globalPosition) {
+    _matchingDragActive = true;
+    _matchingDragGlobalPosition = globalPosition;
+    _refreshMatchingAutoScrollVelocity();
+  }
+
+  @visibleForTesting
+  void debugDeactivateMatchingDrag() {
+    _onMatchingDragEnded();
+  }
+
+  void _handleGlobalPointerEvent(PointerEvent event) {
+    if (!_matchingDragActive) {
+      return;
+    }
+    if (event is! PointerMoveEvent) {
+      return;
+    }
+    _matchingDragGlobalPosition = event.position;
+    _refreshMatchingAutoScrollVelocity();
+  }
+
+  void _refreshMatchingAutoScrollVelocity() {
+    if (!_matchingDragActive || !_quizScrollController.hasClients) {
+      _setMatchingAutoScrollVelocity(0);
+      return;
+    }
+
+    final dragGlobalPosition = _matchingDragGlobalPosition;
+    if (dragGlobalPosition == null) {
+      _setMatchingAutoScrollVelocity(0);
+      return;
+    }
+
+    final viewportContext = _quizScrollViewKey.currentContext;
+    final renderObject =
+        viewportContext?.findRenderObject() ?? context.findRenderObject();
+    if (renderObject is! RenderBox || !renderObject.hasSize) {
+      _setMatchingAutoScrollVelocity(0);
+      return;
+    }
+
+    final viewportTop = renderObject.localToGlobal(Offset.zero).dy;
+    final viewportHeight = renderObject.size.height;
+    if (viewportHeight <= 0) {
+      _setMatchingAutoScrollVelocity(0);
+      return;
+    }
+
+    final localY = dragGlobalPosition.dy - viewportTop;
+    final edgeSize = math.min(
+      _matchingAutoScrollActivationEdge,
+      viewportHeight / 2,
+    );
+    if (edgeSize <= 0) {
+      _setMatchingAutoScrollVelocity(0);
+      return;
+    }
+
+    var normalizedDirection = 0.0;
+    if (localY < edgeSize) {
+      normalizedDirection = -((edgeSize - localY) / edgeSize).clamp(0.0, 1.0);
+    } else if (localY > viewportHeight - edgeSize) {
+      normalizedDirection = ((localY - (viewportHeight - edgeSize)) / edgeSize)
+          .clamp(0.0, 1.0);
+    }
+
+    final magnitude = normalizedDirection.abs();
+    if (magnitude < 0.05) {
+      _setMatchingAutoScrollVelocity(0);
+      return;
+    }
+
+    final speed =
+        _matchingAutoScrollMinVelocity +
+        ((_matchingAutoScrollMaxVelocity - _matchingAutoScrollMinVelocity) *
+            magnitude);
+    _setMatchingAutoScrollVelocity(speed * normalizedDirection.sign);
+  }
+
+  void _setMatchingAutoScrollVelocity(double velocity) {
+    final normalizedVelocity = velocity.abs() < 1 ? 0.0 : velocity;
+    _matchingAutoScrollVelocity = normalizedVelocity;
+    if (_matchingAutoScrollVelocity == 0) {
+      _matchingAutoScrollTimer?.cancel();
+      _matchingAutoScrollTimer = null;
+      return;
+    }
+    _matchingAutoScrollTimer ??= Timer.periodic(
+      const Duration(milliseconds: 16),
+      (_) => _tickMatchingAutoScroll(),
+    );
+  }
+
+  void _tickMatchingAutoScroll() {
+    if (!_matchingDragActive ||
+        _matchingAutoScrollVelocity == 0 ||
+        !_quizScrollController.hasClients) {
+      _setMatchingAutoScrollVelocity(0);
+      return;
+    }
+
+    final position = _quizScrollController.position;
+    final nextPixels = (position.pixels + (_matchingAutoScrollVelocity / 60))
+        .clamp(position.minScrollExtent, position.maxScrollExtent);
+    if ((nextPixels - position.pixels).abs() < 0.1) {
+      _setMatchingAutoScrollVelocity(0);
+      return;
+    }
+
+    _quizScrollController.jumpTo(nextPixels.toDouble());
+    _refreshMatchingAutoScrollVelocity();
   }
 
   Future<void> _submitMatching() async {
@@ -2749,10 +3298,14 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
                 ? null
                 : leftItems[assignedLeft];
             return _MatchingDraggableOption(
+              key: ValueKey<String>('matching-bank-option-$rightIndex'),
               data: rightIndex,
               label: rightItems[rightIndex],
               assignedLabel: assignedLabel,
               enabled: !_isSubmitting && !reviewLocked && assignedLeft == null,
+              onDragStarted: _onMatchingDragStarted,
+              onDragPositionChanged: _onMatchingDragUpdated,
+              onDragEnded: _onMatchingDragEnded,
             );
           }),
         ),
@@ -2786,10 +3339,18 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
           return Padding(
             padding: const EdgeInsets.only(bottom: 12),
             child: DragTarget<int>(
-              onWillAcceptWithDetails: (details) =>
-                  !_isSubmitting && !reviewLocked,
-              onAcceptWithDetails: (details) =>
-                  _setMatchingSelection(leftIndex, details.data),
+              key: ValueKey<String>('matching-target-$leftIndex'),
+              onWillAcceptWithDetails: (details) {
+                _onMatchingDragUpdated(details.offset);
+                return !_isSubmitting && !reviewLocked;
+              },
+              onMove: (details) {
+                _onMatchingDragUpdated(details.offset);
+              },
+              onAcceptWithDetails: (details) {
+                _onMatchingDragEnded();
+                _setMatchingSelection(leftIndex, details.data);
+              },
               builder: (context, candidateData, rejectedData) {
                 final isActiveTarget = candidateData.isNotEmpty;
                 Color borderColor = Colors.white24;
@@ -3420,20 +3981,14 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
                     const SizedBox(height: 16),
                     if (lockedQuestionsExhausted)
                       _LockedQuizExhaustedCard(
-                        packageName: widget.packageName,
                         summary: _lockedQuizProgress.overallScore,
                         availableTypes: _availableLockedContinuationCounts,
-                        onContinueWithAnotherType: _hasLockedContinuationOptions
-                            ? () => _openLockedQuizTypeChooser(
-                                persistConfig: false,
-                              )
-                            : null,
-                        onAddNewQuizType: _hasLockedContinuationOptions
-                            ? () => _openLockedQuizTypeChooser(
-                                persistConfig: true,
-                              )
-                            : null,
-                        onContinue: _completeSuccessfulUnlock,
+                        answeredCount: _lockedQuizAnsweredAcrossPool,
+                        totalCount: _lockedQuizTotalAcrossPool,
+                        requestedNewItems:
+                            _lockedQuizProgress.requestedNewQuizItems,
+                        onRequestNewItems: _continueWithNewLockedQuizItems,
+                        onFinish: _completeSuccessfulUnlock,
                       )
                     else ...[
                       const Padding(
@@ -3457,6 +4012,26 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     }
 
     final q = _challengeQuestions[_questionIndex];
+    final lockedCumulativeProgressLabel =
+        _hasStrictAssignedQuiz &&
+            !_isPracticeMode &&
+            _lockedQuizTotalAcrossPool > 0
+        ? 'Progress: $_lockedQuizAnsweredAcrossPool/$_lockedQuizTotalAcrossPool${_lockedQuizConfiguredTotal > 0 ? ' • Current pool: $_lockedQuizCompletedCount/$_lockedQuizConfiguredTotal' : ''}'
+        : null;
+    final showSharedPoolQuestionPosition =
+        _hasStrictAssignedQuiz &&
+        !_isPracticeMode &&
+        _lockedSharedScopeIncludesOtherApps &&
+        _lockedAnsweredByOtherAppsCount > 0 &&
+        _lockedQuizTotalAcrossPool > 0;
+    final displayedQuestionNumber = showSharedPoolQuestionPosition
+        ? (_lockedAnsweredAcrossPoolCountAtRoundStart + _questionIndex + 1)
+              .clamp(1, _lockedQuizTotalAcrossPool)
+              .toInt()
+        : _questionIndex + 1;
+    final displayedQuestionTotal = showSharedPoolQuestionPosition
+        ? _lockedQuizTotalAcrossPool
+        : _challengeQuestions.length;
     final progress = ((_questionIndex + 1) / _challengeQuestions.length).clamp(
       0.0,
       1.0,
@@ -3477,6 +4052,8 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
           ),
           child: SafeArea(
             child: ListView(
+              key: _quizScrollViewKey,
+              controller: _quizScrollController,
               keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
               physics: const BouncingScrollPhysics(
                 parent: AlwaysScrollableScrollPhysics(),
@@ -3596,7 +4173,7 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        'Question ${_questionIndex + 1}/${_challengeQuestions.length} - Correct: $_correctCount',
+                        'Question $displayedQuestionNumber/$displayedQuestionTotal - Correct: $_correctCount${lockedCumulativeProgressLabel == null ? '' : ' - $lockedCumulativeProgressLabel'}',
                         style: const TextStyle(color: Colors.white70),
                         textAlign: TextAlign.right,
                       ),
@@ -3773,11 +4350,22 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
       return;
     }
     _quizSessionRecorded = true;
+    final endedAt = DateTime.now();
     try {
       await _db.recordQuizSessionDuration(
         startedAt: _sessionStartedAt,
-        endedAt: DateTime.now(),
+        endedAt: endedAt,
       );
+      await AchievementService.instance.recordQuizSession(
+        startedAt: _sessionStartedAt,
+        endedAt: endedAt,
+      );
+      if (mounted) {
+        await AchievementUnlockFeedbackService.checkAndNotify(
+          context,
+          trigger: 'quiz_session_completed',
+        );
+      }
     } catch (_) {
       // Keep unlock flow stable if stats persistence is temporarily unavailable.
     }
@@ -3954,16 +4542,23 @@ class _QuestionMetaChip extends StatelessWidget {
 
 class _MatchingDraggableOption extends StatelessWidget {
   const _MatchingDraggableOption({
+    super.key,
     required this.data,
     required this.label,
     required this.enabled,
     this.assignedLabel,
+    this.onDragStarted,
+    this.onDragPositionChanged,
+    this.onDragEnded,
   });
 
   final int data;
   final String label;
   final bool enabled;
   final String? assignedLabel;
+  final VoidCallback? onDragStarted;
+  final ValueChanged<Offset>? onDragPositionChanged;
+  final VoidCallback? onDragEnded;
 
   @override
   Widget build(BuildContext context) {
@@ -4028,6 +4623,16 @@ class _MatchingDraggableOption extends StatelessWidget {
 
     return LongPressDraggable<int>(
       data: data,
+      dragAnchorStrategy: (draggable, context, position) {
+        onDragPositionChanged?.call(position);
+        return childDragAnchorStrategy(draggable, context, position);
+      },
+      onDragStarted: onDragStarted,
+      onDragUpdate: (details) =>
+          onDragPositionChanged?.call(details.globalPosition),
+      onDragEnd: (_) => onDragEnded?.call(),
+      onDragCompleted: onDragEnded,
+      onDraggableCanceled: (_, __) => onDragEnded?.call(),
       feedback: Material(
         color: Colors.transparent,
         child: ConstrainedBox(
@@ -5183,6 +5788,9 @@ class _LockedQuizResultSheet extends StatelessWidget {
     required this.overallSummary,
     required this.passed,
     required this.exhausted,
+    this.titleOverride,
+    this.messageOverride,
+    this.scoreLabelOverride,
   });
 
   final String packageName;
@@ -5192,17 +5800,22 @@ class _LockedQuizResultSheet extends StatelessWidget {
   final LockedAppQuizScoreSummary overallSummary;
   final bool passed;
   final bool exhausted;
+  final String? titleOverride;
+  final String? messageOverride;
+  final String? scoreLabelOverride;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final accent = passed ? AppTheme.successColor : theme.colorScheme.primary;
-    final title = passed ? 'Unlock ready' : 'Round complete';
-    final message = passed
-        ? 'You reached the unlock target. Open the app when you are ready.'
-        : exhausted
-        ? 'You finished the current question pool. Review your score, then choose what to do next.'
-        : 'Check your score, then continue with the remaining questions.';
+    final title = titleOverride ?? (passed ? 'Unlock ready' : 'Round complete');
+    final message =
+        messageOverride ??
+        (passed
+            ? 'You reached the unlock target. Open the app when you are ready.'
+            : exhausted
+            ? 'You finished the current question pool. Review your score, then choose what to do next.'
+            : 'Check your score, then continue with the remaining questions.');
     final roundScorePercent = roundSummary.attempted <= 0
         ? 0
         : roundSummary.accuracyPercent.round();
@@ -5267,7 +5880,10 @@ class _LockedQuizResultSheet extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(height: 6),
-                      Text('Round score', style: theme.textTheme.titleMedium),
+                      Text(
+                        scoreLabelOverride ?? 'Round score',
+                        style: theme.textTheme.titleMedium,
+                      ),
                       const SizedBox(height: 8),
                       Wrap(
                         alignment: WrapAlignment.center,
@@ -5394,20 +6010,22 @@ class _LockedQuizResultSheet extends StatelessWidget {
 
 class _LockedQuizExhaustedCard extends StatelessWidget {
   const _LockedQuizExhaustedCard({
-    required this.packageName,
     required this.summary,
     required this.availableTypes,
-    this.onContinueWithAnotherType,
-    this.onAddNewQuizType,
-    required this.onContinue,
+    required this.answeredCount,
+    required this.totalCount,
+    required this.requestedNewItems,
+    required this.onRequestNewItems,
+    required this.onFinish,
   });
 
-  final String packageName;
   final LockedAppQuizScoreSummary summary;
   final Map<QuizType, int> availableTypes;
-  final Future<void> Function()? onContinueWithAnotherType;
-  final Future<void> Function()? onAddNewQuizType;
-  final Future<void> Function() onContinue;
+  final int answeredCount;
+  final int totalCount;
+  final bool requestedNewItems;
+  final Future<void> Function() onRequestNewItems;
+  final Future<void> Function() onFinish;
 
   @override
   Widget build(BuildContext context) {
@@ -5443,7 +6061,7 @@ class _LockedQuizExhaustedCard extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'All selected questions completed',
+                        'Quiz Completed',
                         style: theme.textTheme.titleMedium?.copyWith(
                           fontWeight: FontWeight.w700,
                         ),
@@ -5451,8 +6069,8 @@ class _LockedQuizExhaustedCard extends StatelessWidget {
                       const SizedBox(height: 4),
                       Text(
                         availableTypes.isNotEmpty
-                            ? 'This quiz type is exhausted. You can continue with another available type or finish this unlock session.'
-                            : 'This locked app has no remaining unanswered items in the selected quiz set.',
+                            ? 'Your current locked-app quiz pool is exhausted. Would you like to load new quiz items from existing quiz sets?'
+                            : 'Your current locked-app quiz pool is exhausted, and there are no unused quiz items available right now.',
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: theme.colorScheme.onSurfaceVariant,
                         ),
@@ -5467,9 +6085,12 @@ class _LockedQuizExhaustedCard extends StatelessWidget {
               spacing: 8,
               runSpacing: 8,
               children: [
+                Chip(label: Text('Answered: $answeredCount/$totalCount')),
                 Chip(label: Text('Total score: $accuracyPercent%')),
                 Chip(label: Text('Correct: ${summary.correct}')),
                 Chip(label: Text('Wrong: ${summary.wrong}')),
+                if (requestedNewItems)
+                  const Chip(label: Text('New items requested')),
               ],
             ),
             const SizedBox(height: 14),
@@ -5490,7 +6111,7 @@ class _LockedQuizExhaustedCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Other quiz types you can continue with',
+                      'Unused quiz items available',
                       style: theme.textTheme.titleSmall?.copyWith(
                         fontWeight: FontWeight.w700,
                       ),
@@ -5514,35 +6135,22 @@ class _LockedQuizExhaustedCard extends StatelessWidget {
               ),
             ],
             const SizedBox(height: 16),
-            if (onContinueWithAnotherType != null)
-              FilledButton.icon(
-                onPressed: onContinueWithAnotherType,
-                icon: const Icon(Icons.auto_awesome_rounded),
-                label: const Text('Continue with Another Type'),
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size.fromHeight(
-                    AppLayoutTokens.buttonHeight,
-                  ),
-                ),
-              ),
-            if (onContinueWithAnotherType != null) const SizedBox(height: 10),
-            if (onAddNewQuizType != null)
-              OutlinedButton.icon(
-                onPressed: onAddNewQuizType,
-                icon: const Icon(Icons.add_circle_outline_rounded),
-                label: const Text('Add New Quiz Type'),
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size.fromHeight(
-                    AppLayoutTokens.buttonHeight,
-                  ),
-                ),
-              ),
-            if (onAddNewQuizType != null) const SizedBox(height: 10),
             FilledButton.icon(
-              onPressed: onContinue,
-              icon: const Icon(Icons.open_in_new_rounded),
-              label: const Text('Open App'),
+              onPressed: onRequestNewItems,
+              icon: const Icon(Icons.auto_awesome_rounded),
+              label: const Text('Yes, Get New Quiz Items'),
               style: FilledButton.styleFrom(
+                minimumSize: const Size.fromHeight(
+                  AppLayoutTokens.buttonHeight,
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed: onFinish,
+              icon: const Icon(Icons.open_in_new_rounded),
+              label: const Text('No, Finish'),
+              style: OutlinedButton.styleFrom(
                 minimumSize: const Size.fromHeight(
                   AppLayoutTokens.buttonHeight,
                 ),

@@ -20,9 +20,11 @@ def isReleaseBuildRequested = requestedTasks.any { taskName ->
 
 def googleTestAdmobAppId = "ca-app-pub-3940256099942544~3347511713"
 def googleTestRewardedAdUnitId = "ca-app-pub-3940256099942544/5224354917"
+def googleTestAppOpenAdUnitId = "ca-app-pub-3940256099942544/9257395921"
 
 def configuredAdmobAppId = System.getenv("ADMOB_ANDROID_APP_ID") ?: googleTestAdmobAppId
 def configuredRewardedAdUnitId = System.getenv("ADMOB_ANDROID_REWARDED_AD_UNIT_ID") ?: googleTestRewardedAdUnitId
+def configuredAppOpenAdUnitId = System.getenv("ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID") ?: googleTestAppOpenAdUnitId
 
 def resolvedStoreFilePath = keystorePropertiesFile.exists()
     ? keystoreProperties["storeFile"]
@@ -61,6 +63,12 @@ if (isReleaseBuildRequested && configuredAdmobAppId == googleTestAdmobAppId) {
 if (isReleaseBuildRequested && configuredRewardedAdUnitId == googleTestRewardedAdUnitId) {
     throw new RuntimeException(
         "A production rewarded ad unit ID is required for release builds. Set ADMOB_ANDROID_REWARDED_AD_UNIT_ID before building a public release."
+    )
+}
+
+if (isReleaseBuildRequested && configuredAppOpenAdUnitId == googleTestAppOpenAdUnitId) {
+    throw new RuntimeException(
+        "A production app-open ad unit ID is required for release builds. Set ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID before building a public release."
     )
 }
 
@@ -142,6 +150,7 @@ android {
 dependencies {
     implementation "androidx.core:core-ktx:1.13.1"
     implementation "com.google.android.material:material:1.12.0"
+    implementation "com.google.android.play:integrity:1.4.0"
 
     implementation "androidx.room:room-runtime:2.6.1"
     implementation "androidx.room:room-ktx:2.6.1"

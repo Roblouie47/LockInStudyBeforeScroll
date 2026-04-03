@@ -142,4 +142,167 @@ void main() {
       expect(find.text('Updated note content'), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'creating a note still works and appears in the list',
+    (tester) async {
+      final notes = <Map<String, Object?>>[];
+      var insertNoteCalls = 0;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'getNotes':
+                return notes;
+              case 'insertNote':
+                insertNoteCalls += 1;
+                final args = Map<String, Object?>.from(
+                  call.arguments as Map<Object?, Object?>,
+                );
+                final note = Map<String, Object?>.from(
+                  args['note'] as Map<Object?, Object?>,
+                );
+                notes.add({
+                  'id': 21,
+                  'title': note['title'] as String,
+                  'content': note['content'] as String,
+                  'source_type': note['source_type'] as String,
+                  'created_at': note['created_at'] as String,
+                });
+                return 21;
+              case 'updateNote':
+                return true;
+              case 'deleteNote':
+                return true;
+              default:
+                return null;
+            }
+          });
+
+      await tester.pumpWidget(
+        const MaterialApp(home: Scaffold(body: NotesScreen())),
+      );
+      await tester.pumpAndSettle();
+
+      final titleField = find.byWidgetPredicate(
+        (widget) =>
+            widget is TextField && widget.decoration?.labelText == 'Title',
+      );
+      final contentField = find.byWidgetPredicate(
+        (widget) =>
+            widget is TextField &&
+            widget.decoration?.labelText == 'Write your study note',
+      );
+
+      await tester.enterText(titleField.first, 'Fresh note');
+      await tester.enterText(contentField.first, 'Fresh note content');
+      await tester.pump();
+
+      final saveNoteButton = find.widgetWithText(
+        FilledButton,
+        'Save note',
+      ).first;
+      await tester.ensureVisible(saveNoteButton);
+      await tester.pumpAndSettle();
+      await tester.tap(saveNoteButton);
+      await tester.pumpAndSettle();
+
+      expect(insertNoteCalls, 1);
+      expect(find.text('Fresh note'), findsOneWidget);
+      expect(find.text('Fresh note content'), findsOneWidget);
+      expect(find.text('Something went wrong'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'deleting a note removes only that note and does not call quiz-set deletion methods',
+    (tester) async {
+      final createdAt = DateTime(2026, 3, 20, 9, 30).toIso8601String();
+      final notes = <Map<String, Object?>>[
+        {
+          'id': 11,
+          'title': 'Delete me',
+          'content': 'This note should be deleted only.',
+          'source_type': 'manual',
+          'created_at': createdAt,
+        },
+        {
+          'id': 12,
+          'title': 'Keep me',
+          'content': 'This note should remain.',
+          'source_type': 'manual',
+          'created_at': createdAt,
+        },
+      ];
+
+      var deleteNoteCalls = 0;
+      var deleteQuestionsBySourceFileCalls = 0;
+      var deleteSourceFileQuizSetCalls = 0;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'getNotes':
+                return notes;
+              case 'deleteNote':
+                deleteNoteCalls += 1;
+                final args = Map<String, Object?>.from(
+                  call.arguments as Map<Object?, Object?>,
+                );
+                final id = (args['id'] as num?)?.toInt();
+                notes.removeWhere(
+                  (note) => (note['id'] as num?)?.toInt() == id,
+                );
+                return true;
+              case 'deleteQuestionsBySourceFile':
+                deleteQuestionsBySourceFileCalls += 1;
+                return true;
+              case 'deleteSourceFileQuizSet':
+                deleteSourceFileQuizSetCalls += 1;
+                return true;
+              case 'insertNote':
+                return 0;
+              case 'updateNote':
+                return true;
+              default:
+                return null;
+            }
+          });
+
+      await tester.pumpWidget(
+        const MaterialApp(home: Scaffold(body: NotesScreen())),
+      );
+      await tester.pumpAndSettle();
+
+      final deleteNoteCard = find.byKey(const ValueKey<int?>(11));
+      await tester.scrollUntilVisible(
+        deleteNoteCard,
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(deleteNoteCard, findsOneWidget);
+
+      final popupMenu = find.descendant(
+        of: deleteNoteCard,
+        matching: find.byWidgetPredicate(
+          (widget) => widget is PopupMenuButton<String>,
+        ),
+      );
+      expect(popupMenu, findsOneWidget);
+      final popupState =
+          tester.state(popupMenu) as PopupMenuButtonState<String>;
+      popupState.showButtonMenu();
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Delete').last, warnIfMissed: false);
+      await tester.pumpAndSettle();
+
+      expect(deleteNoteCalls, 1);
+      expect(deleteQuestionsBySourceFileCalls, 0);
+      expect(deleteSourceFileQuizSetCalls, 0);
+
+      expect(find.byKey(const ValueKey<int?>(11)), findsNothing);
+      expect(find.byKey(const ValueKey<int?>(12)), findsOneWidget);
+    },
+  );
 }
