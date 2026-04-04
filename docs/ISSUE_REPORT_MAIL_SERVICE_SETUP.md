@@ -4,7 +4,7 @@ This app now supports two delivery modes for Contact Support -> Report Issue:
 
 1. Mail service mode (preferred for automatic routing):
 - The app sends JSON directly to your backend endpoint.
-- Backend sends email to roblouie670@gmail.com.
+- Backend sends email to support@lockinapp.dev.
 
 2. Fallback mode:
 - If backend is not configured or fails, app opens device email flow.
@@ -36,7 +36,7 @@ Payload shape:
   "platform": "android",
   "title": "Issue title",
   "description": "Issue details",
-  "target_email": "roblouie670@gmail.com",
+  "target_email": "support@lockinapp.dev",
   "attachment_included": true,
   "screenshot": {
     "file_name": "screenshot.png",

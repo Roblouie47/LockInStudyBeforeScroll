@@ -11,6 +11,7 @@ import 'core/services/app_launch_session_service.dart';
 import 'core/services/app_open_ad_service.dart';
 import 'core/services/achievement_service.dart';
 import 'core/services/achievement_unlock_feedback_service.dart';
+import 'core/services/billing_service.dart';
 import 'core/services/quiz_action_ad_service.dart';
 import 'core/services/launch_metrics_service.dart';
 import 'core/services/native_channel_service.dart';
@@ -146,12 +147,11 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
     );
     _startupStopwatch.start();
     AppLaunchSessionService.startSessionIfNeeded();
-    QuizActionAdService.initialize();
-    AppOpenAdService.initializeForSession();
-    SyncQueueService.instance.initialize();
-    _loadUploadHintState();
-    _loadGuidedSetupState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_initializeMonetizationServices());
+      SyncQueueService.instance.initialize();
+      unawaited(_loadUploadHintState());
+      unawaited(_loadGuidedSetupState());
       _recordStartupTimeIfNeeded();
       _consumePendingLockRequest();
       unawaited(_runStartupNoticeAndAdFlow());
@@ -210,6 +210,7 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     AppOpenAdService.onLifecycleStateChanged(state);
     if (state == AppLifecycleState.resumed) {
+      unawaited(_syncBillingOwnership(reason: 'app_foreground'));
       _startLockRequestPolling();
       _consumePendingLockRequest();
       _refreshGuidedSetupEligibility();
@@ -233,6 +234,35 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
   void _stopLockRequestPolling() {
     _lockRequestPoller?.cancel();
     _lockRequestPoller = null;
+  }
+
+  Future<void> _initializeMonetizationServices() async {
+    await _syncBillingOwnership(
+      reason: 'app_launch',
+      forceOwnershipQuery: true,
+      forceEntitlementRefresh: true,
+    );
+    await QuizActionAdService.initialize();
+    await AppOpenAdService.initializeForSession();
+  }
+
+  Future<void> _syncBillingOwnership({
+    required String reason,
+    bool forceOwnershipQuery = false,
+    bool forceEntitlementRefresh = false,
+  }) async {
+    try {
+      await BillingService.syncOwnedPurchasesOnAppOpen(
+        reason: reason,
+        forceOwnershipQuery: forceOwnershipQuery,
+        forceEntitlementRefresh: forceEntitlementRefresh,
+      );
+    } catch (_) {
+      await OperationalEventService.logEvent(
+        'billing_ownership_sync_failed',
+        fields: {'reason': reason},
+      );
+    }
   }
 
   Future<void> _recordStartupTimeIfNeeded() async {
@@ -297,6 +327,7 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
       return false;
     }
 
+    final blankSourceCandidates = <String>[];
     for (final file in studyFiles) {
       final fileName = file.fileName.trim();
       if (fileName.isEmpty) {
@@ -310,11 +341,18 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
       if (validByContent) {
         return true;
       }
+      blankSourceCandidates.add(fileName);
+    }
 
-      final questions = await _db.getQuestionsBySourceFile(fileName);
-      if (questions.isNotEmpty) {
-        return true;
-      }
+    if (blankSourceCandidates.isEmpty) {
+      return false;
+    }
+
+    final questions = await _db.getQuestionsBySourceFiles(
+      blankSourceCandidates,
+    );
+    if (questions.isNotEmpty) {
+      return true;
     }
 
     return false;

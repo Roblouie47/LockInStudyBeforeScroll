@@ -246,9 +246,14 @@ Ad and billing identifiers:
 
 Billing backend security config:
 - BILLING_BACKEND_BASE_URL
-- BILLING_BACKEND_API_KEY
 - BILLING_BACKEND_SIGNING_PUBLIC_KEY_B64
+- BILLING_BACKEND_TLS_PINS
 - PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER
+- EXPECTED_RELEASE_SIGNING_CERT_SHA256
+
+Security note:
+- Billing verification no longer trusts any static client API key.
+- Verification now requires short-lived server-issued verification sessions and Play Integrity attestation bound to server-issued nonce.
 
 Android signing:
 - ANDROID_KEYSTORE_PATH
@@ -258,6 +263,9 @@ Android signing:
 
 Alternative signing input:
 - android/key.properties (release keystore properties)
+
+Alternative local release config input:
+- android/release.properties (ad + billing + integrity + release digest values)
 
 ## 15) Testing and Quality Strategy
 Current test suite includes:
@@ -303,6 +311,7 @@ For deeper detail, see docs folder references:
 - OFFLINE_ARCHITECTURE.md
 - OBSERVABILITY_RUNBOOK.md
 - RELEASE_MONITORING.md
+- BILLING_ENTITLEMENT_SECURITY_HARDENING.md
 - STAGED_ROLLOUT_PLAN.md
 - play_store_release_runbook.md
 - PLAY_COMPLIANCE_MATRIX.md

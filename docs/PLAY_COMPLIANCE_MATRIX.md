@@ -4,7 +4,7 @@ This matrix maps each sensitive Android permission or capability to user-facing 
 
 | Permission / Capability | Why Needed | User-visible Feature | In-app Disclosure Location | Play Console Declaration Text |
 |---|---|---|---|---|
-| `QUERY_ALL_PACKAGES` | Enumerate installed apps so user can pick lock targets | Locked app picker and lock setup | Onboarding permission disclosure card + Locked Apps setup flow | "Used only to let users choose which installed apps to lock for study focus." |
+| Manifest `<queries>` launcher visibility | Enumerate launchable installed apps so user can pick lock targets | Locked app picker and lock setup | Onboarding app-picker rationale + Locked Apps setup flow | "Used only to let users choose which launchable installed apps to lock for study focus." |
 | `PACKAGE_USAGE_STATS` | Detect foreground app changes to trigger lock challenge | Real-time lock interception when protected app opens | Permission onboarding step for Usage Access | "Used to detect when selected apps are opened, so quiz lock can be shown." |
 | `SYSTEM_ALERT_WINDOW` | Ensure lock challenge can appear immediately over distractor app path | Lock overlay/challenge presentation reliability | Permission onboarding step for Overlay Access | "Used only to show unlock quiz overlay for protected apps." |
 | `BIND_ACCESSIBILITY_SERVICE` (optional reliability mode) | Improves lock continuity on OEM-restricted devices | More reliable lock triggering on some devices | Accessibility explanation card before settings redirect | "Optional reliability enhancement for lock events; not used for unrelated automation." |

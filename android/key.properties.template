@@ -1,5 +1,6 @@
 # Copy this file to android/key.properties and fill in your real values.
 # Never commit android/key.properties or keystore binaries.
+# The storeFile path is resolved relative to the android/ folder.
 
 storeFile=keystore/release-keystore.jks
 storePassword=CHANGE_ME_STRONG_PASSWORD

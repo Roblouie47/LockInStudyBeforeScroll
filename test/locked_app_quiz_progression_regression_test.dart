@@ -225,6 +225,95 @@ void main() {
   );
 
   testWidgets(
+    'configured locked pool stays at 10 even when the source set has extra unused questions',
+    (tester) async {
+      tester.view.physicalSize = const Size(1080, 2200);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      var temporaryUnlockCalls = 0;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(nativeChannel, (call) async {
+            switch (call.method) {
+              case 'getStudyFiles':
+                return <Map<String, Object?>>[
+                  _studyFileRow(id: 1, name: 'lesson-a'),
+                ];
+              case 'getQuestionsBySourceFile':
+                return _lockedQuestionRowsWithExtras();
+              case 'recordStudyStat':
+              case 'recordStudyAttempt':
+              case 'recordQuizSessionDuration':
+                return null;
+              case 'setTemporaryUnlock':
+                temporaryUnlockCalls += 1;
+                return null;
+              case 'launchAppByPackage':
+              case 'moveTaskToBack':
+                return false;
+              default:
+                return null;
+            }
+          });
+
+      await tester.pumpWidget(
+        const MaterialApp(home: _LockedQuizHost(packageName: packageName)),
+      );
+
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey<String>('open-locked-quiz')));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Question 1/10'), findsOneWidget);
+      expect(find.textContaining('Current pool: 0/10'), findsOneWidget);
+      expect(find.textContaining('Statement 4'), findsNothing);
+      expect(find.textContaining('Identification 6'), findsNothing);
+
+      final firstTrueButton = find.widgetWithText(FilledButton, 'True').first;
+      await tester.ensureVisible(firstTrueButton);
+      await tester.tap(firstTrueButton);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 700));
+
+      final secondTrueButton = find.widgetWithText(FilledButton, 'True').first;
+      await tester.ensureVisible(secondTrueButton);
+      await tester.tap(secondTrueButton);
+      await tester.pump();
+      await tester.pumpAndSettle();
+
+      expect(temporaryUnlockCalls, 1);
+
+      await tester.tap(find.byKey(const ValueKey<String>('open-locked-quiz')));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Question 1/8'), findsOneWidget);
+      expect(find.textContaining('Current pool: 2/10'), findsOneWidget);
+      expect(find.textContaining('Statement 4'), findsNothing);
+      expect(find.textContaining('Statement 5'), findsNothing);
+      expect(find.textContaining('Identification 6'), findsNothing);
+      expect(find.textContaining('Identification 7'), findsNothing);
+
+      final savedConfig = await LockedAppQuizService.loadConfig(packageName);
+      final savedProgress = await LockedAppQuizService.loadProgress(
+        packageName,
+      );
+      expect(savedConfig.totalItemCount, 10);
+      expect(savedConfig.requiredCorrectAnswers, 2);
+      expect(savedProgress.currentPoolQuestionKeys.length, 10);
+      expect(savedProgress.answeredCountSnapshot, 2);
+      expect(savedProgress.totalPoolCountSnapshot, 10);
+
+      await tester.pump(const Duration(milliseconds: 3000));
+      await tester.pumpAndSettle();
+
+      await SyncQueueService.instance.clearQueueForTesting();
+    },
+  );
+
+  testWidgets(
     'shows final full-set score sheet when configured locked pool is fully completed',
     (tester) async {
       tester.view.physicalSize = const Size(1080, 2200);
@@ -378,9 +467,6 @@ void main() {
       await answerTrueAndExitIfNeeded();
 
       await openLockedQuiz();
-      await answerTrueAndExitIfNeeded();
-
-      await openLockedQuiz();
 
       expect(find.text('Quiz Completed'), findsOneWidget);
       expect(find.text('Yes, Get New Quiz Items'), findsOneWidget);
@@ -397,10 +483,11 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.textContaining('Question 1/'), findsOneWidget);
-      expect(find.textContaining('Progress: 3/10'), findsOneWidget);
+      expect(find.textContaining('Progress: 2/10'), findsOneWidget);
+      expect(find.textContaining('Current pool: 0/1'), findsOneWidget);
       expect(find.textContaining('Statement 1'), findsNothing);
       expect(find.textContaining('Statement 2'), findsNothing);
-      expect(find.textContaining('Statement 3'), findsNothing);
+      expect(find.textContaining('Statement 3'), findsOneWidget);
 
       final afterRequest = await LockedAppQuizService.loadProgress(
         fullSetPackageName,
@@ -408,7 +495,7 @@ void main() {
       expect(afterRequest.requestedNewQuizItems, isTrue);
       expect(afterRequest.newQuizItemsRequestCount, greaterThanOrEqualTo(1));
 
-      expect(temporaryUnlockCalls, greaterThanOrEqualTo(3));
+      expect(temporaryUnlockCalls, 2);
 
       await tester.pump(const Duration(milliseconds: 3000));
       await tester.pumpAndSettle();
@@ -1090,6 +1177,44 @@ List<Map<String, Object?>> _lockedQuestionRows() {
           <String, String>{'left': 'Left A', 'right': 'Right A'},
         ],
       },
+      correctIndex: 0,
+    ),
+  ];
+}
+
+List<Map<String, Object?>> _lockedQuestionRowsWithExtras() {
+  return <Map<String, Object?>>[
+    ..._lockedQuestionRows(),
+    _questionRow(
+      id: 4,
+      question: 'True or False: Statement 4',
+      questionType: 'true_false',
+      optionA: 'True',
+      optionB: 'False',
+      sourceFile: 'lesson-a',
+      correctIndex: 0,
+    ),
+    _questionRow(
+      id: 5,
+      question: 'True or False: Statement 5',
+      questionType: 'true_false',
+      optionA: 'True',
+      optionB: 'False',
+      sourceFile: 'lesson-a',
+      correctIndex: 0,
+    ),
+    _questionRow(
+      id: 15,
+      question: 'Identification 6',
+      questionType: 'identification',
+      sourceFile: 'lesson-a',
+      correctIndex: 0,
+    ),
+    _questionRow(
+      id: 16,
+      question: 'Identification 7',
+      questionType: 'identification',
+      sourceFile: 'lesson-a',
       correctIndex: 0,
     ),
   ];

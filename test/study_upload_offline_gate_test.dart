@@ -6,7 +6,10 @@ import 'package:lockin_study_before_scroll/core/models/quiz_type.dart';
 import 'package:lockin_study_before_scroll/core/config/app_feature_config.dart';
 import 'package:lockin_study_before_scroll/core/services/app_share_service.dart';
 import 'package:lockin_study_before_scroll/core/services/quiz_action_ad_service.dart';
+import 'package:lockin_study_before_scroll/core/services/quiz_generator_service.dart';
 import 'package:lockin_study_before_scroll/core/services/quiz_generation_mode_service.dart';
+import 'package:lockin_study_before_scroll/core/smart_quiz/smart_quiz_models.dart';
+import 'package:lockin_study_before_scroll/features/upload/presentation/smart_quiz_preview_screen.dart';
 import 'package:lockin_study_before_scroll/features/upload/presentation/study_upload_screen.dart';
 
 void main() {
@@ -474,6 +477,225 @@ void main() {
     );
   });
 
+  testWidgets(
+    'review structure shows real preview content when opened with keyboard insets active',
+    (tester) async {
+      addTearDown(() {
+        tester.view.resetViewInsets();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StudyUploadScreen(
+            internetCheckOverride: () async =>
+                const QuizInternetConnectionStatus(
+                  isOnline: true,
+                  checkFailed: false,
+                ),
+            quizActionAccessOverride: (action) async => true,
+          ),
+        ),
+      );
+
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.widgetWithText(FilledButton, 'Watch Ad to Create Quiz'),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Study file title'),
+        'Communication Reviewer',
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.widgetWithText(FilledButton, 'Next'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Next'));
+      await tester.pumpAndSettle();
+
+      final identificationTile = find.byKey(
+        const ValueKey<String>('create-quiz-type-identification'),
+      );
+      await tester.ensureVisible(identificationTile);
+      await tester.pumpAndSettle();
+      await tester.tap(identificationTile);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.widgetWithText(FilledButton, 'Next'));
+      await tester.pumpAndSettle();
+
+      final extractedTextFinder = find.byType(TextField).last;
+      expect(extractedTextFinder, findsOneWidget);
+
+      await tester.ensureVisible(extractedTextFinder);
+      await tester.pumpAndSettle();
+      await tester.tap(extractedTextFinder, warnIfMissed: false);
+      await tester.pumpAndSettle();
+
+      final extractedEditor = tester.widget<EditableText>(
+        find.byType(EditableText).last,
+      );
+      extractedEditor.controller.text = '''
+Sender - source of the message
+Receiver - person who gets the message
+Feedback - response to the message
+    ''';
+      await tester.pumpAndSettle();
+
+      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+      await tester.pumpAndSettle();
+
+      final reviewButtons = tester
+          .widgetList<OutlinedButton>(
+            find.widgetWithText(OutlinedButton, 'Review structure'),
+          )
+          .where((button) => button.onPressed != null)
+          .toList(growable: false);
+      expect(reviewButtons, isNotEmpty);
+      reviewButtons.first.onPressed!.call();
+
+      // Keep the keyboard inset active briefly; preview should not open yet.
+      await tester.pump(const Duration(milliseconds: 240));
+      expect(find.byType(SmartQuizPreviewScreen), findsNothing);
+
+      // Simulate keyboard dismissal and let route transition complete.
+      tester.view.viewInsets = const FakeViewPadding(bottom: 0);
+      await tester.pumpAndSettle();
+
+      final previewScreen = find.byType(SmartQuizPreviewScreen);
+      expect(previewScreen, findsOneWidget);
+
+      expect(
+        find.descendant(
+          of: previewScreen,
+          matching: find.text('Review structure'),
+        ),
+        findsOneWidget,
+      );
+      final summaryHeader = find.descendant(
+        of: previewScreen,
+        matching: find.byKey(
+          const ValueKey<String>('smart-preview-summary-header'),
+        ),
+      );
+      expect(summaryHeader, findsOneWidget);
+      expect(tester.getTopLeft(summaryHeader).dy, greaterThanOrEqualTo(0));
+      expect(
+        find.descendant(
+          of: previewScreen,
+          matching: find.text('Structured Records'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: previewScreen, matching: find.text('Quiz items')),
+        findsOneWidget,
+      );
+      final firstParsedItem = find.descendant(
+        of: previewScreen,
+        matching: find.byKey(const ValueKey<String>('parsed-item-parsed-0')),
+      );
+      expect(firstParsedItem, findsOneWidget);
+      await tester.ensureVisible(firstParsedItem);
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(firstParsedItem).dy, greaterThanOrEqualTo(0));
+      expect(
+        find.descendant(
+          of: previewScreen,
+          matching: find.text('Use these quiz items'),
+        ),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'review structure does not open while keyboard inset stays active',
+    (tester) async {
+      addTearDown(() {
+        tester.view.resetViewInsets();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StudyUploadScreen(
+            internetCheckOverride: () async =>
+                const QuizInternetConnectionStatus(
+                  isOnline: true,
+                  checkFailed: false,
+                ),
+            quizActionAccessOverride: (action) async => true,
+          ),
+        ),
+      );
+
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.widgetWithText(FilledButton, 'Watch Ad to Create Quiz'),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Study file title'),
+        'Persistent Insets Reviewer',
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.widgetWithText(FilledButton, 'Next'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Next'));
+      await tester.pumpAndSettle();
+
+      final identificationTile = find.byKey(
+        const ValueKey<String>('create-quiz-type-identification'),
+      );
+      await tester.ensureVisible(identificationTile);
+      await tester.pumpAndSettle();
+      await tester.tap(identificationTile);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.widgetWithText(FilledButton, 'Next'));
+      await tester.pumpAndSettle();
+
+      final extractedTextFinder = find.byType(TextField).last;
+      expect(extractedTextFinder, findsOneWidget);
+      await tester.enterText(
+        extractedTextFinder,
+        'Sender - source of the message\nReceiver - person who gets the message',
+      );
+      await tester.pumpAndSettle();
+
+      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+      await tester.pumpAndSettle();
+
+      final reviewButtons = tester
+          .widgetList<OutlinedButton>(
+            find.widgetWithText(OutlinedButton, 'Review structure'),
+          )
+          .where((button) => button.onPressed != null)
+          .toList(growable: false);
+      expect(reviewButtons, isNotEmpty);
+      reviewButtons.first.onPressed!.call();
+
+      await tester.pump(const Duration(seconds: 2));
+
+      expect(find.byType(SmartQuizPreviewScreen), findsNothing);
+
+      // Release insets so any pending readiness wait can complete cleanly.
+      tester.view.viewInsets = const FakeViewPadding(bottom: 0);
+      await tester.pumpAndSettle();
+
+      final previewScreen = find.byType(SmartQuizPreviewScreen);
+      if (previewScreen.evaluate().isNotEmpty) {
+        await tester.tap(find.widgetWithText(OutlinedButton, 'Back'));
+        await tester.pumpAndSettle();
+      }
+    },
+  );
+
   testWidgets('weak-topic regeneration action is no longer shown', (
     tester,
   ) async {
@@ -670,4 +892,205 @@ Clarity - quality of being easy to understand
     );
     expect(find.widgetWithText(FilledButton, 'Review structure'), findsWidgets);
   });
+
+  testWidgets(
+    'review structure rebuilds when a stale thin preview exists from an earlier attempt',
+    (tester) async {
+      final previewService = _StaleThenFreshPreviewGeneratorService();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StudyUploadScreen(
+            internetCheckOverride: () async =>
+                const QuizInternetConnectionStatus(
+                  isOnline: true,
+                  checkFailed: false,
+                ),
+            quizActionAccessOverride: (action) async => true,
+            previewGeneratorService: previewService,
+          ),
+        ),
+      );
+
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.widgetWithText(FilledButton, 'Watch Ad to Create Quiz'),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Study file title'),
+        'Fresh Preview Recovery',
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Next'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Next'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Identification'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Next'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byType(TextField).last,
+        'Sender - source of the message\nReceiver - person who gets the message',
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.widgetWithText(FilledButton, 'Review structure'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(SmartQuizPreviewScreen), findsOneWidget);
+      expect(find.text('Use these quiz items'), findsOneWidget);
+      final firstSyncBuildCalls = previewService.syncBuildCalls;
+
+      await tester.tap(find.widgetWithText(OutlinedButton, 'Back'));
+      await tester.pumpAndSettle();
+
+      final reviewButtons = tester
+          .widgetList<OutlinedButton>(
+            find.widgetWithText(OutlinedButton, 'Review structure'),
+          )
+          .where((button) => button.onPressed != null)
+          .toList(growable: false);
+      expect(reviewButtons, isNotEmpty);
+      reviewButtons.first.onPressed!.call();
+      await tester.pumpAndSettle();
+
+      expect(find.byType(SmartQuizPreviewScreen), findsOneWidget);
+      expect(find.text('Parsed Content'), findsOneWidget);
+      expect(find.text('Structured Records'), findsOneWidget);
+      expect(find.text('Sender'), findsWidgets);
+      expect(
+        find.byKey(
+          const ValueKey<String>('structured-record-record-sender'),
+          skipOffstage: false,
+        ),
+        findsOneWidget,
+      );
+      expect(previewService.syncBuildCalls, greaterThan(firstSyncBuildCalls));
+    },
+  );
+}
+
+class _StaleThenFreshPreviewGeneratorService extends QuizGeneratorService {
+  int syncBuildCalls = 0;
+  int asyncBuildCalls = 0;
+
+  @override
+  SmartQuizPreview buildPreviewSync({
+    required String noteText,
+    int targetCount = 12,
+    Set<QuizType>? quizTypes,
+    String difficulty = 'medium',
+    bool preserveSourceWording = false,
+  }) {
+    syncBuildCalls += 1;
+    if (syncBuildCalls <= 3) {
+      return SmartQuizPreview(
+        fingerprint: 'thin-preview-$syncBuildCalls',
+        rawText: noteText,
+        normalizedText: noteText,
+        items: const <ParsedContentItem>[],
+        groups: const <TopicGroup>[],
+        records: const <StructuredQuizRecord>[],
+        estimatedQuestionCount: 0,
+        averageConfidence: 0,
+        metadata: {
+          'difficulty': difficulty,
+          'quiz_type_ids': (quizTypes ?? const <QuizType>{})
+              .map((type) => type.id)
+              .toList(growable: false),
+        },
+      );
+    }
+    return _richPreview(noteText, difficulty, quizTypes ?? const <QuizType>{});
+  }
+
+  @override
+  Future<SmartQuizPreview> buildPreview({
+    required String noteText,
+    int targetCount = 12,
+    Set<QuizType>? quizTypes,
+    String difficulty = 'medium',
+    bool preserveSourceWording = false,
+    bool forceRefresh = false,
+  }) async {
+    asyncBuildCalls += 1;
+    if (asyncBuildCalls <= 2) {
+      return SmartQuizPreview(
+        fingerprint: 'thin-async-preview-$asyncBuildCalls',
+        rawText: noteText,
+        normalizedText: noteText,
+        items: const <ParsedContentItem>[],
+        groups: const <TopicGroup>[],
+        records: const <StructuredQuizRecord>[],
+        estimatedQuestionCount: 0,
+        averageConfidence: 0,
+        metadata: {
+          'difficulty': difficulty,
+          'quiz_type_ids': (quizTypes ?? const <QuizType>{})
+              .map((type) => type.id)
+              .toList(growable: false),
+        },
+      );
+    }
+    return _richPreview(noteText, difficulty, quizTypes ?? const <QuizType>{});
+  }
+
+  SmartQuizPreview _richPreview(
+    String noteText,
+    String difficulty,
+    Set<QuizType> quizTypes,
+  ) {
+    return SmartQuizPreview(
+      fingerprint: 'rich-preview',
+      rawText: noteText,
+      normalizedText: noteText,
+      items: const <ParsedContentItem>[
+        ParsedContentItem(
+          id: 'parsed-sender',
+          type: ParsedContentType.termDefinition,
+          title: 'Sender',
+          content: 'source of the message',
+          raw: 'Sender - source of the message',
+          sourceIndex: 0,
+          confidence: 0.94,
+        ),
+      ],
+      groups: const <TopicGroup>[],
+      records: const <StructuredQuizRecord>[
+        StructuredQuizRecord(
+          id: 'record-sender',
+          sourceRaw: 'Sender - source of the message',
+          sourceIndex: 0,
+          type: StructuredRecordType.termDefinition,
+          title: 'Sender',
+          content: 'source of the message',
+          confidence: 0.94,
+          fields: {'term': 'Sender', 'definition': 'source of the message'},
+          metadata: {
+            'generation_safety_score': 0.91,
+            'record_builder_parser_id': 'term_definition_record_parser',
+          },
+        ),
+      ],
+      estimatedQuestionCount: 1,
+      averageConfidence: 0.94,
+      metadata: {
+        'difficulty': difficulty,
+        'quiz_type_ids': quizTypes
+            .map((type) => type.id)
+            .toList(growable: false),
+        'record_parser_counts': {'term_definition_record_parser': 1},
+      },
+      diagnostics: const SmartQuizDiagnostics(
+        metadata: {
+          'record_parser_counts': {'term_definition_record_parser': 1},
+        },
+      ),
+    );
+  }
 }

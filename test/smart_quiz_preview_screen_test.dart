@@ -194,6 +194,285 @@ void main() {
   });
 
   testWidgets(
+    'Smart Quiz Preview shows parsed content when structured records are not available yet',
+    (tester) async {
+      const preview = SmartQuizPreview(
+        fingerprint: 'preview-parsed-content',
+        rawText: 'Communication - sharing information',
+        normalizedText: 'Communication - sharing information',
+        items: [
+          ParsedContentItem(
+            id: 'parsed-item-1',
+            type: ParsedContentType.termDefinition,
+            title: 'Communication',
+            content: 'sharing information',
+            raw: 'Communication - sharing information',
+            sourceIndex: 0,
+            confidence: 0.93,
+          ),
+        ],
+        groups: [],
+        estimatedQuestionCount: 1,
+        averageConfidence: 0.93,
+      );
+
+      final generator = _FakeQuizGeneratorService(
+        SmartQuizGenerationResult(
+          preview: preview,
+          candidates: const <SmartQuizCandidate>[],
+          discardedCount: 0,
+          validationWarnings: const [],
+          usedFallbackCount: 0,
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SmartQuizPreviewScreen(
+            initialPreview: preview,
+            difficulty: 'medium',
+            quizTypes: const {QuizType.identification},
+            usesOfflineExtraction: true,
+            modeLabel: 'Offline Smart Mode',
+            quizGeneratorService: generator,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Parsed Content'), findsOneWidget);
+      expect(
+        find.byKey(
+          const ValueKey<String>('parsed-item-parsed-item-1'),
+          skipOffstage: false,
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Communication'), findsWidgets);
+      expect(find.text('sharing information'), findsWidgets);
+    },
+  );
+
+  testWidgets(
+    'Smart Quiz Preview rehydrates visible review content from source text when the incoming preview is empty',
+    (tester) async {
+      const preview = SmartQuizPreview(
+        fingerprint: 'preview-empty-rehydrate',
+        rawText: 'Communication is the process of sharing information.',
+        normalizedText: 'Communication is the process of sharing information.',
+        items: [],
+        groups: [],
+        estimatedQuestionCount: 0,
+        averageConfidence: 0.0,
+      );
+
+      final generator = _FakeQuizGeneratorService(
+        SmartQuizGenerationResult(
+          preview: preview,
+          candidates: const <SmartQuizCandidate>[],
+          discardedCount: 0,
+          validationWarnings: const [],
+          usedFallbackCount: 0,
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SmartQuizPreviewScreen(
+            initialPreview: preview,
+            difficulty: 'exact',
+            quizTypes: const {QuizType.identification},
+            usesOfflineExtraction: true,
+            modeLabel: 'Offline Smart Mode',
+            quizGeneratorService: generator,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Parsed Content'), findsOneWidget);
+      expect(
+        find.byKey(
+          const ValueKey<String>('parsed-item-parsed-0'),
+          skipOffstage: false,
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Communication'), findsWidgets);
+    },
+  );
+
+  testWidgets(
+    'Smart Quiz Preview shows source-backed record evidence chips',
+    (tester) async {
+      final preview = SmartQuizPreview(
+        fingerprint: 'preview-record-evidence',
+        rawText: 'Kinetic Energy\nThe formula for kinetic energy is KE = 1/2mv^2',
+        normalizedText:
+            'Kinetic Energy\nThe formula for kinetic energy is KE = 1/2mv^2',
+        items: [],
+        groups: [],
+        records: const [
+          StructuredQuizRecord(
+            id: 'record-formula',
+            sourceRaw:
+                'The formula for kinetic energy is KE = 1/2mv^2',
+            sourceIndex: 1,
+            sourceEndIndex: 1,
+            sourceTrace: StructuredSourceTrace(
+              sourceRaw:
+                  'The formula for kinetic energy is KE = 1/2mv^2',
+              startLineIndex: 1,
+              endLineIndex: 1,
+              parserType: 'formula_explanation_parser',
+              blockIndex: 0,
+              topicId: 'topic-kinetic_energy',
+              sectionId: 'kinetic_energy',
+              sourceItemIds: ['item-formula'],
+            ),
+            type: StructuredRecordType.formulaExplanation,
+            title: 'Kinetic Energy',
+            content: 'KE = 1/2mv^2',
+            confidence: 0.93,
+            topicId: 'topic-kinetic_energy',
+            sectionId: 'kinetic_energy',
+            fields: const {
+              'concept': 'Kinetic Energy',
+              'formula_expression': 'KE = 1/2mv^2',
+            },
+            metadata: const {
+              'record_builder_parser_id': 'formula_explanation_record_parser',
+              'generation_safety_score': 0.94,
+              'definition_evidence_score': 0.91,
+            },
+          ),
+        ],
+        estimatedQuestionCount: 1,
+        averageConfidence: 0.93,
+      );
+
+      final generator = _FakeQuizGeneratorService(
+        SmartQuizGenerationResult(
+          preview: preview,
+          candidates: <SmartQuizCandidate>[],
+          discardedCount: 0,
+          validationWarnings: const <String>[],
+          usedFallbackCount: 0,
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SmartQuizPreviewScreen(
+            initialPreview: preview,
+            difficulty: 'exact',
+            quizTypes: const {QuizType.fillInTheBlanks, QuizType.identification},
+            usesOfflineExtraction: true,
+            modeLabel: 'Offline Smart Mode',
+            quizGeneratorService: generator,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Evidence '), findsWidgets);
+      expect(find.text('Section: Kinetic Energy'), findsOneWidget);
+      expect(find.text('Topic: Kinetic Energy'), findsOneWidget);
+      expect(find.text('Block 1'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Smart Quiz Preview recovers structured content when the incoming preview is thin',
+    (tester) async {
+      const thinPreview = SmartQuizPreview(
+        fingerprint: 'preview-thin-recovery',
+        rawText: 'Sender - source of the message',
+        normalizedText: 'Sender - source of the message',
+        items: [],
+        groups: [],
+        records: [],
+        estimatedQuestionCount: 0,
+        averageConfidence: 0,
+      );
+
+      const recoveredPreview = SmartQuizPreview(
+        fingerprint: 'preview-thin-recovery',
+        rawText: 'Sender - source of the message',
+        normalizedText: 'Sender - source of the message',
+        items: [
+          ParsedContentItem(
+            id: 'recovered-item-1',
+            type: ParsedContentType.termDefinition,
+            title: 'Sender',
+            content: 'source of the message',
+            raw: 'Sender - source of the message',
+            sourceIndex: 0,
+            confidence: 0.94,
+          ),
+        ],
+        groups: [],
+        records: [
+          StructuredQuizRecord(
+            id: 'recovered-record-1',
+            sourceRaw: 'Sender - source of the message',
+            sourceIndex: 0,
+            type: StructuredRecordType.termDefinition,
+            title: 'Sender',
+            content: 'source of the message',
+            confidence: 0.94,
+            fields: {'term': 'Sender', 'definition': 'source of the message'},
+            metadata: {
+              'generation_safety_score': 0.91,
+              'record_builder_parser_id': 'term_definition_record_parser',
+            },
+          ),
+        ],
+        estimatedQuestionCount: 1,
+        averageConfidence: 0.94,
+      );
+
+      final generator = _RecoveringPreviewGeneratorService(
+        result: const SmartQuizGenerationResult(
+          preview: recoveredPreview,
+          candidates: <SmartQuizCandidate>[],
+          discardedCount: 0,
+          validationWarnings: <String>[],
+          usedFallbackCount: 0,
+        ),
+        thinPreview: thinPreview,
+        recoveredPreview: recoveredPreview,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SmartQuizPreviewScreen(
+            initialPreview: thinPreview,
+            difficulty: 'medium',
+            quizTypes: const {QuizType.identification},
+            usesOfflineExtraction: true,
+            modeLabel: 'Offline Smart Mode',
+            quizGeneratorService: generator,
+          ),
+        ),
+      );
+
+      await tester.pump();
+      await tester.pumpAndSettle();
+
+      expect(find.text('Sender'), findsWidgets);
+      expect(
+        find.byKey(
+          const ValueKey<String>('structured-record-recovered-record-1'),
+          skipOffstage: false,
+        ),
+        findsOneWidget,
+      );
+      expect(generator.buildPreviewCalls, greaterThanOrEqualTo(1));
+    },
+  );
+
+  testWidgets(
     'Smart Quiz Preview shows all generated filters and grouped all-type sections',
     (tester) async {
       const preview = SmartQuizPreview(
@@ -376,6 +655,119 @@ void main() {
       );
       expect(find.text('Term / Definition'), findsWidgets);
       expect(find.text('Covered lines'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Smart Quiz Preview shows parser diagnostics and quality hints for structured records',
+    (tester) async {
+      const preview = SmartQuizPreview(
+        fingerprint: 'preview-diagnostics',
+        rawText:
+            'Kinetic Energy\nThe formula for kinetic energy is KE = 1/2mv^2',
+        normalizedText:
+            'Kinetic Energy\nThe formula for kinetic energy is KE = 1/2mv^2',
+        items: [],
+        groups: [],
+        records: [
+          StructuredQuizRecord(
+            id: 'record-formula',
+            sourceRaw:
+                'The formula for kinetic energy is KE = 1/2mv^2\nwhere m is mass (kg)',
+            sourceIndex: 1,
+            sourceEndIndex: 2,
+            sourceTrace: StructuredSourceTrace(
+              sourceRaw:
+                  'The formula for kinetic energy is KE = 1/2mv^2\nwhere m is mass (kg)',
+              startLineIndex: 1,
+              endLineIndex: 2,
+              parserType: 'formula_explanation_parser',
+              blockIndex: 0,
+              topicId: 'topic-kinetic-energy',
+              sectionId: 'section-kinetic-energy',
+              metadata: {
+                'record_builder_parser_id': 'formula_explanation_record_parser',
+              },
+            ),
+            type: StructuredRecordType.formulaExplanation,
+            title: 'Kinetic Energy',
+            content: 'KE = 1/2mv^2',
+            confidence: 0.95,
+            fields: {
+              'concept': 'Kinetic Energy',
+              'formula_expression': 'KE = 1/2mv^2',
+              'explanation':
+                  'Shows the relationship between mass and velocity.',
+            },
+            metadata: {
+              'generation_safety_score': 0.93,
+              'exact_mode_recommended': true,
+              'record_builder_parser_id': 'formula_explanation_record_parser',
+            },
+          ),
+        ],
+        diagnostics: SmartQuizDiagnostics(
+          subjectMode: SmartQuizSubjectMode.mathAlgebra,
+          stageSummaries: [
+            SmartQuizPipelineStageSummary(
+              id: 'pass_1_normalize',
+              label: 'Pass 1: Normalize',
+              inputCount: 2,
+              outputCount: 2,
+            ),
+            SmartQuizPipelineStageSummary(
+              id: 'pass_4_records',
+              label: 'Pass 4: Structured Records',
+              inputCount: 2,
+              outputCount: 1,
+            ),
+          ],
+          sectionCoverage: {'section-kinetic-energy': 1.0},
+          repairedRecordCount: 1,
+          conflictResolvedCount: 1,
+          secondPassRecoveredRecordCount: 1,
+          weakAreas: ['Some low-confidence lines remain excluded.'],
+          metadata: {
+            'record_parser_counts': {'formula_explanation_record_parser': 1},
+          },
+        ),
+        estimatedQuestionCount: 2,
+        averageConfidence: 0.95,
+      );
+
+      final generator = _FakeQuizGeneratorService(
+        SmartQuizGenerationResult(
+          preview: preview,
+          candidates: const [],
+          discardedCount: 0,
+          validationWarnings: const [],
+          usedFallbackCount: 0,
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SmartQuizPreviewScreen(
+            initialPreview: preview,
+            difficulty: 'exact',
+            quizTypes: const {QuizType.fillInTheBlanks},
+            usesOfflineExtraction: true,
+            modeLabel: 'Offline Smart Mode',
+            quizGeneratorService: generator,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Diagnostics snapshot'), findsOneWidget);
+      expect(
+        find.text('Top parser: Formula Explanation Record'),
+        findsOneWidget,
+      );
+      expect(find.text('Math / Algebra'), findsOneWidget);
+      expect(find.text('Ready, exact wording preferred'), findsOneWidget);
+      expect(find.text('Lines 2-3'), findsOneWidget);
+      expect(find.text('Formula Explanation Record'), findsWidgets);
     },
   );
 
@@ -1430,6 +1822,283 @@ void main() {
     );
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'Smart Quiz Preview remains visible with non-finite confidence values',
+    (tester) async {
+      final preview = SmartQuizPreview(
+        fingerprint: 'preview-non-finite-confidence',
+        rawText: 'Communication enables message exchange.',
+        normalizedText: 'Communication enables message exchange.',
+        items: const [
+          ParsedContentItem(
+            id: 'item-non-finite',
+            type: ParsedContentType.factualStatement,
+            title: 'Communication',
+            content: 'Communication enables message exchange.',
+            raw: 'Communication enables message exchange.',
+            sourceIndex: 0,
+            confidence: 0.9,
+          ),
+        ],
+        groups: const [],
+        records: [
+          const StructuredQuizRecord(
+            id: 'record-non-finite',
+            sourceRaw: 'Communication enables message exchange.',
+            sourceIndex: 0,
+            type: StructuredRecordType.statementFact,
+            title: 'Communication',
+            content: 'Communication enables message exchange.',
+            confidence: double.nan,
+          ),
+        ],
+        estimatedQuestionCount: 1,
+        averageConfidence: double.nan,
+      );
+
+      final nonFiniteCandidate = SmartQuizCandidate(
+        id: 'candidate-non-finite',
+        question: 'Communication is used to share messages.',
+        options: const ['True', 'False'],
+        correctIndex: 0,
+        difficulty: 'medium',
+        questionTypeId: QuizType.trueFalse.id,
+        confidence: double.nan,
+        traceability: const QuizSourceTraceModel(
+          sourceRaw: 'Communication enables message exchange.',
+          parsedItemId: 'item-non-finite',
+          sourceIndex: 0,
+          parserType: 'statement_fact',
+          confidenceScore: 0.9,
+        ),
+      );
+
+      final generator = _FakeQuizGeneratorService(
+        SmartQuizGenerationResult(
+          preview: preview,
+          candidates: [nonFiniteCandidate],
+          discardedCount: 0,
+          validationWarnings: const [],
+          usedFallbackCount: 0,
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SmartQuizPreviewScreen(
+            initialPreview: preview,
+            difficulty: 'medium',
+            quizTypes: const {QuizType.trueFalse},
+            usesOfflineExtraction: true,
+            modeLabel: 'Offline Smart Mode',
+            quizGeneratorService: generator,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Use these quiz items'), findsOneWidget);
+      expect(
+        find.byKey(
+          const ValueKey<String>('structured-record-record-non-finite'),
+          skipOffstage: false,
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(
+          const ValueKey<String>('generated-candidate-candidate-non-finite'),
+          skipOffstage: false,
+        ),
+        findsOneWidget,
+      );
+      expect(find.textContaining('% confidence'), findsWidgets);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Smart Quiz Preview keeps content visible on compact viewport with keyboard insets',
+    (tester) async {
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+        tester.view.resetViewInsets();
+      });
+
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.physicalSize = const Size(360, 420);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 280);
+
+      const preview = SmartQuizPreview(
+        fingerprint: 'preview-compact-inset',
+        rawText: 'Sender, receiver, and feedback in communication.',
+        normalizedText: 'Sender, receiver, and feedback in communication.',
+        items: [
+          ParsedContentItem(
+            id: 'compact-item',
+            type: ParsedContentType.factualStatement,
+            title: 'Communication',
+            content: 'Sender, receiver, and feedback in communication.',
+            raw: 'Sender, receiver, and feedback in communication.',
+            sourceIndex: 0,
+            confidence: 0.9,
+          ),
+        ],
+        groups: [],
+        records: [
+          StructuredQuizRecord(
+            id: 'compact-record',
+            sourceRaw: 'Sender, receiver, and feedback in communication.',
+            sourceIndex: 0,
+            type: StructuredRecordType.statementFact,
+            title: 'Communication',
+            content: 'Sender, receiver, and feedback in communication.',
+            confidence: 0.9,
+          ),
+        ],
+        estimatedQuestionCount: 1,
+        averageConfidence: 0.9,
+      );
+
+      final generator = _FakeQuizGeneratorService(
+        SmartQuizGenerationResult(
+          preview: preview,
+          candidates: [
+            _candidate(
+              id: 'compact-candidate',
+              question: 'Who receives the message in communication?',
+              type: QuizType.identification,
+              options: const ['Sender', 'Receiver', 'Channel', 'Noise'],
+              correctIndex: 1,
+            ),
+          ],
+          discardedCount: 0,
+          validationWarnings: const [],
+          usedFallbackCount: 0,
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SmartQuizPreviewScreen(
+            initialPreview: preview,
+            difficulty: 'medium',
+            quizTypes: const {QuizType.identification},
+            usesOfflineExtraction: true,
+            modeLabel: 'Offline Smart Mode',
+            quizGeneratorService: generator,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Review structure'), findsOneWidget);
+      expect(find.text('Quiz items'), findsOneWidget);
+      expect(find.text('Use these quiz items'), findsOneWidget);
+      expect(
+        find.byKey(
+          const ValueKey<String>('generated-candidate-compact-candidate'),
+          skipOffstage: false,
+        ),
+        findsOneWidget,
+      );
+
+      Object? exception;
+      while ((exception = tester.takeException()) != null) {
+        fail('Unexpected preview exception: $exception');
+      }
+    },
+  );
+
+  testWidgets(
+    'Smart Quiz Preview renders candidates with legacy unknown type ids',
+    (tester) async {
+      const preview = SmartQuizPreview(
+        fingerprint: 'preview-legacy-type-id',
+        rawText: 'Sender and receiver are communication elements.',
+        normalizedText: 'Sender and receiver are communication elements.',
+        items: [
+          ParsedContentItem(
+            id: 'legacy-item',
+            type: ParsedContentType.factualStatement,
+            title: 'Communication elements',
+            content: 'Sender and receiver are communication elements.',
+            raw: 'Sender and receiver are communication elements.',
+            sourceIndex: 0,
+            confidence: 0.9,
+          ),
+        ],
+        groups: [],
+        records: [
+          StructuredQuizRecord(
+            id: 'legacy-record',
+            sourceRaw: 'Sender and receiver are communication elements.',
+            sourceIndex: 0,
+            type: StructuredRecordType.statementFact,
+            title: 'Communication elements',
+            content: 'Sender and receiver are communication elements.',
+            confidence: 0.9,
+          ),
+        ],
+        estimatedQuestionCount: 1,
+        averageConfidence: 0.9,
+      );
+
+      const legacyCandidate = SmartQuizCandidate(
+        id: 'legacy-candidate',
+        question: 'Name one communication element.',
+        options: ['Sender'],
+        correctIndex: 0,
+        difficulty: 'medium',
+        questionTypeId: 'legacy_short_answer',
+        confidence: 0.88,
+        traceability: QuizSourceTraceModel(
+          sourceRaw: 'Sender and receiver are communication elements.',
+          parsedItemId: 'legacy-item',
+          sourceIndex: 0,
+          parserType: 'legacy',
+          confidenceScore: 0.9,
+        ),
+      );
+
+      final generator = _FakeQuizGeneratorService(
+        const SmartQuizGenerationResult(
+          preview: preview,
+          candidates: [legacyCandidate],
+          discardedCount: 0,
+          validationWarnings: <String>[],
+          usedFallbackCount: 0,
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SmartQuizPreviewScreen(
+            initialPreview: preview,
+            difficulty: 'medium',
+            quizTypes: {QuizType.identification},
+            usesOfflineExtraction: true,
+            modeLabel: 'Offline Smart Mode',
+            quizGeneratorService: generator,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Quiz items'), findsOneWidget);
+      expect(
+        find.byKey(
+          const ValueKey<String>('generated-candidate-legacy-candidate'),
+          skipOffstage: false,
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Use these quiz items'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }
 
 SmartQuizCandidate _candidate({
@@ -1473,6 +2142,42 @@ class _FakeQuizGeneratorService extends QuizGeneratorService {
     int perTypeCap = 100,
   }) {
     return result;
+  }
+}
+
+class _RecoveringPreviewGeneratorService extends _FakeQuizGeneratorService {
+  _RecoveringPreviewGeneratorService({
+    required SmartQuizGenerationResult result,
+    required this.thinPreview,
+    required this.recoveredPreview,
+  }) : super(result);
+
+  final SmartQuizPreview thinPreview;
+  final SmartQuizPreview recoveredPreview;
+  int buildPreviewCalls = 0;
+
+  @override
+  SmartQuizPreview buildPreviewSync({
+    required String noteText,
+    int targetCount = 12,
+    Set<QuizType>? quizTypes,
+    String difficulty = 'medium',
+    bool preserveSourceWording = false,
+  }) {
+    return thinPreview;
+  }
+
+  @override
+  Future<SmartQuizPreview> buildPreview({
+    required String noteText,
+    int targetCount = 12,
+    Set<QuizType>? quizTypes,
+    String difficulty = 'medium',
+    bool preserveSourceWording = false,
+    bool forceRefresh = false,
+  }) async {
+    buildPreviewCalls += 1;
+    return recoveredPreview;
   }
 }
 

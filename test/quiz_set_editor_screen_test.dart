@@ -128,7 +128,7 @@ Effective communication includes planning, organization, listening, response, ac
   });
 
   testWidgets(
-    'Save Set persists a valid single-question quiz set and shows success feedback',
+    'Save Changes and Regenerate persists a valid single-question quiz set before regeneration',
     (tester) async {
       final file = buildFile();
       final studyFiles = <Map<String, Object?>>[file.toMap()];
@@ -136,6 +136,7 @@ Effective communication includes planning, organization, listening, response, ac
         buildQuestionRow(sourceFile: file.fileName),
       ];
       Map<String, Object?>? updatedStudyFilePayload;
+      QuizGenerationConfig? regeneratedConfig;
 
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, (call) async {
@@ -155,23 +156,32 @@ Effective communication includes planning, organization, listening, response, ac
             }
           });
 
-      await pumpEditor(tester, file: file);
+      await pumpEditor(
+        tester,
+        file: file,
+        adGateOverride: (_, __) async => const QuizAdGateResult(
+          granted: true,
+          usedFallback: false,
+          message: 'Generate Quiz unlocked after ad completion.',
+        ),
+        onRegenerateQuizSet: (config) async {
+          regeneratedConfig = config;
+        },
+      );
 
       await tester.scrollUntilVisible(
-        find.text('Save Set').last,
+        find.text('Save Changes and Regenerate').last,
         300,
         scrollable: find.byType(Scrollable).first,
       );
-      await tester.tap(find.text('Save Set').last);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text('Save Changes and Regenerate').last);
+      await tester.pumpAndSettle();
 
       expect(updatedStudyFilePayload, isNotNull);
       expect(updatedStudyFilePayload!['file_name'], file.fileName);
+      expect(regeneratedConfig, isNotNull);
       expect(
-        find.text(
-          'Quiz set settings saved. Regenerate to apply new quiz types or counts.',
-        ),
+        find.text('Quiz set updated and regenerated.'),
         findsOneWidget,
       );
       expect(
@@ -257,6 +267,19 @@ Effective communication includes planning, organization, listening, response, ac
         },
       );
 
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Quiz set name'),
+        'communication-updated.txt',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Extracted source text'),
+        '''
+Communication is the process of sharing information between a sender and a receiver.
+Feedback is the response sent back to the sender after a message is received.
+Channel is the path used to carry the message.
+''',
+      );
+
       final regenerateButton = find.text(
         'Save Changes and Regenerate',
         skipOffstage: false,
@@ -266,9 +289,16 @@ Effective communication includes planning, organization, listening, response, ac
       await tester.pumpAndSettle();
 
       expect(updatedStudyFilePayload, isNotNull);
-      expect(updatedStudyFilePayload!['file_name'], file.fileName);
+      expect(updatedStudyFilePayload!['file_name'], 'communication-updated.txt');
       expect(regeneratedConfig, isNotNull);
-      expect(regeneratedConfig!.sourceFileNameOverride, file.fileName);
+      expect(
+        regeneratedConfig!.sourceFileNameOverride,
+        'communication-updated.txt',
+      );
+      expect(
+        regeneratedConfig!.rawNoteText,
+        contains('Feedback is the response sent back to the sender'),
+      );
       expect(regeneratedConfig!.replaceExistingSourceQuestions, isTrue);
       expect(regeneratedConfig!.questionCountByType[QuizType.trueFalse], 1);
       expect(find.text('Quiz set updated and regenerated.'), findsOneWidget);
@@ -345,7 +375,7 @@ Effective communication includes planning, organization, listening, response, ac
   );
 
   testWidgets(
-    'Save Set keeps working when File type is blank and does not show false required-fields error',
+    'Save Changes and Regenerate keeps working when File type is blank and does not show false required-fields error',
     (tester) async {
       final file = buildFile();
       final studyFiles = <Map<String, Object?>>[file.toMap()];
@@ -353,6 +383,7 @@ Effective communication includes planning, organization, listening, response, ac
         buildQuestionRow(sourceFile: file.fileName),
       ];
       Map<String, Object?>? updatedStudyFilePayload;
+      QuizGenerationConfig? regeneratedConfig;
 
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, (call) async {
@@ -372,7 +403,18 @@ Effective communication includes planning, organization, listening, response, ac
             }
           });
 
-      await pumpEditor(tester, file: file);
+      await pumpEditor(
+        tester,
+        file: file,
+        adGateOverride: (_, __) async => const QuizAdGateResult(
+          granted: true,
+          usedFallback: false,
+          message: 'Generate Quiz unlocked after ad completion.',
+        ),
+        onRegenerateQuizSet: (config) async {
+          regeneratedConfig = config;
+        },
+      );
 
       final fileTypeField = find.byType(TextFormField).at(1);
       expect(fileTypeField, findsOneWidget);
@@ -380,19 +422,19 @@ Effective communication includes planning, organization, listening, response, ac
       await tester.pumpAndSettle();
 
       await tester.scrollUntilVisible(
-        find.text('Save Set').last,
+        find.text('Save Changes and Regenerate').last,
         300,
         scrollable: find.byType(Scrollable).first,
       );
-      await tester.tap(find.text('Save Set').last);
+      await tester.tap(find.text('Save Changes and Regenerate').last);
       await tester.pumpAndSettle();
 
       expect(updatedStudyFilePayload, isNotNull);
       expect(updatedStudyFilePayload!['file_type'], 'text');
+      expect(regeneratedConfig, isNotNull);
+      expect(regeneratedConfig!.sourceFileTypeOverride, 'text');
       expect(
-        find.text(
-          'Quiz set settings saved. Regenerate to apply new quiz types or counts.',
-        ),
+        find.text('Quiz set updated and regenerated.'),
         findsOneWidget,
       );
       expect(
@@ -403,7 +445,7 @@ Effective communication includes planning, organization, listening, response, ac
   );
 
   testWidgets(
-    'Save Set shows an accurate required-field message when quiz set name is missing',
+    'Save Changes and Regenerate shows an accurate required-field message when quiz set name is missing',
     (tester) async {
       final file = buildFile();
       final questionRows = <Map<String, Object?>>[
@@ -432,11 +474,11 @@ Effective communication includes planning, organization, listening, response, ac
       await tester.pumpAndSettle();
 
       await tester.scrollUntilVisible(
-        find.text('Save Set').last,
+        find.text('Save Changes and Regenerate').last,
         300,
         scrollable: find.byType(Scrollable).first,
       );
-      await tester.tap(find.text('Save Set').last);
+      await tester.tap(find.text('Save Changes and Regenerate').last);
       await tester.pumpAndSettle();
 
       expect(updateCalled, isFalse);
@@ -453,7 +495,7 @@ Effective communication includes planning, organization, listening, response, ac
   );
 
   testWidgets(
-    'Save Set shows an accurate required-field message when extracted source text is missing',
+    'Save Changes and Regenerate shows an accurate required-field message when extracted source text is missing',
     (tester) async {
       final file = buildFile();
       final questionRows = <Map<String, Object?>>[
@@ -482,11 +524,11 @@ Effective communication includes planning, organization, listening, response, ac
       await tester.pumpAndSettle();
 
       await tester.scrollUntilVisible(
-        find.text('Save Set').last,
+        find.text('Save Changes and Regenerate').last,
         300,
         scrollable: find.byType(Scrollable).first,
       );
-      await tester.tap(find.text('Save Set').last);
+      await tester.tap(find.text('Save Changes and Regenerate').last);
       await tester.pumpAndSettle();
 
       expect(updateCalled, isFalse);
@@ -562,7 +604,7 @@ Effective communication includes planning, organization, listening, response, ac
   );
 
   testWidgets(
-    'Save Set shows clear feedback when the quiz set record is missing',
+    'Save Changes and Regenerate shows clear feedback when the quiz set record is missing',
     (tester) async {
       final fileWithoutId = StudyFileModel(
         fileName: 'missing_record.txt',
@@ -588,11 +630,11 @@ Effective communication includes planning, organization, listening, response, ac
       await pumpEditor(tester, file: fileWithoutId);
 
       await tester.scrollUntilVisible(
-        find.text('Save Set').last,
+        find.text('Save Changes and Regenerate').last,
         300,
         scrollable: find.byType(Scrollable).first,
       );
-      await tester.tap(find.text('Save Set').last);
+      await tester.tap(find.text('Save Changes and Regenerate').last);
       await tester.pumpAndSettle();
 
       expect(
@@ -605,7 +647,7 @@ Effective communication includes planning, organization, listening, response, ac
   );
 
   testWidgets(
-    'Save Set and Save Changes and Regenerate have matched filled button proportions',
+    'Quiz Set Manager shows only the single regenerate action button',
     (tester) async {
       final file = buildFile();
       final questionRows = <Map<String, Object?>>[
@@ -633,22 +675,14 @@ Effective communication includes planning, organization, listening, response, ac
       );
       await tester.pumpAndSettle();
 
-      final saveButtonFinder = find
-          .widgetWithText(FilledButton, 'Save Set')
-          .last;
       final regenerateButtonFinder = find
           .widgetWithText(FilledButton, 'Save Changes and Regenerate')
           .last;
 
-      expect(saveButtonFinder, findsOneWidget);
       expect(regenerateButtonFinder, findsOneWidget);
+      expect(find.text('Save Set'), findsNothing);
+      expect(find.widgetWithText(FilledButton, 'Save Set'), findsNothing);
       expect(find.widgetWithText(OutlinedButton, 'Save Set'), findsNothing);
-
-      final saveSize = tester.getSize(saveButtonFinder);
-      final regenerateSize = tester.getSize(regenerateButtonFinder);
-
-      expect(saveSize.height, regenerateSize.height);
-      expect((saveSize.width - regenerateSize.width).abs(), lessThan(0.1));
     },
   );
 

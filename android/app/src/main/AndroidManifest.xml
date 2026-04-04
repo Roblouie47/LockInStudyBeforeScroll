@@ -23,6 +23,9 @@
         android:label="LockIn"
         android:icon="@mipmap/ic_lockin_launcher"
         android:roundIcon="@mipmap/ic_lockin_launcher"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:usesCleartextTraffic="false">
 
         <meta-data

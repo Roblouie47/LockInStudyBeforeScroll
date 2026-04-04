@@ -5,52 +5,209 @@ plugins {
     id "dev.flutter.flutter-gradle-plugin"
 }
 
-def keystoreProperties = new Properties()
-def keystorePropertiesFile = rootProject.file("key.properties")
-if (keystorePropertiesFile.exists()) {
-    keystorePropertiesFile.withInputStream { stream ->
-        keystoreProperties.load(stream)
+def loadProperties = { File propertiesFile ->
+    def properties = new Properties()
+    if (propertiesFile.exists()) {
+        propertiesFile.withInputStream { stream ->
+            properties.load(stream)
+        }
     }
+    properties
+}
+
+def keyPropertiesFile = rootProject.file("key.properties")
+def keystoreProperties = loadProperties(keyPropertiesFile)
+
+def releasePropertiesFile = rootProject.file("release.properties")
+def releaseProperties = loadProperties(releasePropertiesFile)
+
+def readTrimmed = { Object value ->
+    if (value == null) {
+        return null
+    }
+    def normalized = value.toString().trim()
+    normalized.isEmpty() ? null : normalized
+}
+
+def readPropertyValue = { Properties properties, String key ->
+    readTrimmed(properties.getProperty(key) ?: properties[key])
+}
+
+def readEnvValue = { String key ->
+    readTrimmed(System.getenv(key))
+}
+
+def readGradlePropertyValue = { String key ->
+    readTrimmed(project.findProperty(key))
+}
+
+def resolveReleaseConfigValue = { String key, String defaultValue = null ->
+    readEnvValue(key) ?: readGradlePropertyValue(key) ?: readPropertyValue(releaseProperties, key) ?: defaultValue
+}
+
+def resolveSigningValue = { String key, List<String> envKeys ->
+    def fromEnv = envKeys.collect { envKey -> readEnvValue(envKey) }.find { candidate -> candidate != null }
+    fromEnv ?: readGradlePropertyValue(key) ?: readPropertyValue(keystoreProperties, key)
+}
+
+def normalizeSigningDigest = { String raw ->
+    (raw ?: "").replace(":", "").trim().toLowerCase()
+}
+
+def isValidHttpsUrl = { String raw ->
+    try {
+        def uri = new URI((raw ?: "").trim())
+        uri.scheme?.equalsIgnoreCase("https") && uri.host && !uri.host.trim().isEmpty()
+    } catch (Exception ignored) {
+        false
+    }
+}
+
+def isValidBase64 = { String raw ->
+    try {
+        java.util.Base64.decoder.decode((raw ?: "").trim())
+        true
+    } catch (Exception ignored) {
+        false
+    }
+}
+
+def parsePinTokens = { String rawPins ->
+    (rawPins ?: "")
+        .split(/[\s,;]+/)
+        .collect { token -> token.trim() }
+        .findAll { token -> !token.isEmpty() }
+}
+
+def normalizePinToken = { String token ->
+    def normalized = (token ?: "").replace("\"", "").replace("'", "").trim()
+    if (normalized.toLowerCase().startsWith("sha256/")) {
+        normalized = normalized.substring("sha256/".length()).trim()
+    }
+    normalized
+}
+
+def isValidPinToken = { String token ->
+    def normalized = normalizePinToken(token)
+    if (!normalized) {
+        return false
+    }
+
+    def compactHex = normalized.replace(":", "")
+    if (compactHex ==~ /(?i)[0-9a-f]{64}/) {
+        return true
+    }
+
+    try {
+        def decoded = java.util.Base64.decoder.decode(normalized)
+        decoded.length == 32
+    } catch (Exception ignored) {
+        false
+    }
+}
+
+def hasValidPinSet = { String rawPins ->
+    def tokens = parsePinTokens(rawPins)
+    !tokens.isEmpty() && tokens.every { token -> isValidPinToken(token) }
 }
 
 def requestedTasks = gradle.startParameter.taskNames.collect { it.toLowerCase() }
 def isReleaseBuildRequested = requestedTasks.any { taskName ->
-    taskName.contains("release") || taskName.contains("bundle") || taskName.contains("publish")
+    taskName.contains("release")
 }
 
 def googleTestAdmobAppId = "ca-app-pub-3940256099942544~3347511713"
 def googleTestRewardedAdUnitId = "ca-app-pub-3940256099942544/5224354917"
 def googleTestAppOpenAdUnitId = "ca-app-pub-3940256099942544/9257395921"
 
-def configuredAdmobAppId = System.getenv("ADMOB_ANDROID_APP_ID") ?: googleTestAdmobAppId
-def configuredRewardedAdUnitId = System.getenv("ADMOB_ANDROID_REWARDED_AD_UNIT_ID") ?: googleTestRewardedAdUnitId
-def configuredAppOpenAdUnitId = System.getenv("ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID") ?: googleTestAppOpenAdUnitId
+def configuredAdmobAppId = resolveReleaseConfigValue("ADMOB_ANDROID_APP_ID", googleTestAdmobAppId)
+def configuredRewardedAdUnitId = resolveReleaseConfigValue("ADMOB_ANDROID_REWARDED_AD_UNIT_ID", googleTestRewardedAdUnitId)
+def configuredAppOpenAdUnitId = resolveReleaseConfigValue("ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID", googleTestAppOpenAdUnitId)
+def configuredRemoveAdsProductId = resolveReleaseConfigValue("REMOVE_ADS_PRODUCT_ID", "")
+def configuredBillingBackendBaseUrl = resolveReleaseConfigValue("BILLING_BACKEND_BASE_URL", "")
+def configuredBillingBackendSigningPublicKeyB64 =
+    resolveReleaseConfigValue("BILLING_BACKEND_SIGNING_PUBLIC_KEY_B64", "")
+def configuredBillingBackendTlsPins =
+    resolveReleaseConfigValue("BILLING_BACKEND_TLS_PINS", "")
+def configuredPlayIntegrityCloudProjectNumberRaw =
+    resolveReleaseConfigValue("PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER", "0")
+def configuredExpectedReleaseSigningCertSha256 =
+    normalizeSigningDigest(resolveReleaseConfigValue("EXPECTED_RELEASE_SIGNING_CERT_SHA256", ""))
+def dartObfuscationEnabled =
+    (project.findProperty("dart-obfuscation")?.toString()?.toBoolean() ?: false)
+def splitDebugInfoPath =
+    (project.findProperty("split-debug-info") ?: "").toString().trim()
+def configuredPlayIntegrityCloudProjectNumber = 0L
+try {
+    configuredPlayIntegrityCloudProjectNumber =
+        configuredPlayIntegrityCloudProjectNumberRaw.toLong()
+} catch (Exception ignored) {
+    configuredPlayIntegrityCloudProjectNumber = 0L
+}
 
-def resolvedStoreFilePath = keystorePropertiesFile.exists()
-    ? keystoreProperties["storeFile"]
-    : System.getenv("ANDROID_KEYSTORE_PATH")
+def quoteForBuildConfig = { value ->
+    "\"" + value
+        .replace("\\", "\\\\")
+        .replace("\"", "\\\"") + "\""
+}
 
-def resolvedStorePassword = keystorePropertiesFile.exists()
-    ? keystoreProperties["storePassword"]
-    : System.getenv("ANDROID_KEYSTORE_PASSWORD")
+def resolvedStoreFilePath = resolveSigningValue(
+    "storeFile",
+    ["ANDROID_KEYSTORE_PATH", "ANDROID_KEYSTORE_FILE"],
+)
 
-def resolvedKeyAlias = keystorePropertiesFile.exists()
-    ? keystoreProperties["keyAlias"]
-    : System.getenv("ANDROID_KEY_ALIAS")
+def resolvedStorePassword = resolveSigningValue(
+    "storePassword",
+    ["ANDROID_KEYSTORE_PASSWORD"],
+)
 
-def resolvedKeyPassword = keystorePropertiesFile.exists()
-    ? keystoreProperties["keyPassword"]
-    : System.getenv("ANDROID_KEY_PASSWORD")
+def resolvedKeyAlias = resolveSigningValue(
+    "keyAlias",
+    ["ANDROID_KEY_ALIAS"],
+)
+
+def resolvedKeyPassword = resolveSigningValue(
+    "keyPassword",
+    ["ANDROID_KEY_PASSWORD"],
+)
+
+def resolvedStoreFile = resolvedStoreFilePath ? rootProject.file(resolvedStoreFilePath) : null
+
+def missingSigningFields = []
+if (!resolvedStoreFilePath) {
+    missingSigningFields.add("storeFile or ANDROID_KEYSTORE_PATH")
+}
+if (!resolvedStorePassword) {
+    missingSigningFields.add("storePassword or ANDROID_KEYSTORE_PASSWORD")
+}
+if (!resolvedKeyAlias) {
+    missingSigningFields.add("keyAlias or ANDROID_KEY_ALIAS")
+}
+if (!resolvedKeyPassword) {
+    missingSigningFields.add("keyPassword or ANDROID_KEY_PASSWORD")
+}
 
 def hasReleaseSigningConfig =
-    resolvedStoreFilePath &&
+    resolvedStoreFile &&
     resolvedStorePassword &&
     resolvedKeyAlias &&
     resolvedKeyPassword
 
 if (isReleaseBuildRequested && !hasReleaseSigningConfig) {
     throw new RuntimeException(
-        "Release signing is not configured. Add valid key.properties values or ANDROID_KEYSTORE_* environment variables before building a public release."
+        "Release signing is not configured. Missing values: ${missingSigningFields.join(', ')}. Configure android/key.properties or ANDROID_KEYSTORE_* environment variables."
+    )
+}
+
+if (isReleaseBuildRequested && !resolvedStoreFile.exists()) {
+    throw new RuntimeException(
+        "Release signing keystore file does not exist: ${resolvedStoreFile.absolutePath}"
+    )
+}
+
+if (isReleaseBuildRequested && !resolvedStoreFile.isFile()) {
+    throw new RuntimeException(
+        "Release signing keystore path is not a file: ${resolvedStoreFile.absolutePath}"
     )
 }
 
@@ -72,10 +229,86 @@ if (isReleaseBuildRequested && configuredAppOpenAdUnitId == googleTestAppOpenAdU
     )
 }
 
+if (isReleaseBuildRequested && configuredRemoveAdsProductId.trim().isEmpty()) {
+    throw new RuntimeException(
+        "A release REMOVE_ADS_PRODUCT_ID is required for secure billing. Set REMOVE_ADS_PRODUCT_ID before building a public release."
+    )
+}
+
+if (isReleaseBuildRequested && configuredBillingBackendBaseUrl.trim().isEmpty()) {
+    throw new RuntimeException(
+        "A release BILLING_BACKEND_BASE_URL is required for secure billing verification."
+    )
+}
+
+if (isReleaseBuildRequested && !isValidHttpsUrl(configuredBillingBackendBaseUrl)) {
+    throw new RuntimeException(
+        "BILLING_BACKEND_BASE_URL must be a valid HTTPS URL for release builds."
+    )
+}
+
+if (isReleaseBuildRequested && configuredBillingBackendSigningPublicKeyB64.trim().isEmpty()) {
+    throw new RuntimeException(
+        "A release BILLING_BACKEND_SIGNING_PUBLIC_KEY_B64 is required for secure entitlement proof verification."
+    )
+}
+
+if (isReleaseBuildRequested && !isValidBase64(configuredBillingBackendSigningPublicKeyB64)) {
+    throw new RuntimeException(
+        "BILLING_BACKEND_SIGNING_PUBLIC_KEY_B64 must be valid Base64 in release builds."
+    )
+}
+
+if (isReleaseBuildRequested && configuredBillingBackendTlsPins.trim().isEmpty()) {
+    throw new RuntimeException(
+        "A release BILLING_BACKEND_TLS_PINS value is required for pinned billing transport security. Configure env/Gradle/release.properties."
+    )
+}
+
+if (isReleaseBuildRequested && !hasValidPinSet(configuredBillingBackendTlsPins)) {
+    throw new RuntimeException(
+        "BILLING_BACKEND_TLS_PINS must contain one or more valid sha256 pins (sha256/<base64>, raw base64, or 64-char hex)."
+    )
+}
+
+if (isReleaseBuildRequested && configuredPlayIntegrityCloudProjectNumber <= 0L) {
+    throw new RuntimeException(
+        "A release PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER is required for Play Integrity verification."
+    )
+}
+
+if (isReleaseBuildRequested && configuredExpectedReleaseSigningCertSha256.trim().isEmpty()) {
+    throw new RuntimeException(
+        "A release EXPECTED_RELEASE_SIGNING_CERT_SHA256 is required to detect repackaged builds."
+    )
+}
+
+if (isReleaseBuildRequested && !(configuredExpectedReleaseSigningCertSha256 ==~ /[0-9a-f]{64}/)) {
+    throw new RuntimeException(
+        "EXPECTED_RELEASE_SIGNING_CERT_SHA256 must be a 64-character SHA-256 hex digest (colons optional)."
+    )
+}
+
+if (isReleaseBuildRequested && !dartObfuscationEnabled) {
+    throw new RuntimeException(
+        "Release Flutter code obfuscation is required. Build with --obfuscate."
+    )
+}
+
+if (isReleaseBuildRequested && splitDebugInfoPath.isEmpty()) {
+    throw new RuntimeException(
+        "Release split debug info output is required. Build with --split-debug-info=<path>."
+    )
+}
+
 android {
     namespace = "com.lockin.app"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = "28.2.13676358"
+
+    buildFeatures {
+        buildConfig = true
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -96,6 +329,15 @@ android {
         manifestPlaceholders = [
             admobApplicationId: configuredAdmobAppId
         ]
+        buildConfigField "String", "ADMOB_ANDROID_APP_ID", quoteForBuildConfig(configuredAdmobAppId)
+        buildConfigField "String", "ADMOB_ANDROID_REWARDED_AD_UNIT_ID", quoteForBuildConfig(configuredRewardedAdUnitId)
+        buildConfigField "String", "ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID", quoteForBuildConfig(configuredAppOpenAdUnitId)
+        buildConfigField "String", "REMOVE_ADS_PRODUCT_ID", quoteForBuildConfig(configuredRemoveAdsProductId)
+        buildConfigField "String", "BILLING_BACKEND_BASE_URL", quoteForBuildConfig(configuredBillingBackendBaseUrl)
+        buildConfigField "String", "BILLING_BACKEND_SIGNING_PUBLIC_KEY_B64", quoteForBuildConfig(configuredBillingBackendSigningPublicKeyB64)
+        buildConfigField "String", "BILLING_BACKEND_TLS_PINS", quoteForBuildConfig(configuredBillingBackendTlsPins)
+        buildConfigField "long", "PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER", "${configuredPlayIntegrityCloudProjectNumber}L"
+        buildConfigField "String", "EXPECTED_RELEASE_SIGNING_CERT_SHA256", quoteForBuildConfig(configuredExpectedReleaseSigningCertSha256)
     }
 
     signingConfigs {
@@ -103,8 +345,8 @@ android {
         }
 
         release {
-            if (resolvedStoreFilePath) {
-                storeFile file(resolvedStoreFilePath)
+            if (resolvedStoreFile) {
+                storeFile resolvedStoreFile
             }
             if (resolvedStorePassword) {
                 storePassword resolvedStorePassword
@@ -131,8 +373,14 @@ android {
 
         release {
             signingConfig signingConfigs.release
-            minifyEnabled false
-            shrinkResources false
+            debuggable false
+            jniDebuggable false
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
         }
     }
 

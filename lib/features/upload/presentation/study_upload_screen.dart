@@ -198,6 +198,7 @@ class StudyUploadScreen extends StatefulWidget {
     this.onQuizCreated,
     this.internetCheckOverride,
     this.quizActionAccessOverride,
+    this.previewGeneratorService,
   });
 
   final bool guidedMode;
@@ -205,6 +206,7 @@ class StudyUploadScreen extends StatefulWidget {
   final VoidCallback? onQuizCreated;
   final Future<QuizInternetConnectionStatus> Function()? internetCheckOverride;
   final Future<bool> Function(QuizAdAction action)? quizActionAccessOverride;
+  final QuizGeneratorService? previewGeneratorService;
 
   @override
   State<StudyUploadScreen> createState() => _StudyUploadScreenState();
@@ -254,7 +256,7 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
 
   final _db = DatabaseHelper.instance;
   final _service = NoteToQuizService();
-  final _previewGenerator = QuizGeneratorService();
+  late final QuizGeneratorService _previewGenerator;
   final _sync = SyncQueueService.instance;
   final _sourceFileQuizSetConfigService =
       const SourceFileQuizSetConfigService();
@@ -306,6 +308,8 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
   @override
   void initState() {
     super.initState();
+    _previewGenerator =
+        widget.previewGeneratorService ?? QuizGeneratorService();
     WidgetsBinding.instance.addObserver(this);
     _titleInputReady = _hasValidTitleInput(_titleController.text);
     _sourceInputReady = _hasUsableSourceText(_textController.text);
@@ -2105,50 +2109,203 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
     return target;
   }
 
+  bool _previewHasRenderableReviewData(SmartQuizPreview preview) {
+    return preview.items.isNotEmpty ||
+        preview.records.isNotEmpty ||
+        preview.groups.isNotEmpty;
+  }
+
+  bool _previewHasAnyReviewSource(SmartQuizPreview preview) {
+    if (_previewHasRenderableReviewData(preview)) {
+      return true;
+    }
+    final raw = preview.rawText.trim();
+    final normalized = preview.normalizedText.trim();
+    if (raw.isNotEmpty || normalized.isNotEmpty) {
+      return true;
+    }
+    final overrides =
+        preview.metadata[QuizGeneratorService.previewCandidateOverrideKey];
+    return overrides is List && overrides.isNotEmpty;
+  }
+
+  String _previewSourceSignature(String text) {
+    return text
+        .trim()
+        .replaceAll(RegExp(r'\r\n?'), '\n')
+        .replaceAll(RegExp(r'[ \t]+'), ' ')
+        .replaceAll(RegExp(r'\n{3,}'), '\n\n')
+        .toLowerCase();
+  }
+
+  Set<String> _previewQuizTypeIds(SmartQuizPreview preview) {
+    final raw = preview.metadata['quiz_type_ids'];
+    if (raw is! List) {
+      return const <String>{};
+    }
+    return raw
+        .map((value) => '$value'.trim())
+        .where((value) => value.isNotEmpty)
+        .toSet();
+  }
+
+  bool _preparedPreviewMatchesCurrentInput({
+    required SmartQuizPreview preview,
+    required String sourceText,
+  }) {
+    if (!_previewHasAnyReviewSource(preview)) {
+      return false;
+    }
+
+    final currentSignature = _previewSourceSignature(sourceText);
+    final rawSignature = _previewSourceSignature(preview.rawText);
+    final normalizedSignature = _previewSourceSignature(preview.normalizedText);
+    final sourceMatches =
+        currentSignature.isNotEmpty &&
+        (currentSignature == rawSignature ||
+            currentSignature == normalizedSignature);
+    if (!sourceMatches) {
+      return false;
+    }
+
+    final configuredDifficulty = (_exactMode ? 'exact' : _difficulty).trim();
+    final previewDifficulty = '${preview.metadata['difficulty'] ?? ''}'.trim();
+    if (previewDifficulty.isNotEmpty &&
+        previewDifficulty.toLowerCase() != configuredDifficulty.toLowerCase()) {
+      return false;
+    }
+
+    final previewQuizTypeIds = _previewQuizTypeIds(preview);
+    final selectedQuizTypeIds = _selectedQuizTypes
+        .map((type) => type.id)
+        .toSet();
+    if (previewQuizTypeIds.isNotEmpty &&
+        (previewQuizTypeIds.length != selectedQuizTypeIds.length ||
+            !previewQuizTypeIds.containsAll(selectedQuizTypeIds))) {
+      return false;
+    }
+
+    return true;
+  }
+
+  SmartQuizPreview _normalizePreparedPreview({
+    required SmartQuizPreview preview,
+    required String sourceText,
+  }) {
+    final normalizedSource = sourceText.trim();
+    if (normalizedSource.isEmpty) {
+      return preview;
+    }
+    final needsRawText = preview.rawText.trim().isEmpty;
+    final needsNormalizedText = preview.normalizedText.trim().isEmpty;
+    if (!needsRawText && !needsNormalizedText) {
+      return preview;
+    }
+    return preview.copyWith(
+      rawText: needsRawText ? sourceText : preview.rawText,
+      normalizedText: needsNormalizedText ? sourceText : preview.normalizedText,
+    );
+  }
+
+  Future<bool> _waitForPreviewViewportReady() async {
+    try {
+      await SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
+    } catch (_) {
+      // Best effort only: some platforms may not support this channel call.
+    }
+
+    await Future<void>.delayed(const Duration(milliseconds: 16));
+    if (!mounted) {
+      return false;
+    }
+
+    final deadline = DateTime.now().add(const Duration(milliseconds: 1800));
+    var stableFrames = 0;
+    const insetTolerance = 0.5;
+
+    while (mounted && DateTime.now().isBefore(deadline)) {
+      final mediaQuery = MediaQuery.maybeOf(context);
+      final insetBottom = mediaQuery?.viewInsets.bottom ?? 0.0;
+
+      final settled = insetBottom <= insetTolerance;
+      stableFrames = settled ? stableFrames + 1 : 0;
+
+      if (stableFrames >= 2) {
+        await Future<void>.delayed(const Duration(milliseconds: 16));
+        return true;
+      }
+
+      await Future<void>.delayed(const Duration(milliseconds: 16));
+    }
+
+    await Future<void>.delayed(const Duration(milliseconds: 16));
+    if (!mounted) {
+      return false;
+    }
+    final finalInsetBottom =
+        MediaQuery.maybeOf(context)?.viewInsets.bottom ?? 0.0;
+    return finalInsetBottom <= insetTolerance;
+  }
+
   Future<({SmartQuizPreview preview, bool usedSyncFallback})>
   _preparePreviewForReview({required String text}) async {
     final targetCount = _previewTargetCount();
     final difficulty = _exactMode ? 'exact' : _difficulty;
+    SmartQuizPreview? syncPreview;
 
     try {
-      final preview = await _previewGenerator
-          .buildPreview(
-            noteText: text,
-            targetCount: targetCount,
-            quizTypes: _selectedQuizTypes,
-            difficulty: difficulty,
-            preserveSourceWording: true,
-            forceRefresh: true,
-          )
-          .timeout(_previewPreparationTimeout);
-      return (preview: preview, usedSyncFallback: false);
-    } on TimeoutException catch (error, stackTrace) {
-      try {
-        final fallback = _previewGenerator.buildPreviewSync(
+      syncPreview = _normalizePreparedPreview(
+        preview: _previewGenerator.buildPreviewSync(
           noteText: text,
           targetCount: targetCount,
           quizTypes: _selectedQuizTypes,
           difficulty: difficulty,
           preserveSourceWording: true,
-        );
-        return (preview: fallback, usedSyncFallback: true);
-      } catch (_) {
-        Error.throwWithStackTrace(error, stackTrace);
+        ),
+        sourceText: text,
+      );
+      if (_previewHasRenderableReviewData(syncPreview)) {
+        return (preview: syncPreview, usedSyncFallback: false);
       }
-    } catch (error, stackTrace) {
-      try {
-        final fallback = _previewGenerator.buildPreviewSync(
-          noteText: text,
-          targetCount: targetCount,
-          quizTypes: _selectedQuizTypes,
-          difficulty: difficulty,
-          preserveSourceWording: true,
-        );
-        return (preview: fallback, usedSyncFallback: true);
-      } catch (_) {
-        Error.throwWithStackTrace(error, stackTrace);
+    } catch (_) {
+      syncPreview = null;
+    }
+
+    try {
+      final asyncPreview = _normalizePreparedPreview(
+        preview: await _previewGenerator
+            .buildPreview(
+              noteText: text,
+              targetCount: targetCount,
+              quizTypes: _selectedQuizTypes,
+              difficulty: difficulty,
+              preserveSourceWording: true,
+              forceRefresh: true,
+            )
+            .timeout(_previewPreparationTimeout),
+        sourceText: text,
+      );
+      if (_previewHasRenderableReviewData(asyncPreview) ||
+          syncPreview == null) {
+        return (preview: asyncPreview, usedSyncFallback: true);
+      }
+    } catch (_) {
+      if (syncPreview != null) {
+        return (preview: syncPreview, usedSyncFallback: true);
       }
     }
+
+    final fallback = _normalizePreparedPreview(
+      preview: _previewGenerator.buildPreviewSync(
+        noteText: text,
+        targetCount: targetCount,
+        quizTypes: _selectedQuizTypes,
+        difficulty: difficulty,
+        preserveSourceWording: true,
+      ),
+      sourceText: text,
+    );
+    return (preview: fallback, usedSyncFallback: true);
   }
 
   Future<SmartQuizPreview?> _openReviewStructurePreview(
@@ -2198,8 +2355,21 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
     }
 
     FocusManager.instance.primaryFocus?.unfocus();
-    await Future<void>.delayed(const Duration(milliseconds: 16));
+    final viewportReady = await _waitForPreviewViewportReady();
     if (!mounted) {
+      return false;
+    }
+    if (!viewportReady) {
+      setState(() {
+        _setupStatus =
+            'Close the keyboard first, then open Review structure again.';
+      });
+      ModernToast.show(
+        context,
+        message: 'Close the keyboard first, then tap Review structure again.',
+        type: ToastType.warning,
+        duration: const Duration(milliseconds: 2600),
+      );
       return false;
     }
 
@@ -2210,10 +2380,18 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
       });
 
       final existingPreview = _preparedPreview;
-      final prepared = existingPreview == null
-          ? await _preparePreviewForReview(text: text)
-          : null;
-      final preview = existingPreview ?? prepared!.preview;
+      final canReuseExistingPreview =
+          existingPreview != null &&
+          _preparedPreviewMatchesCurrentInput(
+            preview: existingPreview,
+            sourceText: text,
+          );
+      final prepared = canReuseExistingPreview
+          ? null
+          : await _preparePreviewForReview(text: text);
+      final preview = canReuseExistingPreview
+          ? existingPreview
+          : prepared!.preview;
       final usedSyncFallback = prepared?.usedSyncFallback ?? false;
 
       if (!mounted) {
@@ -2227,16 +2405,6 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
             : 'Review structure is ready. Opening now...';
       });
 
-      if (usedSyncFallback) {
-        ModernToast.show(
-          context,
-          message:
-              'Preview opened using fallback mode so you can continue reviewing now.',
-          type: ToastType.info,
-          duration: const Duration(milliseconds: 2400),
-        );
-      }
-
       final reviewed = await _openReviewStructurePreview(preview);
 
       if (!mounted || reviewed == null) {
@@ -2248,7 +2416,29 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
         return false;
       }
 
-      final availableCounts = await _buildAvailableQuizTypeCounts(reviewed);
+      Map<QuizType, int> availableCounts;
+      try {
+        availableCounts = await _buildAvailableQuizTypeCounts(reviewed);
+      } catch (error, stackTrace) {
+        await _logUnexpectedGenerationFailure(
+          stage: 'prepare_preview_available_counts',
+          error: error,
+          stackTrace: stackTrace,
+        );
+        availableCounts = <QuizType, int>{
+          for (final type in _selectedQuizTypes)
+            type: (() {
+              final existing = _quizTypeQuestionCounts[type] ?? 0;
+              if (existing < 0) {
+                return 0;
+              }
+              if (existing > 100) {
+                return 100;
+              }
+              return existing;
+            })(),
+        };
+      }
       setState(() {
         _preparedPreview = reviewed;
         _previewReviewed = true;

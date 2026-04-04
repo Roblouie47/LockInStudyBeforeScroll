@@ -19,6 +19,16 @@ import '../../../core/services/study_file_integrity_service.dart';
 
 enum _QuestionSortMode { quizType, questionAZ }
 
+class _PreparedQuizSetDraft {
+  const _PreparedQuizSetDraft({
+    required this.updatedFile,
+    required this.config,
+  });
+
+  final StudyFileModel updatedFile;
+  final SourceFileQuizSetConfig config;
+}
+
 class QuizSetEditorScreen extends StatefulWidget {
   const QuizSetEditorScreen({
     super.key,
@@ -145,9 +155,7 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
     return <QuizType>{};
   }
 
-  SourceFileQuizSetConfig _currentQuizSetConfig({
-    bool forPersistence = false,
-  }) {
+  SourceFileQuizSetConfig _currentQuizSetConfig({bool forPersistence = false}) {
     final enabledTypes = forPersistence
         ? _effectiveQuizTypesForPersistence()
         : Set<QuizType>.from(_enabledQuizTypes);
@@ -199,13 +207,15 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
 
     setState(() {
       _enabledQuizTypes = Set<QuizType>.from(config.quizTypes);
-      _questionCountByType = Map<QuizType, int>.from(config.questionCountByType);
+      _questionCountByType = Map<QuizType, int>.from(
+        config.questionCountByType,
+      );
     });
   }
 
-  Future<bool> _persistQuizSetInfo({required bool showSuccessMessage}) async {
+  Future<_PreparedQuizSetDraft?> _prepareQuizSetDraft() async {
     if (_savingSet || _regeneratingSet) {
-      return false;
+      return null;
     }
 
     // Ensure the latest field edits are committed before reading controllers.
@@ -216,7 +226,7 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
         'This quiz set record is missing. Reopen it from Upload and try again.',
         isError: true,
       );
-      return false;
+      return null;
     }
 
     final nextFileName = _fileNameController.text.trim();
@@ -245,7 +255,7 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
             : 'Required fields missing: ${missingFields.join(', ')}.',
         isError: true,
       );
-      return false;
+      return null;
     }
 
     final validation = _configService.validate(
@@ -258,7 +268,7 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
         validation.message ?? 'Check your quiz set settings.',
         isError: true,
       );
-      return false;
+      return null;
     }
 
     List<StudyFileModel> existingFiles;
@@ -274,7 +284,7 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
         _quizSetSaveFailureMessageForError(error),
         isError: true,
       );
-      return false;
+      return null;
     }
     if (StudyFileIntegrityService.hasConflictingFileName(
       files: existingFiles,
@@ -285,6 +295,33 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
         'This quiz set name is already in use. Choose a different name.',
         isError: true,
       );
+      return null;
+    }
+
+    return _PreparedQuizSetDraft(
+      updatedFile: StudyFileModel(
+        id: _currentFile.id,
+        fileName: nextFileName,
+        fileType: nextFileType,
+        extractedText: nextExtractedText,
+        createdAt: _currentFile.createdAt,
+        extractedImages: _currentFile.extractedImages,
+      ),
+      config: config,
+    );
+  }
+
+  Future<bool> _persistQuizSetInfo({
+    required bool showSuccessMessage,
+    _PreparedQuizSetDraft? preparedDraft,
+    bool reloadQuestionsAfterSave = true,
+  }) async {
+    if (_savingSet || _regeneratingSet) {
+      return false;
+    }
+
+    final draft = preparedDraft ?? await _prepareQuizSetDraft();
+    if (draft == null) {
       return false;
     }
 
@@ -298,9 +335,9 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
       final updated = await _db.updateStudyFileQuizSet(
         id: _currentFile.id!,
         oldFileName: _currentFile.fileName,
-        fileName: nextFileName,
-        fileType: nextFileType,
-        extractedText: nextExtractedText,
+        fileName: draft.updatedFile.fileName,
+        fileType: draft.updatedFile.fileType,
+        extractedText: draft.updatedFile.extractedText,
       );
 
       if (!updated) {
@@ -311,23 +348,14 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
         return false;
       }
 
-      final updatedFile = StudyFileModel(
-        id: _currentFile.id,
-        fileName: nextFileName,
-        fileType: nextFileType,
-        extractedText: nextExtractedText,
-        createdAt: _currentFile.createdAt,
-        extractedImages: _currentFile.extractedImages,
-      );
-
-      await _configService.saveForFile(updatedFile, config);
+      await _configService.saveForFile(draft.updatedFile, draft.config);
 
       if (!mounted) {
         return false;
       }
 
       setState(() {
-        _currentFile = updatedFile;
+        _currentFile = draft.updatedFile;
         _didChange = true;
       });
       await AchievementService.instance.recordQuizSetEditedSaved();
@@ -340,10 +368,13 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
         );
       }
 
-      final refreshHadError = await _runEditorFollowUpSteps(
-        stagePrefix: 'save_quiz_set',
-        steps: {'reload_questions': _loadQuestions},
-      );
+      var refreshHadError = false;
+      if (reloadQuestionsAfterSave) {
+        refreshHadError = await _runEditorFollowUpSteps(
+          stagePrefix: 'save_quiz_set',
+          steps: {'reload_questions': _loadQuestions},
+        );
+      }
 
       if (!mounted) {
         return false;
@@ -412,7 +443,16 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
       return;
     }
 
-    final saved = await _persistQuizSetInfo(showSuccessMessage: false);
+    final draft = await _prepareQuizSetDraft();
+    if (draft == null) {
+      return;
+    }
+
+    final saved = await _persistQuizSetInfo(
+      showSuccessMessage: false,
+      preparedDraft: draft,
+      reloadQuestionsAfterSave: false,
+    );
     if (!saved || !mounted) {
       return;
     }
@@ -431,24 +471,25 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
         return;
       }
 
-      final config = _currentQuizSetConfig();
       final preview = _previewGenerator.buildPreviewSync(
-        noteText: _currentFile.extractedText,
-        targetCount: config.totalQuestionCount + 2,
-        quizTypes: config.quizTypes,
-        difficulty: config.difficulty,
+        noteText: draft.updatedFile.extractedText,
+        targetCount: draft.config.totalQuestionCount + 2,
+        quizTypes: draft.config.quizTypes,
+        difficulty: draft.config.difficulty,
         preserveSourceWording: true,
       );
 
       final generationConfig = QuizGenerationConfig(
-        title: _currentFile.fileName,
-        rawNoteText: _currentFile.extractedText,
-        sourceFileNameOverride: _currentFile.fileName,
-        sourceFileTypeOverride: _currentFile.fileType,
-        difficulty: config.difficulty == 'exact' ? 'medium' : config.difficulty,
-        exactMode: config.difficulty == 'exact',
-        quizTypes: config.quizTypes,
-        questionCountByType: config.questionCountByType,
+        title: draft.updatedFile.fileName,
+        rawNoteText: draft.updatedFile.extractedText,
+        sourceFileNameOverride: draft.updatedFile.fileName,
+        sourceFileTypeOverride: draft.updatedFile.fileType,
+        difficulty: draft.config.difficulty == 'exact'
+            ? 'medium'
+            : draft.config.difficulty,
+        exactMode: draft.config.difficulty == 'exact',
+        quizTypes: draft.config.quizTypes,
+        questionCountByType: draft.config.questionCountByType,
         preparedPreview: preview,
         replaceExistingSourceQuestions: true,
       );
@@ -549,40 +590,29 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
 
   Widget _buildEditorActionButtons(BuildContext context) {
     final disabled = _savingSet || _regeneratingSet;
-    final saveButton = _buildEditorActionButton(
-      context: context,
-      onPressed: disabled ? null : _saveQuizSetInfo,
-      icon: Icons.save_rounded,
-      label: _savingSet ? 'Saving...' : 'Save Set',
-    );
     final regenerateButton = _buildEditorActionButton(
       context: context,
       onPressed: disabled ? null : _regenerateQuizSet,
       icon: Icons.refresh_rounded,
       label: _regeneratingSet
           ? 'Regenerating...'
+          : _savingSet
+          ? 'Saving changes...'
           : 'Save Changes and Regenerate',
     );
 
     return LayoutBuilder(
       builder: (context, constraints) {
         if (constraints.maxWidth < 560) {
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              saveButton,
-              const SizedBox(height: 10),
-              regenerateButton,
-            ],
-          );
+          return SizedBox(width: double.infinity, child: regenerateButton);
         }
 
-        return Row(
-          children: [
-            Expanded(child: saveButton),
-            const SizedBox(width: 10),
-            Expanded(child: regenerateButton),
-          ],
+        return Align(
+          alignment: Alignment.centerRight,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 440),
+            child: SizedBox(width: double.infinity, child: regenerateButton),
+          ),
         );
       },
     );
@@ -649,10 +679,6 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
         'stack_head': stackTrace.toString().split('\n').first,
       },
     );
-  }
-
-  Future<void> _saveQuizSetInfo() async {
-    await _persistQuizSetInfo(showSuccessMessage: true);
   }
 
   List<QuestionModel> get _visibleQuestions {
@@ -1543,7 +1569,8 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
                                       alignLabelWithHint: true,
                                     ),
                                     validator: (value) {
-                                      if (value == null || value.trim().isEmpty) {
+                                      if (value == null ||
+                                          value.trim().isEmpty) {
                                         return 'Enter extracted source text.';
                                       }
                                       return null;

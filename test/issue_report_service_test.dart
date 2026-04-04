@@ -10,14 +10,16 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const emailChannel = MethodChannel('flutter_email_sender');
 
-  setUp(() {
+  setUp(() async {
     SharedPreferences.setMockInitialValues({});
+    await IssueReportService.debugResetRateLimitForTesting();
   });
 
   tearDown(() async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(emailChannel, null);
     SharedPreferences.setMockInitialValues({});
+    await IssueReportService.debugResetRateLimitForTesting();
   });
 
   test('issue report email body stays clean and user-friendly by default', () async {
@@ -90,5 +92,100 @@ void main() {
 
     final serializedArgs = args.toString();
     expect(serializedArgs, contains(screenshot.path));
+  });
+
+  test('issue report blocks rapid repeat submit attempts with clear message', () async {
+    var sendCallCount = 0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(emailChannel, (_) async {
+      sendCallCount += 1;
+      return null;
+    });
+
+    final baseTime = DateTime.utc(2025, 1, 1, 9, 0, 0);
+    IssueReportService.debugSetNowOverride(() => baseTime);
+    await IssueReportService.submitIssueReport(
+      title: 'First report',
+      description: 'The first report should send normally.',
+    );
+    expect(sendCallCount, 1);
+
+    IssueReportService.debugSetNowOverride(
+      () => baseTime.add(const Duration(seconds: 2)),
+    );
+    await expectLater(
+      IssueReportService.submitIssueReport(
+        title: 'Second report',
+        description: 'This should be blocked as a rapid tap spam attempt.',
+      ),
+      throwsA(
+        isA<IssueReportRateLimitException>().having(
+          (error) => error.message,
+          'message',
+          contains('Please wait'),
+        ),
+      ),
+    );
+    expect(sendCallCount, 1);
+  });
+
+  test('issue report applies temporary block after repeated attempts in window', () async {
+    var sendCallCount = 0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(emailChannel, (_) async {
+      sendCallCount += 1;
+      return null;
+    });
+
+    final baseTime = DateTime.utc(2025, 2, 1, 10, 0, 0);
+    for (var index = 0; index < 4; index += 1) {
+      IssueReportService.debugSetNowOverride(
+        () => baseTime.add(Duration(minutes: index)),
+      );
+      await IssueReportService.submitIssueReport(
+        title: 'Window report $index',
+        description: 'Normal report within allowed rate limit window.',
+      );
+    }
+    expect(sendCallCount, 4);
+
+    IssueReportService.debugSetNowOverride(
+      () => baseTime.add(const Duration(minutes: 4)),
+    );
+    await expectLater(
+      IssueReportService.submitIssueReport(
+        title: 'Blocked report',
+        description: 'This should trigger the temporary support cooldown.',
+      ),
+      throwsA(
+        isA<IssueReportRateLimitException>().having(
+          (error) => error.message,
+          'message',
+          contains('Too many support requests were sent in a short time.'),
+        ),
+      ),
+    );
+    expect(sendCallCount, 4);
+
+    IssueReportService.debugSetNowOverride(
+      () => baseTime.add(const Duration(minutes: 10)),
+    );
+    await expectLater(
+      IssueReportService.submitIssueReport(
+        title: 'Still blocked report',
+        description: 'This remains blocked until the cooldown has expired.',
+      ),
+      throwsA(isA<IssueReportRateLimitException>()),
+    );
+    expect(sendCallCount, 4);
+
+    IssueReportService.debugSetNowOverride(
+      () => baseTime.add(const Duration(minutes: 25)),
+    );
+    await IssueReportService.submitIssueReport(
+      title: 'Allowed after cooldown',
+      description: 'Support send should recover after cooldown period.',
+    );
+    expect(sendCallCount, 5);
   });
 }

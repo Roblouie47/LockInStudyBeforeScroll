@@ -110,10 +110,10 @@ class ParsedContentItem {
       type == ParsedContentType.exampleBased;
 
   bool get canEditContent =>
-      type != ParsedContentType.groupedHeading && type != ParsedContentType.unknown;
+      type != ParsedContentType.groupedHeading &&
+      type != ParsedContentType.unknown;
 
-  String get displayTitle =>
-      title.trim().isEmpty ? type.label : title.trim();
+  String get displayTitle => title.trim().isEmpty ? type.label : title.trim();
 
   String get displayContent =>
       content.trim().isEmpty ? raw.trim() : content.trim();
@@ -312,11 +312,8 @@ class QuizSourceTraceModel {
       parsedItemId: (map['parsed_item_id'] as String?) ?? '',
       sourceIndex: (map['source_index'] as num?)?.toInt() ?? 0,
       parserType: (map['parser_type'] as String?) ?? '',
-      confidenceScore:
-          ((map['confidence_score'] as num?)?.toDouble() ?? 0.0).clamp(
-            0.0,
-            1.0,
-          ),
+      confidenceScore: ((map['confidence_score'] as num?)?.toDouble() ?? 0.0)
+          .clamp(0.0, 1.0),
       groupId: map['group_id'] as String?,
       metadata: Map<String, Object?>.from(
         (map['metadata'] as Map?) ?? const <String, Object?>{},
@@ -432,12 +429,7 @@ class SmartQuizValidationResult {
   final SmartQuizCandidate? correctedCandidate;
 }
 
-enum StructuredCoverageStatus {
-  parsed,
-  grouped,
-  skipped,
-  lowConfidence,
-}
+enum StructuredCoverageStatus { parsed, grouped, skipped, lowConfidence }
 
 extension StructuredCoverageStatusX on StructuredCoverageStatus {
   String get id {
@@ -541,7 +533,9 @@ class StructuredCoverageEntry {
       lineIndex: (map['line_index'] as num?)?.toInt() ?? 0,
       blockIndex: (map['block_index'] as num?)?.toInt() ?? 0,
       text: (map['text'] as String?) ?? '',
-      status: StructuredCoverageStatusX.fromId((map['status'] as String?) ?? ''),
+      status: StructuredCoverageStatusX.fromId(
+        (map['status'] as String?) ?? '',
+      ),
       reason: map['reason'] as String?,
       topicId: map['topic_id'] as String?,
       sectionId: map['section_id'] as String?,
@@ -669,8 +663,9 @@ class StructuredCoverageReport {
       entries: ((map['entries'] as List?) ?? const <Object?>[])
           .whereType<Map>()
           .map(
-            (entry) =>
-                StructuredCoverageEntry.fromMap(Map<String, Object?>.from(entry)),
+            (entry) => StructuredCoverageEntry.fromMap(
+              Map<String, Object?>.from(entry),
+            ),
           )
           .toList(growable: false),
       topics: ((map['topics'] as List?) ?? const <Object?>[])
@@ -697,8 +692,7 @@ class StructuredCoverageReport {
                 ),
               ),
       uncoveredUsefulCandidates:
-          ((map['uncovered_useful_candidates'] as List?) ??
-                  const <Object?>[])
+          ((map['uncovered_useful_candidates'] as List?) ?? const <Object?>[])
               .whereType<Map>()
               .map(
                 (entry) => StructuredCoverageEntry.fromMap(
@@ -706,6 +700,354 @@ class StructuredCoverageReport {
                 ),
               )
               .toList(growable: false),
+    );
+  }
+}
+
+enum SmartQuizSubjectMode {
+  generalStudy,
+  definitionHeavy,
+  mathAlgebra,
+  science,
+  processHeavy,
+}
+
+extension SmartQuizSubjectModeX on SmartQuizSubjectMode {
+  String get id {
+    switch (this) {
+      case SmartQuizSubjectMode.generalStudy:
+        return 'general_study';
+      case SmartQuizSubjectMode.definitionHeavy:
+        return 'definition_heavy';
+      case SmartQuizSubjectMode.mathAlgebra:
+        return 'math_algebra';
+      case SmartQuizSubjectMode.science:
+        return 'science';
+      case SmartQuizSubjectMode.processHeavy:
+        return 'process_heavy';
+    }
+  }
+
+  String get label {
+    switch (this) {
+      case SmartQuizSubjectMode.generalStudy:
+        return 'General study mode';
+      case SmartQuizSubjectMode.definitionHeavy:
+        return 'Definition-heavy mode';
+      case SmartQuizSubjectMode.mathAlgebra:
+        return 'Math / Algebra mode';
+      case SmartQuizSubjectMode.science:
+        return 'Science mode';
+      case SmartQuizSubjectMode.processHeavy:
+        return 'Process-focused mode';
+    }
+  }
+
+  static SmartQuizSubjectMode fromId(String value) {
+    final normalized = value.trim().toLowerCase();
+    for (final mode in SmartQuizSubjectMode.values) {
+      if (mode.id == normalized) {
+        return mode;
+      }
+    }
+    return SmartQuizSubjectMode.generalStudy;
+  }
+}
+
+class StructuredSourceTrace {
+  const StructuredSourceTrace({
+    required this.sourceRaw,
+    required this.startLineIndex,
+    required this.endLineIndex,
+    required this.parserType,
+    this.blockIndex,
+    this.topicId,
+    this.sectionId,
+    this.groupId,
+    this.sourceItemIds = const <String>[],
+    this.metadata = const <String, Object?>{},
+  });
+
+  final String sourceRaw;
+  final int startLineIndex;
+  final int endLineIndex;
+  final String parserType;
+  final int? blockIndex;
+  final String? topicId;
+  final String? sectionId;
+  final String? groupId;
+  final List<String> sourceItemIds;
+  final Map<String, Object?> metadata;
+
+  StructuredSourceTrace copyWith({
+    String? sourceRaw,
+    int? startLineIndex,
+    int? endLineIndex,
+    String? parserType,
+    int? blockIndex,
+    String? topicId,
+    String? sectionId,
+    String? groupId,
+    List<String>? sourceItemIds,
+    Map<String, Object?>? metadata,
+    bool clearBlockIndex = false,
+    bool clearTopicId = false,
+    bool clearSectionId = false,
+    bool clearGroupId = false,
+  }) {
+    return StructuredSourceTrace(
+      sourceRaw: sourceRaw ?? this.sourceRaw,
+      startLineIndex: startLineIndex ?? this.startLineIndex,
+      endLineIndex: endLineIndex ?? this.endLineIndex,
+      parserType: parserType ?? this.parserType,
+      blockIndex: clearBlockIndex ? null : (blockIndex ?? this.blockIndex),
+      topicId: clearTopicId ? null : (topicId ?? this.topicId),
+      sectionId: clearSectionId ? null : (sectionId ?? this.sectionId),
+      groupId: clearGroupId ? null : (groupId ?? this.groupId),
+      sourceItemIds: sourceItemIds ?? this.sourceItemIds,
+      metadata: metadata ?? this.metadata,
+    );
+  }
+
+  Map<String, Object?> toMap() {
+    return {
+      'source_raw': sourceRaw,
+      'start_line_index': startLineIndex,
+      'end_line_index': endLineIndex,
+      'parser_type': parserType,
+      'block_index': blockIndex,
+      'topic_id': topicId,
+      'section_id': sectionId,
+      'group_id': groupId,
+      'source_item_ids': sourceItemIds,
+      'metadata': metadata,
+    };
+  }
+
+  factory StructuredSourceTrace.fromMap(Map<String, Object?> map) {
+    return StructuredSourceTrace(
+      sourceRaw: (map['source_raw'] as String?) ?? '',
+      startLineIndex: (map['start_line_index'] as num?)?.toInt() ?? 0,
+      endLineIndex:
+          (map['end_line_index'] as num?)?.toInt() ??
+          (map['start_line_index'] as num?)?.toInt() ??
+          0,
+      parserType: (map['parser_type'] as String?) ?? '',
+      blockIndex: (map['block_index'] as num?)?.toInt(),
+      topicId: map['topic_id'] as String?,
+      sectionId: map['section_id'] as String?,
+      groupId: map['group_id'] as String?,
+      sourceItemIds: ((map['source_item_ids'] as List?) ?? const <Object?>[])
+          .whereType<String>()
+          .toList(growable: false),
+      metadata: Map<String, Object?>.from(
+        (map['metadata'] as Map?) ?? const <String, Object?>{},
+      ),
+    );
+  }
+}
+
+class SmartQuizPipelineStageSummary {
+  const SmartQuizPipelineStageSummary({
+    required this.id,
+    required this.label,
+    required this.inputCount,
+    required this.outputCount,
+    this.notes = const <String>[],
+  });
+
+  final String id;
+  final String label;
+  final int inputCount;
+  final int outputCount;
+  final List<String> notes;
+
+  Map<String, Object?> toMap() {
+    return {
+      'id': id,
+      'label': label,
+      'input_count': inputCount,
+      'output_count': outputCount,
+      'notes': notes,
+    };
+  }
+
+  factory SmartQuizPipelineStageSummary.fromMap(Map<String, Object?> map) {
+    return SmartQuizPipelineStageSummary(
+      id: (map['id'] as String?) ?? '',
+      label: (map['label'] as String?) ?? '',
+      inputCount: (map['input_count'] as num?)?.toInt() ?? 0,
+      outputCount: (map['output_count'] as num?)?.toInt() ?? 0,
+      notes: ((map['notes'] as List?) ?? const <Object?>[])
+          .whereType<String>()
+          .toList(growable: false),
+    );
+  }
+}
+
+class SmartQuizDiagnostics {
+  const SmartQuizDiagnostics({
+    this.subjectMode = SmartQuizSubjectMode.generalStudy,
+    this.stageSummaries = const <SmartQuizPipelineStageSummary>[],
+    this.parserCounts = const <String, int>{},
+    this.recordCounts = const <String, int>{},
+    this.skippedReasonCounts = const <String, int>{},
+    this.sectionCoverage = const <String, double>{},
+    this.weakAreas = const <String>[],
+    this.repairedRecordCount = 0,
+    this.rejectedRecordCount = 0,
+    this.conflictResolvedCount = 0,
+    this.unresolvedConflictCount = 0,
+    this.secondPassRecoveredItemCount = 0,
+    this.secondPassRecoveredRecordCount = 0,
+    this.validatedRecordCount = 0,
+    this.rankedRecordCount = 0,
+    this.metadata = const <String, Object?>{},
+  });
+
+  final SmartQuizSubjectMode subjectMode;
+  final List<SmartQuizPipelineStageSummary> stageSummaries;
+  final Map<String, int> parserCounts;
+  final Map<String, int> recordCounts;
+  final Map<String, int> skippedReasonCounts;
+  final Map<String, double> sectionCoverage;
+  final List<String> weakAreas;
+  final int repairedRecordCount;
+  final int rejectedRecordCount;
+  final int conflictResolvedCount;
+  final int unresolvedConflictCount;
+  final int secondPassRecoveredItemCount;
+  final int secondPassRecoveredRecordCount;
+  final int validatedRecordCount;
+  final int rankedRecordCount;
+  final Map<String, Object?> metadata;
+
+  SmartQuizDiagnostics copyWith({
+    SmartQuizSubjectMode? subjectMode,
+    List<SmartQuizPipelineStageSummary>? stageSummaries,
+    Map<String, int>? parserCounts,
+    Map<String, int>? recordCounts,
+    Map<String, int>? skippedReasonCounts,
+    Map<String, double>? sectionCoverage,
+    List<String>? weakAreas,
+    int? repairedRecordCount,
+    int? rejectedRecordCount,
+    int? conflictResolvedCount,
+    int? unresolvedConflictCount,
+    int? secondPassRecoveredItemCount,
+    int? secondPassRecoveredRecordCount,
+    int? validatedRecordCount,
+    int? rankedRecordCount,
+    Map<String, Object?>? metadata,
+  }) {
+    return SmartQuizDiagnostics(
+      subjectMode: subjectMode ?? this.subjectMode,
+      stageSummaries: stageSummaries ?? this.stageSummaries,
+      parserCounts: parserCounts ?? this.parserCounts,
+      recordCounts: recordCounts ?? this.recordCounts,
+      skippedReasonCounts: skippedReasonCounts ?? this.skippedReasonCounts,
+      sectionCoverage: sectionCoverage ?? this.sectionCoverage,
+      weakAreas: weakAreas ?? this.weakAreas,
+      repairedRecordCount: repairedRecordCount ?? this.repairedRecordCount,
+      rejectedRecordCount: rejectedRecordCount ?? this.rejectedRecordCount,
+      conflictResolvedCount:
+          conflictResolvedCount ?? this.conflictResolvedCount,
+      unresolvedConflictCount:
+          unresolvedConflictCount ?? this.unresolvedConflictCount,
+      secondPassRecoveredItemCount:
+          secondPassRecoveredItemCount ?? this.secondPassRecoveredItemCount,
+      secondPassRecoveredRecordCount:
+          secondPassRecoveredRecordCount ?? this.secondPassRecoveredRecordCount,
+      validatedRecordCount: validatedRecordCount ?? this.validatedRecordCount,
+      rankedRecordCount: rankedRecordCount ?? this.rankedRecordCount,
+      metadata: metadata ?? this.metadata,
+    );
+  }
+
+  Map<String, Object?> toMap() {
+    return {
+      'subject_mode': subjectMode.id,
+      'stage_summaries': stageSummaries
+          .map((summary) => summary.toMap())
+          .toList(growable: false),
+      'parser_counts': parserCounts,
+      'record_counts': recordCounts,
+      'skipped_reason_counts': skippedReasonCounts,
+      'section_coverage': sectionCoverage,
+      'weak_areas': weakAreas,
+      'repaired_record_count': repairedRecordCount,
+      'rejected_record_count': rejectedRecordCount,
+      'conflict_resolved_count': conflictResolvedCount,
+      'unresolved_conflict_count': unresolvedConflictCount,
+      'second_pass_recovered_item_count': secondPassRecoveredItemCount,
+      'second_pass_recovered_record_count': secondPassRecoveredRecordCount,
+      'validated_record_count': validatedRecordCount,
+      'ranked_record_count': rankedRecordCount,
+      'metadata': metadata,
+    };
+  }
+
+  factory SmartQuizDiagnostics.fromMap(Map<String, Object?> map) {
+    return SmartQuizDiagnostics(
+      subjectMode: SmartQuizSubjectModeX.fromId(
+        (map['subject_mode'] as String?) ?? '',
+      ),
+      stageSummaries: ((map['stage_summaries'] as List?) ?? const <Object?>[])
+          .whereType<Map>()
+          .map(
+            (summary) => SmartQuizPipelineStageSummary.fromMap(
+              Map<String, Object?>.from(summary),
+            ),
+          )
+          .toList(growable: false),
+      parserCounts:
+          ((map['parser_counts'] as Map?) ?? const <Object?, Object?>{}).map(
+            (key, value) => MapEntry(
+              '$key',
+              value is num ? value.toInt() : int.tryParse('$value') ?? 0,
+            ),
+          ),
+      recordCounts:
+          ((map['record_counts'] as Map?) ?? const <Object?, Object?>{}).map(
+            (key, value) => MapEntry(
+              '$key',
+              value is num ? value.toInt() : int.tryParse('$value') ?? 0,
+            ),
+          ),
+      skippedReasonCounts:
+          ((map['skipped_reason_counts'] as Map?) ?? const <Object?, Object?>{})
+              .map(
+                (key, value) => MapEntry(
+                  '$key',
+                  value is num ? value.toInt() : int.tryParse('$value') ?? 0,
+                ),
+              ),
+      sectionCoverage:
+          ((map['section_coverage'] as Map?) ?? const <Object?, Object?>{}).map(
+            (key, value) => MapEntry(
+              '$key',
+              value is num ? value.toDouble() : double.tryParse('$value') ?? 0,
+            ),
+          ),
+      weakAreas: ((map['weak_areas'] as List?) ?? const <Object?>[])
+          .whereType<String>()
+          .toList(growable: false),
+      repairedRecordCount: (map['repaired_record_count'] as num?)?.toInt() ?? 0,
+      rejectedRecordCount: (map['rejected_record_count'] as num?)?.toInt() ?? 0,
+      conflictResolvedCount:
+          (map['conflict_resolved_count'] as num?)?.toInt() ?? 0,
+      unresolvedConflictCount:
+          (map['unresolved_conflict_count'] as num?)?.toInt() ?? 0,
+      secondPassRecoveredItemCount:
+          (map['second_pass_recovered_item_count'] as num?)?.toInt() ?? 0,
+      secondPassRecoveredRecordCount:
+          (map['second_pass_recovered_record_count'] as num?)?.toInt() ?? 0,
+      validatedRecordCount:
+          (map['validated_record_count'] as num?)?.toInt() ?? 0,
+      rankedRecordCount: (map['ranked_record_count'] as num?)?.toInt() ?? 0,
+      metadata: Map<String, Object?>.from(
+        (map['metadata'] as Map?) ?? const <String, Object?>{},
+      ),
     );
   }
 }
@@ -899,17 +1241,11 @@ extension StructuredRecordTypeX on StructuredRecordType {
           QuizType.identification,
         ];
       case StructuredRecordType.truthStatement:
-        return const <QuizType>[
-          QuizType.trueFalse,
-        ];
+        return const <QuizType>[QuizType.trueFalse];
       case StructuredRecordType.promptKeyPoints:
-        return const <QuizType>[
-          QuizType.evaluation,
-        ];
+        return const <QuizType>[QuizType.evaluation];
       case StructuredRecordType.matchingPairs:
-        return const <QuizType>[
-          QuizType.matching,
-        ];
+        return const <QuizType>[QuizType.matching];
     }
   }
 
@@ -938,6 +1274,7 @@ class StructuredQuizRecord {
     required this.sourceRaw,
     required this.sourceIndex,
     this.sourceEndIndex,
+    this.sourceTrace,
     required this.type,
     required this.title,
     required this.content,
@@ -956,6 +1293,7 @@ class StructuredQuizRecord {
   final String sourceRaw;
   final int sourceIndex;
   final int? sourceEndIndex;
+  final StructuredSourceTrace? sourceTrace;
   final StructuredRecordType type;
   final String title;
   final String content;
@@ -976,6 +1314,7 @@ class StructuredQuizRecord {
     String? sourceRaw,
     int? sourceIndex,
     int? sourceEndIndex,
+    StructuredSourceTrace? sourceTrace,
     StructuredRecordType? type,
     String? title,
     String? content,
@@ -997,6 +1336,7 @@ class StructuredQuizRecord {
       sourceRaw: sourceRaw ?? this.sourceRaw,
       sourceIndex: sourceIndex ?? this.sourceIndex,
       sourceEndIndex: sourceEndIndex ?? this.sourceEndIndex,
+      sourceTrace: sourceTrace ?? this.sourceTrace,
       type: type ?? this.type,
       title: title ?? this.title,
       content: content ?? this.content,
@@ -1018,6 +1358,7 @@ class StructuredQuizRecord {
       'source_raw': sourceRaw,
       'source_index': sourceIndex,
       'source_end_index': sourceEndIndex,
+      'source_trace': sourceTrace?.toMap(),
       'type': type.id,
       'title': title,
       'content': content,
@@ -1039,6 +1380,11 @@ class StructuredQuizRecord {
       sourceRaw: (map['source_raw'] as String?) ?? '',
       sourceIndex: (map['source_index'] as num?)?.toInt() ?? 0,
       sourceEndIndex: (map['source_end_index'] as num?)?.toInt(),
+      sourceTrace: map['source_trace'] is Map
+          ? StructuredSourceTrace.fromMap(
+              Map<String, Object?>.from(map['source_trace'] as Map),
+            )
+          : null,
       type: StructuredRecordTypeX.fromId((map['type'] as String?) ?? ''),
       title: (map['title'] as String?) ?? '',
       content: (map['content'] as String?) ?? '',
@@ -1075,6 +1421,7 @@ class SmartQuizPreview {
     required this.groups,
     this.records = const <StructuredQuizRecord>[],
     this.coverage = const StructuredCoverageReport(),
+    this.diagnostics = const SmartQuizDiagnostics(),
     required this.estimatedQuestionCount,
     required this.averageConfidence,
     this.metadata = const <String, Object?>{},
@@ -1087,6 +1434,7 @@ class SmartQuizPreview {
   final List<TopicGroup> groups;
   final List<StructuredQuizRecord> records;
   final StructuredCoverageReport coverage;
+  final SmartQuizDiagnostics diagnostics;
   final int estimatedQuestionCount;
   final double averageConfidence;
   final Map<String, Object?> metadata;
@@ -1113,6 +1461,7 @@ class SmartQuizPreview {
     List<TopicGroup>? groups,
     List<StructuredQuizRecord>? records,
     StructuredCoverageReport? coverage,
+    SmartQuizDiagnostics? diagnostics,
     int? estimatedQuestionCount,
     double? averageConfidence,
     Map<String, Object?>? metadata,
@@ -1125,7 +1474,9 @@ class SmartQuizPreview {
       groups: groups ?? this.groups,
       records: records ?? this.records,
       coverage: coverage ?? this.coverage,
-      estimatedQuestionCount: estimatedQuestionCount ?? this.estimatedQuestionCount,
+      diagnostics: diagnostics ?? this.diagnostics,
+      estimatedQuestionCount:
+          estimatedQuestionCount ?? this.estimatedQuestionCount,
       averageConfidence: averageConfidence ?? this.averageConfidence,
       metadata: metadata ?? this.metadata,
     );
@@ -1142,6 +1493,7 @@ class SmartQuizPreview {
           .map((record) => record.toMap())
           .toList(growable: false),
       'coverage': coverage.toMap(),
+      'diagnostics': diagnostics.toMap(),
       'estimated_question_count': estimatedQuestionCount,
       'average_confidence': averageConfidence,
       'metadata': metadata,
@@ -1155,7 +1507,10 @@ class SmartQuizPreview {
       normalizedText: (map['normalized_text'] as String?) ?? '',
       items: ((map['items'] as List?) ?? const <Object?>[])
           .whereType<Map>()
-          .map((item) => ParsedContentItem.fromMap(Map<String, Object?>.from(item)))
+          .map(
+            (item) =>
+                ParsedContentItem.fromMap(Map<String, Object?>.from(item)),
+          )
           .toList(growable: false),
       groups: ((map['groups'] as List?) ?? const <Object?>[])
           .whereType<Map>()
@@ -1173,6 +1528,11 @@ class SmartQuizPreview {
               Map<String, Object?>.from(map['coverage'] as Map),
             )
           : const StructuredCoverageReport(),
+      diagnostics: map['diagnostics'] is Map
+          ? SmartQuizDiagnostics.fromMap(
+              Map<String, Object?>.from(map['diagnostics'] as Map),
+            )
+          : const SmartQuizDiagnostics(),
       estimatedQuestionCount:
           (map['estimated_question_count'] as num?)?.toInt() ?? 0,
       averageConfidence:

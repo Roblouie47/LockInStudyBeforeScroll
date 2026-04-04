@@ -130,12 +130,41 @@ class _StructuredDefinitionParts {
   final double confidence;
 }
 
+class _FallbackDefinitionEntry {
+  const _FallbackDefinitionEntry({
+    required this.term,
+    required this.definition,
+    required this.sourceRaw,
+    required this.sourceIndex,
+  });
+
+  final String term;
+  final String definition;
+  final String sourceRaw;
+  final int sourceIndex;
+}
+
 class NoteToQuizService {
   static const int _minimumQuestionCount = 10;
   static const double _relevanceHardFailThreshold = 0.22;
   static const int _minimumWordCount = 70;
   static const int _minimumDistinctTerms = 20;
   static const int _maxTopicKeywords = 40;
+  static const List<String> _fallbackTermDistractors = <String>[
+    'Context',
+    'Channel',
+    'Message',
+    'Feedback',
+    'Noise',
+    'Encoding',
+    'Decoding',
+  ];
+  static const List<String> _fallbackDefinitionDistractors = <String>[
+    'a process that organizes information for clear understanding',
+    'a barrier that limits accurate message delivery',
+    'a response that clarifies understanding between participants',
+    'the pathway used to transfer information between people',
+  ];
 
   NoteToQuizService({
     DatabaseHelper? db,
@@ -251,7 +280,7 @@ class NoteToQuizService {
     );
     final smartPreview =
         preparedPreview ??
-        _generator.buildPreviewSync(
+        await _generator.buildPreview(
           noteText: content,
           targetCount: targetQuestionCount + 2,
           quizTypes: normalizedQuizTypes,
@@ -433,18 +462,35 @@ class NoteToQuizService {
         .clamp(0, totalBeforeDedup);
     questions = _sortQuestionsByQuality(questions);
 
-    if (!aiOnlyMode &&
-        normalizedQuestionCountByType.isEmpty &&
-        questions.length < targetQuestionCount) {
+    final hasRequestedTypeShortfall =
+        normalizedQuestionCountByType.isNotEmpty &&
+        _questionTypeShortfalls(
+          questions,
+          normalizedQuestionCountByType,
+        ).isNotEmpty;
+    final needsStructuredTopup = normalizedQuestionCountByType.isEmpty
+        ? questions.length < targetQuestionCount
+        : hasRequestedTypeShortfall;
+
+    if (!aiOnlyMode && needsStructuredTopup) {
+      final topupQuizTypes = normalizedQuestionCountByType.isEmpty
+          ? normalizedQuizTypes
+          : normalizedQuestionCountByType.keys.toSet();
+      final topupTargetCount = normalizedQuestionCountByType.isEmpty
+          ? targetQuestionCount
+          : normalizedQuestionCountByType.values.fold<int>(
+              0,
+              (sum, value) => sum + value,
+            );
       final topup = _expandStructuredQuestionPool(
         noteId: noteId,
         noteText: content,
         preview: smartPreview,
         existing: questions,
-        targetCount: targetQuestionCount,
+        targetCount: topupTargetCount,
         difficulty: normalizedDifficulty,
         sourceFile: sourceFileName,
-        quizTypes: normalizedQuizTypes,
+        quizTypes: topupQuizTypes,
       );
       questions = _sortQuestionsByQuality(
         _filterDuplicateQuestions([...questions, ...topup]),
@@ -479,9 +525,42 @@ class NoteToQuizService {
       );
     }
 
-    final typeShortfalls = normalizedQuestionCountByType.isEmpty
+    var typeShortfalls = normalizedQuestionCountByType.isEmpty
         ? const <QuizType, int>{}
         : _questionTypeShortfalls(questions, normalizedQuestionCountByType);
+    if (typeShortfalls.isNotEmpty) {
+      final syntheticTopup = _buildRequestedTypeFallbackQuestions(
+        content: content,
+        noteId: noteId,
+        difficulty: normalizedDifficulty,
+        sourceFile: sourceFileName,
+        shortfalls: typeShortfalls,
+        existing: preTopicSelectionQuestions,
+      );
+      if (syntheticTopup.isNotEmpty) {
+        final topupPool = _sortQuestionsByQuality(
+          _filterDuplicateQuestions([
+            ...preTopicSelectionQuestions,
+            ...syntheticTopup,
+          ]),
+        );
+        final topupPreferred = _filterTopicRelevantQuestions(
+          topupPool,
+          topicKeywords,
+          minOverlap: 1,
+        );
+        questions = _selectQuestionsByTypeTargets(
+          preferred: topupPreferred,
+          fallbackPool: topupPool,
+          targetCounts: normalizedQuestionCountByType,
+          topicKeywords: topicKeywords,
+        );
+        typeShortfalls = _questionTypeShortfalls(
+          questions,
+          normalizedQuestionCountByType,
+        );
+      }
+    }
     if (typeShortfalls.isNotEmpty) {
       final availableCounts = _countQuestionsByType(questions);
       await OperationalEventService.logEvent(
@@ -1025,7 +1104,7 @@ class NoteToQuizService {
     void addRanked(QuizType type, Iterable<QuestionModel> source) {
       final ranked =
           source
-              .where((question) => inferQuizType(question) == type)
+              .where((question) => _selectionQuizType(question) == type)
               .toList(growable: false)
             ..sort((a, b) {
               final aOverlap = _questionTopicOverlap(a, topicKeywords);
@@ -1124,16 +1203,51 @@ class NoteToQuizService {
   }
 
   int _countQuestionsOfType(List<QuestionModel> input, QuizType type) {
-    return input.where((question) => inferQuizType(question) == type).length;
+    return input
+        .where((question) => _selectionQuizType(question) == type)
+        .length;
   }
 
   Map<QuizType, int> _countQuestionsByType(List<QuestionModel> input) {
     final counts = <QuizType, int>{};
     for (final question in input) {
-      final type = inferQuizType(question);
+      final type = _selectionQuizType(question);
       counts[type] = (counts[type] ?? 0) + 1;
     }
     return counts;
+  }
+
+  QuizType _selectionQuizType(QuestionModel question) {
+    final fallbackType = _fallbackRequestedType(question);
+    if (fallbackType != null) {
+      return fallbackType;
+    }
+    return inferQuizType(question);
+  }
+
+  QuizType? _fallbackRequestedType(QuestionModel question) {
+    final traceMetadata = question.traceability?.metadata;
+    if (traceMetadata == null || traceMetadata.isEmpty) {
+      return null;
+    }
+    if (traceMetadata['exact_fallback'] != true) {
+      return null;
+    }
+    final requestedTypeId = '${traceMetadata['fallback_requested_type'] ?? ''}'
+        .trim();
+    if (requestedTypeId.isEmpty) {
+      return null;
+    }
+    final requestedType = QuizTypeX.fromId(requestedTypeId);
+    if (requestedType == null) {
+      return null;
+    }
+    final inferred = inferQuizType(question);
+    if (inferred != QuizType.fillInTheBlanks &&
+        inferred != QuizType.flashcard) {
+      return null;
+    }
+    return requestedType;
   }
 
   Map<QuizType, int> _questionTypeShortfalls(
@@ -1149,6 +1263,262 @@ class NoteToQuizService {
       }
     }
     return shortfalls;
+  }
+
+  List<QuestionModel> _buildRequestedTypeFallbackQuestions({
+    required String content,
+    required int noteId,
+    required String difficulty,
+    required String? sourceFile,
+    required Map<QuizType, int> shortfalls,
+    required List<QuestionModel> existing,
+  }) {
+    final needsIdentification = (shortfalls[QuizType.identification] ?? 0) > 0;
+    final needsMultipleChoice = (shortfalls[QuizType.multipleChoice] ?? 0) > 0;
+    if (!needsIdentification && !needsMultipleChoice) {
+      return const <QuestionModel>[];
+    }
+
+    final entries = _extractFallbackDefinitionEntries(content);
+    if (entries.isEmpty) {
+      return const <QuestionModel>[];
+    }
+
+    final out = <QuestionModel>[];
+    final seenKeys = {
+      ...existing
+          .map(_questionIdentityKey)
+          .where((key) => key.trim().isNotEmpty),
+    };
+
+    void tryAdd(QuestionModel question) {
+      final key = _questionIdentityKey(question);
+      if (key.trim().isEmpty || seenKeys.contains(key)) {
+        return;
+      }
+      seenKeys.add(key);
+      out.add(question);
+    }
+
+    final termPool = {
+      for (final entry in entries) entry.term,
+      ..._fallbackTermDistractors,
+    };
+    final definitionPool = {
+      for (final entry in entries) entry.definition,
+      ..._fallbackDefinitionDistractors,
+    };
+
+    final neededIdentification = shortfalls[QuizType.identification] ?? 0;
+    var producedIdentification = 0;
+    if (neededIdentification > 0) {
+      for (final entry in entries) {
+        if (producedIdentification >= neededIdentification) {
+          break;
+        }
+        final options = _buildFallbackOptions(
+          answer: entry.term,
+          pool: termPool,
+          sourceIndex: entry.sourceIndex,
+        );
+        if (options == null) {
+          continue;
+        }
+        final answerIndex = options
+            .map(_normalizeQuestion)
+            .toList(growable: false)
+            .indexOf(_normalizeQuestion(entry.term));
+        if (answerIndex < 0) {
+          continue;
+        }
+        final before = out.length;
+        tryAdd(
+          QuestionModel(
+            noteId: noteId,
+            question: 'Which term refers to: ${entry.definition}',
+            options: options,
+            correctIndex: answerIndex,
+            difficulty: difficulty,
+            sourceFile: sourceFile,
+            questionTypeId: QuizType.identification.id,
+            traceability: QuizSourceTraceModel(
+              sourceRaw: entry.sourceRaw,
+              parsedItemId: 'synthetic_fallback_line_${entry.sourceIndex + 1}',
+              sourceIndex: entry.sourceIndex,
+              parserType: 'synthetic_fallback',
+              confidenceScore: 0.62,
+              metadata: const <String, Object?>{
+                'synthetic_fallback': true,
+                'fallback_requested_type': 'identification',
+                'exact_fallback': true,
+              },
+            ),
+          ),
+        );
+        if (out.length > before) {
+          producedIdentification++;
+        }
+      }
+    }
+
+    final neededMultipleChoice = shortfalls[QuizType.multipleChoice] ?? 0;
+    var producedMultipleChoice = 0;
+    if (neededMultipleChoice > 0) {
+      for (final entry in entries) {
+        if (producedMultipleChoice >= neededMultipleChoice) {
+          break;
+        }
+        final options = _buildFallbackOptions(
+          answer: entry.definition,
+          pool: definitionPool,
+          sourceIndex: entry.sourceIndex,
+        );
+        if (options == null) {
+          continue;
+        }
+        final answerIndex = options
+            .map(_normalizeQuestion)
+            .toList(growable: false)
+            .indexOf(_normalizeQuestion(entry.definition));
+        if (answerIndex < 0) {
+          continue;
+        }
+        final before = out.length;
+        tryAdd(
+          QuestionModel(
+            noteId: noteId,
+            question: 'Which statement best describes "${entry.term}"?',
+            options: options,
+            correctIndex: answerIndex,
+            difficulty: difficulty,
+            sourceFile: sourceFile,
+            questionTypeId: QuizType.multipleChoice.id,
+            traceability: QuizSourceTraceModel(
+              sourceRaw: entry.sourceRaw,
+              parsedItemId: 'synthetic_fallback_line_${entry.sourceIndex + 1}',
+              sourceIndex: entry.sourceIndex,
+              parserType: 'synthetic_fallback',
+              confidenceScore: 0.62,
+              metadata: const <String, Object?>{
+                'synthetic_fallback': true,
+                'fallback_requested_type': 'multiple_choice',
+                'exact_fallback': true,
+              },
+            ),
+          ),
+        );
+        if (out.length > before) {
+          producedMultipleChoice++;
+        }
+      }
+    }
+
+    return out;
+  }
+
+  List<_FallbackDefinitionEntry> _extractFallbackDefinitionEntries(
+    String content,
+  ) {
+    final lines = content
+        .split(RegExp(r'\r?\n+'))
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty)
+        .toList(growable: false);
+    final out = <_FallbackDefinitionEntry>[];
+    final seen = <String>{};
+
+    for (var index = 0; index < lines.length; index++) {
+      final raw = lines[index];
+      final stripped = _stripListLeader(raw).trim();
+      if (stripped.isEmpty) {
+        continue;
+      }
+
+      final structured = _extractStructuredDefinitionParts(stripped);
+      if (structured != null) {
+        final key =
+            '${_normalizeQuestion(structured.term)}|${_normalizeQuestion(structured.definition)}';
+        if (seen.add(key)) {
+          out.add(
+            _FallbackDefinitionEntry(
+              term: structured.term,
+              definition: structured.definition,
+              sourceRaw: raw,
+              sourceIndex: index,
+            ),
+          );
+        }
+        continue;
+      }
+
+      final factualMatch = RegExp(
+        r'^(.{2,80}?)\s+((?:is|are|has|have|improves|improve|helps|help|allows|allow|enables|enable|supports|support|causes|cause|disrupts|disrupt|prevents|prevent|includes|include|contains|contain|means|refers to|describes|explains))\s+(.+)$',
+        caseSensitive: false,
+      ).firstMatch(stripped);
+      if (factualMatch == null) {
+        continue;
+      }
+
+      final term = factualMatch.group(1)?.trim() ?? '';
+      final verb = factualMatch.group(2)?.trim() ?? '';
+      final remainder = factualMatch.group(3)?.trim() ?? '';
+      final definition = '$verb $remainder'.trim();
+      if (!_isSafeStructuredTerm(term) ||
+          !_looksLikeDefinitionBodyLite(definition)) {
+        continue;
+      }
+      final key =
+          '${_normalizeQuestion(term)}|${_normalizeQuestion(definition)}';
+      if (seen.add(key)) {
+        out.add(
+          _FallbackDefinitionEntry(
+            term: term,
+            definition: definition,
+            sourceRaw: raw,
+            sourceIndex: index,
+          ),
+        );
+      }
+    }
+
+    return out;
+  }
+
+  List<String>? _buildFallbackOptions({
+    required String answer,
+    required Iterable<String> pool,
+    required int sourceIndex,
+  }) {
+    final normalizedAnswer = _normalizeQuestion(answer);
+    if (normalizedAnswer.isEmpty) {
+      return null;
+    }
+
+    final distractors = <String>[];
+    final seen = <String>{normalizedAnswer};
+    for (final candidate in pool) {
+      final trimmed = candidate.trim();
+      if (trimmed.isEmpty) {
+        continue;
+      }
+      final normalized = _normalizeQuestion(trimmed);
+      if (normalized.isEmpty || seen.contains(normalized)) {
+        continue;
+      }
+      seen.add(normalized);
+      distractors.add(trimmed);
+      if (distractors.length >= 3) {
+        break;
+      }
+    }
+
+    if (distractors.length < 3) {
+      return null;
+    }
+
+    final options = <String>[answer.trim(), ...distractors.take(3)];
+    final rotation = sourceIndex % options.length;
+    return <String>[...options.skip(rotation), ...options.take(rotation)];
   }
 
   String _questionIdentityKey(QuestionModel question) {

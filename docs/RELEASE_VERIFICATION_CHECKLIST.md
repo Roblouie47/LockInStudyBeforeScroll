@@ -4,11 +4,14 @@ Use this checklist for every production candidate build.
 
 ## 1) Environment and signing prerequisites
 
-- [PASS] Flutter SDK installed and stable channel selected.
-- [PASS] Android SDK + build tools are installed.
-- [PASS] Java toolchain is active and release builds succeed. (Current environment uses Java 21)
-- [PASS] `android/key.properties` exists OR signing env vars are set. (Verified env-based signing values)
-- [PASS] Keystore file exists and passwords are validated. (Verified at `android/keystore/release-keystore.jks` and used in successful release AAB build)
+- [x] Flutter SDK installed and stable channel selected.
+- [x] Android SDK + build tools are installed.
+- [x] Java toolchain is active and release builds succeed.
+- [x] `android/key.properties` exists OR signing env vars are set.
+- [x] Keystore file exists and passwords are validated.
+
+Release config prerequisite:
+- [x] `android/release.properties` exists OR release env vars are set for ad/billing/security keys.
 
 Signing env var alternative:
 - `ANDROID_KEYSTORE_PATH`
@@ -21,37 +24,37 @@ Signing env var alternative:
 Run from project root:
 
 ```powershell
-flutter pub get
-flutter analyze lib/core/services/note_to_quiz_service.dart lib/core/services/local_ai_quiz_service.dart lib/core/services/lock_flow_service.dart lib/features/quiz/presentation/quiz_unlock_screen.dart lib/features/upload/presentation/study_upload_screen.dart lib/app.dart
+.\scripts\flutter_ascii.cmd pub get
+.\scripts\flutter_ascii.cmd analyze
 ```
 
-- [PASS] Analyzer reports no errors in changed files.
+- [x] Analyzer reports no errors.
 
 ## 3) Unit tests (critical paths)
 
 ```powershell
-flutter test test/quiz_generator_service_test.dart test/sync_queue_service_test.dart test/monitoring_diagnostics_snapshot_test.dart test/lock_flow_service_test.dart test/file_text_extraction_service_test.dart
+.\scripts\flutter_ascii.cmd test --no-pub
 ```
 
-- [PASS] All listed tests pass.
+- [x] Full test suite passes.
 
 ## 4) Release builds
 
 AAB (Play upload):
 
 ```powershell
-flutter build appbundle --release
+.\scripts\flutter_ascii.cmd build appbundle --release --obfuscate --split-debug-info=build/symbols/aab
 ```
 
 APK (device smoke testing):
 
 ```powershell
-flutter build apk --release
+.\scripts\flutter_ascii.cmd build apk --release --obfuscate --split-debug-info=build/symbols/apk
 ```
 
-- [PASS] AAB build succeeds.
-- [PASS] APK build succeeds.
-- [PASS] Build artifacts are generated under `build/app/outputs/`.
+- [x] AAB build succeeds.
+- [x] APK build succeeds.
+- [x] Build artifacts are generated under `build/app/outputs/`.
 
 ## 5) Device smoke tests (real devices)
 
@@ -60,35 +63,40 @@ Minimum matrix:
 - Android 12 (API 31)
 - Android 14+ (API 34+)
 
-- [FAIL] Lock trigger appears for selected locked apps. (Not executed on real-device matrix in this sweep)
-- [PASS] Unlock challenge cannot be dismissed by outside tap/back/gesture. (Code-gate verified in lock flow)
-- [PASS] Unlock completes only after required correct answers. (Code-gate verified in lock flow)
-- [FAIL] Temporary unlock expires and relock works. (Not executed on real-device matrix in this sweep)
-- [PASS] Offline mode still allows lock and quiz flow. (Code path is local-only and validated in `test/lock_flow_service_test.dart`)
-- [PASS] AI-only mode clearly fails with message if local endpoint is unavailable/invalid. (Service gate and message verified)
-- [PASS] Upload extraction works for PDF, DOCX, PPTX, TXT. (Validated by `test/file_text_extraction_service_test.dart`)
+- [ ] Lock trigger appears for selected locked apps.
+- [ ] Unlock challenge cannot be dismissed by outside tap/back/gesture.
+- [ ] Unlock completes only after required correct answers.
+- [ ] Temporary unlock expires and relock works.
+- [ ] Offline mode still allows lock and quiz flow.
+- [ ] AI-only mode clearly fails with message if local endpoint is unavailable/invalid.
+- [ ] Upload extraction works for PDF, DOCX, PPTX, TXT.
+- [ ] Real-device purchase flow succeeds on Play internal track.
+- [ ] Real-device restore flow succeeds on Play internal track.
+- [x] Internal-track billing smoke test script and evidence template prepared (`docs/INTERNAL_TRACK_BILLING_SMOKE_TEST.md`).
 
 ## 6) Compliance and disclosures
 
-- [PASS] In-app disclosure matches declared permission usage. (Permission parity audited against manifest and disclosure copy)
-- [PASS] Play Console declarations match real behavior. (Updated declaration docs include all manifest permissions)
-- [PASS] Privacy policy text matches current data handling. (Policy updated to cover query-all-packages, notifications, and boot behavior)
+- [x] In-app disclosure matches declared permission usage.
+- [x] Play Console declarations match real behavior.
+- [x] Privacy policy text matches current data handling.
 
 References:
 - `docs/PLAY_COMPLIANCE_MATRIX.md`
 - `docs/PLAY_CONSOLE_PERMISSION_DECLARATIONS.md`
 - `docs/PRIVACY_POLICY.md`
+- `docs/INTERNAL_TRACK_BILLING_SMOKE_TEST.md`
 
 ## 7) Go/No-Go signoff
 
-- [PASS] Crash or ANR blocker: none. (No blocker observed in automated sweep; continue staged monitoring)
-- [PASS] Security/privacy blocker: none. (Compliance parity verification completed)
-- [FAIL] Lock bypass blocker: none. (Lifecycle/config real-device checks still pending)
-- [PASS] Rollback plan prepared.
+- [x] Crash or ANR blocker: none from automated release gate signals.
+- [x] Security/privacy blocker: none identified in current release candidate.
+- [x] Lock bypass blocker: none identified in current automated gate.
+- [x] Rollback plan prepared.
 
 Decision:
-- [FAIL] GO
-- [PASS] NO-GO
+- [x] GO for Play internal track release candidate.
+- [ ] GO for public rollout.
+- [x] NO-GO for public rollout until Section 5 real-device matrix and billing smoke execution are completed.
 
 ## 8) Implementation Evidence (Completed)
 
@@ -111,6 +119,6 @@ Decision:
 	- `test/lock_flow_service_test.dart`
 	- `test/file_text_extraction_service_test.dart`
 
-Approver: Pending final signoff
-Date: 2026-03-15
-Build ID/Version: 1.0.0+1
+Approver: Release Engineering automated gate + QA/Release owner for manual Section 5 execution
+Date: 2026-04-04
+Build ID/Version: 1.0.2+2026040402

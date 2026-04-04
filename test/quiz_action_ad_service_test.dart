@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:lockin_study_before_scroll/core/services/monetization_runtime_config_service.dart';
 import 'package:lockin_study_before_scroll/core/services/quiz_action_ad_service.dart';
 
 void main() {
@@ -11,6 +12,18 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     QuizActionAdService.debugResetForTesting();
     QuizActionAdService.debugSetAndroidPlatformOverride(true);
+    MonetizationRuntimeConfigService.instance.debugSetOverride(
+      const MonetizationRuntimeConfig(
+        admobAndroidAppId: 'prod-app-id',
+        rewardedAdUnitId: 'prod-rewarded-id',
+        appOpenAdUnitId: 'prod-app-open-id',
+        removeAdsProductId: 'remove_ads_99_php',
+        billingBackendBaseUrl: 'https://billing.example.com',
+        billingBackendSigningPublicKeyB64: 'public-key',
+        playIntegrityCloudProjectNumber: 123456789,
+        expectedReleaseSigningCertSha256: '',
+      ),
+    );
     QuizActionAdService.debugSetEntitlementAccessOverride(({
       required bool forceRefresh,
     }) async => false);

@@ -39,6 +39,7 @@ class _StatisticsScreenState extends State<StatisticsScreen>
     with WidgetsBindingObserver {
   final _db = DatabaseHelper.instance;
   StudyStatModel? _today;
+  List<StudyStatModel> _yearToDate = const [];
   List<StudyStatModel> _weekly = const [];
   // Note: _monthly loading removed as unused currently. Can be re-added for scale toggles.
   List<DifficultyAnalyticsModel> _difficultyAnalytics = const [];
@@ -48,6 +49,7 @@ class _StatisticsScreenState extends State<StatisticsScreen>
   int _unseenAchievementCount = 0;
   String? _selectedWeakTopic;
   bool _isStatisticsTabActive = true;
+  int _loadGeneration = 0;
 
   AchievementService get _achievementService =>
       widget.achievementService ?? AchievementService.instance;
@@ -57,7 +59,9 @@ class _StatisticsScreenState extends State<StatisticsScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _bindActiveTabListener();
-    _load();
+    if (_isStatisticsTabActive) {
+      _load();
+    }
   }
 
   @override
@@ -65,7 +69,9 @@ class _StatisticsScreenState extends State<StatisticsScreen>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.activeTabIndexListenable != widget.activeTabIndexListenable ||
         oldWidget.statisticsTabIndex != widget.statisticsTabIndex) {
-      oldWidget.activeTabIndexListenable?.removeListener(_handleActiveTabChanged);
+      oldWidget.activeTabIndexListenable?.removeListener(
+        _handleActiveTabChanged,
+      );
       _bindActiveTabListener();
     }
   }
@@ -79,7 +85,7 @@ class _StatisticsScreenState extends State<StatisticsScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
+    if (state == AppLifecycleState.resumed && _isStatisticsTabActive) {
       _load();
     }
   }
@@ -111,18 +117,41 @@ class _StatisticsScreenState extends State<StatisticsScreen>
   }
 
   Future<void> _load() async {
-    final stat = await _db.getTodayStats();
-    final weekly = await _db.getStudyStatsRange(days: 7);
-    final difficultyAnalytics = await _db.getDifficultyAnalytics();
-    final quizTypePerformance =
-        await QuizPersonalizationService.getPerTypePerformance();
-    final weakTopics = await QuizPersonalizationService.getWeakTopics();
-    final achievementSnapshot = await _achievementService.loadSnapshot();
+    if (!_isStatisticsTabActive) {
+      return;
+    }
+    final daysSinceYearStart = _daysSinceYearStart();
+    final loadGeneration = ++_loadGeneration;
+    final results = await Future.wait<Object?>([
+      _db.getTodayStats(),
+      _db.getStudyStatsRange(days: daysSinceYearStart),
+      _db.getStudyStatsRange(days: 7),
+      _db.getDifficultyAnalytics(),
+      QuizPersonalizationService.getPerTypePerformance(),
+      QuizPersonalizationService.getWeakTopics(),
+      _achievementService.loadSnapshot(),
+    ]);
+    if (!mounted ||
+        !_isStatisticsTabActive ||
+        loadGeneration != _loadGeneration) {
+      return;
+    }
+    final stat = results[0] as StudyStatModel?;
+    final yearToDateRaw = results[1] as List<StudyStatModel>;
+    final weekly = results[2] as List<StudyStatModel>;
+    final difficultyAnalytics = results[3] as List<DifficultyAnalyticsModel>;
+    final quizTypePerformance = results[4] as List<QuizTypePerformance>;
+    final weakTopics = results[5] as List<WeakTopicPerformance>;
+    final achievementSnapshot = results[6] as AchievementSnapshot;
+    final yearToDate = _statsForCurrentYear(yearToDateRaw);
     final unseenAchievementCount = await _achievementService
         .getUnreadUnlockedCount(snapshot: achievementSnapshot);
-    if (!mounted) return;
+    if (!mounted || loadGeneration != _loadGeneration) {
+      return;
+    }
     setState(() {
       _today = stat;
+      _yearToDate = yearToDate;
       _weekly = weekly;
       _difficultyAnalytics = difficultyAnalytics;
       _quizTypePerformance = quizTypePerformance;
@@ -134,6 +163,20 @@ class _StatisticsScreenState extends State<StatisticsScreen>
         _selectedWeakTopic = null;
       }
     });
+  }
+
+  int _daysSinceYearStart() {
+    final now = DateTime.now();
+    final yearStart = DateTime(now.year, 1, 1);
+    return now.difference(yearStart).inDays + 1;
+  }
+
+  List<StudyStatModel> _statsForCurrentYear(Iterable<StudyStatModel> stats) {
+    final year = DateTime.now().year;
+    return stats.where((stat) {
+      final parsed = DateTime.tryParse(stat.dateKey);
+      return parsed != null && parsed.year == year;
+    }).toList(growable: false);
   }
 
   Color _weakTopicStatusColor(double accuracy) {
@@ -834,9 +877,19 @@ class _StatisticsScreenState extends State<StatisticsScreen>
     final colorScheme = theme.colorScheme;
     final screenWidth = MediaQuery.sizeOf(context).width;
 
-    final todayQuestions = _today?.questionsAnswered ?? 0;
-    final todayStreak = _today?.streak ?? 0;
-    final todayTime = (_today?.distractionSecondsPrevented ?? 0) / 60.0;
+    final annualQuestions = _yearToDate.fold<int>(
+      0,
+      (sum, stat) => sum + stat.questionsAnswered,
+    );
+    final annualBestStreak = _yearToDate.fold<int>(
+      0,
+      (best, stat) => stat.streak > best ? stat.streak : best,
+    );
+    final annualSavedSeconds = _yearToDate.fold<int>(
+      0,
+      (sum, stat) => sum + stat.distractionSecondsPrevented,
+    );
+    final annualSavedLabel = _formatDurationCompact(annualSavedSeconds);
     final activeTypePerformance = _quizTypePerformance
         .where((item) => item.attempts > 0)
         .toList(growable: false);
@@ -886,9 +939,9 @@ class _StatisticsScreenState extends State<StatisticsScreen>
                       children: [
                         AppSectionHeader(
                           eyebrow: 'Overview',
-                          title: 'Today\'s Focus',
+                          title: 'Annual Focus',
                           description:
-                              'Track today\'s quiz pace and saved time.',
+                              'Track your yearly quiz progress and saved time.',
                           icon: Icons.insights_rounded,
                           accentColor: colorScheme.primary,
                         ),
@@ -900,25 +953,25 @@ class _StatisticsScreenState extends State<StatisticsScreen>
                                 ((constraints.maxWidth - (spacing * 2)) / 3)
                                     .clamp(140.0, 220.0)
                                     .toDouble();
-                            final streakColor = todayStreak >= 1
+                            final streakColor = annualBestStreak >= 1
                                 ? AppTheme.secondaryColor
                                 : colorScheme.secondary;
                             final cards = [
                               _StatSummaryCard(
                                 title: 'Questions',
-                                value: '$todayQuestions',
+                                value: '$annualQuestions',
                                 icon: Icons.quiz_rounded,
                                 color: colorScheme.primary,
                               ),
                               _StatSummaryCard(
                                 title: 'Streak',
-                                value: '$todayStreak',
+                                value: '$annualBestStreak',
                                 icon: Icons.local_fire_department_rounded,
                                 color: streakColor,
                               ),
                               _StatSummaryCard(
                                 title: 'Time Saved',
-                                value: '${todayTime.toStringAsFixed(0)}m',
+                                value: annualSavedLabel,
                                 icon: Icons.timer_rounded,
                                 color: colorScheme.tertiary,
                               ),

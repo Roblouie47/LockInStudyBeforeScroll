@@ -42,11 +42,15 @@ class _StatisticsReviewNotesScreenState
     });
 
     try {
-      final reviews = await QuizPersonalizationService.getMissedQuestionReviews(
-        topicFilter: widget.topic.topic,
-        limit: 48,
-      );
-      final studyFiles = await _db.getStudyFiles();
+      final results = await Future.wait<Object?>([
+        QuizPersonalizationService.getMissedQuestionReviews(
+          topicFilter: widget.topic.topic,
+          limit: 48,
+        ),
+        _db.getStudyFiles(),
+      ]);
+      final reviews = results[0] as List<MissedQuizReviewModel>;
+      final studyFiles = results[1] as List<StudyFileModel>;
       final allowedSourceFiles = reviews
           .map((item) => item.sourceFile ?? '')
           .map(StudyFileIntegrityService.normalizedFileName)
@@ -57,7 +61,6 @@ class _StatisticsReviewNotesScreenState
         studyFiles,
         allowedSourceFiles,
       );
-
       final sections = <_ReviewSourceSection>[];
       final linkedReviewIds = <String>{};
 
@@ -72,11 +75,18 @@ class _StatisticsReviewNotesScreenState
             )
             .toList(growable: false);
         final questions = await _db.getQuestionsBySourceFile(file.fileName);
-        final section = await _buildSourceSection(
+        var section = await _buildSourceSection(
           file: file,
           questions: questions,
           reviews: fileReviews,
         );
+        if (!_sectionHasVisibleContent(section)) {
+          section = _buildFallbackSourceSection(
+            file: file,
+            questions: questions,
+            reviews: fileReviews,
+          );
+        }
         linkedReviewIds.addAll(section.links.map((link) => link.review.id));
         sections.add(section);
       }
@@ -124,12 +134,13 @@ class _StatisticsReviewNotesScreenState
     SmartQuizPreview? preview;
     if (file.extractedText.trim().isNotEmpty) {
       try {
-        preview = await _generator.buildPreview(
-          noteText: file.extractedText,
-          targetCount: 24,
-          preserveSourceWording: true,
-          forceRefresh: true,
-        );
+        preview = await _generator
+            .buildPreview(
+              noteText: file.extractedText,
+              targetCount: 16,
+              preserveSourceWording: true,
+            )
+            .timeout(const Duration(seconds: 2));
       } catch (_) {
         preview = null;
       }
@@ -199,16 +210,16 @@ class _StatisticsReviewNotesScreenState
       }
     }
 
-    final visibleItems = _prioritizeVisibleItems(
-      items: candidateItems,
-      linkedItemIds: directItemIds,
-      keywords: keywordSet,
-      sourceSnippetKeywords: sourceSnippetKeywords,
-      maxItems: 22,
-    )
-      ..sort(
-      (left, right) => left.sourceIndex.compareTo(right.sourceIndex),
-    );
+    final visibleItems =
+        _prioritizeVisibleItems(
+          items: candidateItems,
+          linkedItemIds: directItemIds,
+          keywords: keywordSet,
+          sourceSnippetKeywords: sourceSnippetKeywords,
+          maxItems: 22,
+        ).toList(growable: true)..sort(
+          (left, right) => left.sourceIndex.compareTo(right.sourceIndex),
+        );
 
     final links = initialLinks
         .map(
@@ -277,6 +288,74 @@ class _StatisticsReviewNotesScreenState
       fallbackParagraphs: fallbackParagraphs,
       linkedItemIds: directItemIds,
       linkedGroupIds: directGroupIds,
+    );
+  }
+
+  bool _sectionHasVisibleContent(_ReviewSourceSection section) {
+    return section.links.isNotEmpty ||
+        section.groupSections.isNotEmpty ||
+        section.standaloneItems.isNotEmpty ||
+        section.studyGuide.hasContent ||
+        section.fallbackParagraphs.isNotEmpty;
+  }
+
+  _ReviewSourceSection _buildFallbackSourceSection({
+    required StudyFileModel file,
+    required List<QuestionModel> questions,
+    required List<MissedQuizReviewModel> reviews,
+  }) {
+    final links = reviews
+        .map(
+          (review) => _ReviewQuestionLink(
+            review: review,
+            question: _findMatchingQuestion(review, questions),
+            quizType: QuizTypeX.fromId(review.questionTypeId),
+          ),
+        )
+        .map(
+          (link) => link.copyWith(
+            sourceSnippet:
+                link.question?.traceability?.sourceRaw.trim().isNotEmpty == true
+                ? link.question!.traceability!.sourceRaw.trim()
+                : '',
+          ),
+        )
+        .toList(growable: false);
+
+    final keywords = _buildHighlightKeywords(
+      topic: widget.topic.topic,
+      preview: null,
+      links: links,
+    );
+    final keywordSet = keywords.toSet();
+    final standaloneItems = _buildFallbackStandaloneItems(
+      text: file.extractedText,
+      keywords: keywordSet,
+    );
+    final fallbackParagraphs = standaloneItems.isEmpty
+        ? _extractFallbackParagraphs(
+            text: file.extractedText,
+            keywords: keywordSet,
+          )
+        : const <String>[];
+    final studyGuide = _buildStudyGuide(
+      links: links,
+      groupSections: const <_ReviewGroupSection>[],
+      standaloneItems: standaloneItems,
+      fallbackParagraphs: fallbackParagraphs,
+      keywords: keywordSet,
+    );
+
+    return _ReviewSourceSection(
+      file: file,
+      links: links,
+      groupSections: const <_ReviewGroupSection>[],
+      standaloneItems: standaloneItems,
+      studyGuide: studyGuide,
+      keywords: keywords,
+      fallbackParagraphs: fallbackParagraphs,
+      linkedItemIds: const <String>{},
+      linkedGroupIds: const <String>{},
     );
   }
 
@@ -490,9 +569,83 @@ class _StatisticsReviewNotesScreenState
         .where((paragraph) => _matchesKeywords(paragraph, keywords))
         .toList(growable: false);
     if (matching.isNotEmpty) {
-      return matching.take(6).toList(growable: false);
+      final refined = <String>[];
+      for (final paragraph in matching) {
+        final lines = paragraph
+            .split(RegExp(r'\r?\n'))
+            .map((line) => line.trim())
+            .where((line) => line.isNotEmpty)
+            .toList(growable: false);
+        if (lines.length <= 1) {
+          refined.add(paragraph);
+          continue;
+        }
+        final matchingLines = lines
+            .where((line) => _matchesKeywords(line, keywords))
+            .toList(growable: false);
+        if (matchingLines.isNotEmpty) {
+          refined.addAll(matchingLines);
+        } else {
+          refined.add(paragraph);
+        }
+      }
+      return refined.take(6).toList(growable: false);
     }
     return const <String>[];
+  }
+
+  List<ParsedContentItem> _buildFallbackStandaloneItems({
+    required String text,
+    required Set<String> keywords,
+  }) {
+    final lines = text
+        .split(RegExp(r'\r?\n+'))
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty)
+        .toList(growable: false);
+    final items = <ParsedContentItem>[];
+
+    for (var index = 0; index < lines.length; index++) {
+      final line = lines[index];
+      final definitionMatch = RegExp(
+        r'^(?:[-*\u2022]\s*)?([^:=\-]{2,80})\s*[:=\-]\s*(.+)$',
+      ).firstMatch(line);
+      if (definitionMatch != null) {
+        final term = definitionMatch.group(1)?.trim() ?? '';
+        final definition = definitionMatch.group(2)?.trim() ?? '';
+        if (term.isNotEmpty && definition.isNotEmpty) {
+          items.add(
+            ParsedContentItem(
+              id: 'fallback-item-$index',
+              type: ParsedContentType.termDefinition,
+              title: term,
+              content: definition,
+              raw: line,
+              sourceIndex: index,
+              confidence: 0.72,
+            ),
+          );
+          continue;
+        }
+      }
+
+      if (!_matchesKeywords(line, keywords)) {
+        continue;
+      }
+      items.add(
+        ParsedContentItem(
+          id: 'fallback-item-$index',
+          type: ParsedContentType.factualStatement,
+          title: '',
+          content: line,
+          raw: line,
+          sourceIndex: index,
+          confidence: 0.58,
+        ),
+      );
+    }
+
+    return items.take(12).toList(growable: false);
   }
 
   List<ParsedContentItem> _prioritizeVisibleItems({
@@ -506,20 +659,21 @@ class _StatisticsReviewNotesScreenState
       return const <ParsedContentItem>[];
     }
 
-    final scored = items
-        .map(
-          (item) => _ScoredParsedItem(
-            item: item,
-            score: _itemRelevanceScore(
-              item: item,
-              linkedItemIds: linkedItemIds,
-              keywords: keywords,
-              sourceSnippetKeywords: sourceSnippetKeywords,
-            ),
-          ),
-        )
-        .toList(growable: false)
-      ..sort((left, right) => right.score.compareTo(left.score));
+    final scored =
+        items
+            .map(
+              (item) => _ScoredParsedItem(
+                item: item,
+                score: _itemRelevanceScore(
+                  item: item,
+                  linkedItemIds: linkedItemIds,
+                  keywords: keywords,
+                  sourceSnippetKeywords: sourceSnippetKeywords,
+                ),
+              ),
+            )
+            .toList(growable: false)
+          ..sort((left, right) => right.score.compareTo(left.score));
 
     final selected = <ParsedContentItem>[];
     final seenIds = <String>{};
@@ -544,7 +698,9 @@ class _StatisticsReviewNotesScreenState
     required Set<String> keywords,
     required Set<String> sourceSnippetKeywords,
   }) {
-    final haystack = _normalizeText('${item.title} ${item.content} ${item.raw}');
+    final haystack = _normalizeText(
+      '${item.title} ${item.content} ${item.raw}',
+    );
     final keywordHits = keywords.where(haystack.contains).length;
     final snippetHits = sourceSnippetKeywords.where(haystack.contains).length;
 
@@ -592,6 +748,35 @@ class _StatisticsReviewNotesScreenState
         value: term,
         limit: 8,
       );
+    }
+
+    if (keyTerms.isEmpty) {
+      for (final line in <String>[
+        ...links.map((link) => link.sourceSnippet),
+        ...fallbackParagraphs,
+      ]) {
+        final match = RegExp(
+          r'^([^:=\-]{2,80})\s*[:=\-]\s*(.+)$',
+        ).firstMatch(line.trim());
+        if (match == null) {
+          continue;
+        }
+        final term = match.group(1)?.trim() ?? '';
+        final definition = _clampStudyLine(
+          match.group(2)?.trim() ?? '',
+          maxChars: 220,
+        );
+        if (term.isEmpty || definition.isEmpty) {
+          continue;
+        }
+        _appendUniqueLine(
+          items: keyTerms,
+          seen: termSeen,
+          key: '$term|$definition',
+          value: _ReviewTermDefinition(term: term, definition: definition),
+          limit: 8,
+        );
+      }
     }
 
     final importantFacts = <String>[];

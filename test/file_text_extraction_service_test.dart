@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 import 'package:flutter/services.dart';
@@ -232,7 +231,9 @@ A. Context
         }),
       );
 
-      final text = await FileTextExtractionService.extractTextFromFile(file.path);
+      final text = await FileTextExtractionService.extractTextFromFile(
+        file.path,
+      );
       final images = await FileTextExtractionService.extractImagesFromFile(
         file.path,
         fileNameHint: 'with_images.docx',
@@ -262,7 +263,9 @@ A. Context
         }),
       );
 
-      final text = await FileTextExtractionService.extractTextFromFile(file.path);
+      final text = await FileTextExtractionService.extractTextFromFile(
+        file.path,
+      );
       final images = await FileTextExtractionService.extractImagesFromFile(
         file.path,
         fileNameHint: 'slides_with_images.pptx',
@@ -296,14 +299,18 @@ A. Context
             final args = Map<String, dynamic>.from(call.arguments as Map);
             final path = (args['path'] as String).toLowerCase();
             if (call.method == 'extractTextFromFile') {
-              if (path.endsWith('.pdf') || path.endsWith('.doc') || path.endsWith('.ppt')) {
+              if (path.endsWith('.pdf') ||
+                  path.endsWith('.doc') ||
+                  path.endsWith('.ppt')) {
                 return 'Native text available';
               }
               throw PlatformException(code: 'UNAVAILABLE');
             }
 
             if (call.method == 'extractImagesFromFile') {
-              if (path.endsWith('.pdf') || path.endsWith('.doc') || path.endsWith('.ppt')) {
+              if (path.endsWith('.pdf') ||
+                  path.endsWith('.doc') ||
+                  path.endsWith('.ppt')) {
                 return nativeImagePaths
                     .map(
                       (value) => <String, Object?>{

@@ -1,0 +1,23 @@
+# Copy this file to android/release.properties for local release builds.
+# Never commit android/release.properties to source control.
+# CI/CD should prefer environment variables for these values.
+
+# Production AdMob configuration.
+ADMOB_ANDROID_APP_ID=ca-app-pub-xxxxxxxxxxxxxxxx~yyyyyyyyyy
+ADMOB_ANDROID_REWARDED_AD_UNIT_ID=ca-app-pub-xxxxxxxxxxxxxxxx/yyyyyyyyyy
+ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID=ca-app-pub-xxxxxxxxxxxxxxxx/yyyyyyyyyy
+
+# Billing and entitlement configuration.
+REMOVE_ADS_PRODUCT_ID=remove_ads_99_php
+BILLING_BACKEND_BASE_URL=https://billing.example.com
+BILLING_BACKEND_SIGNING_PUBLIC_KEY_B64=BASE64_ED25519_PUBLIC_KEY
+
+# Pin format supports one or more values separated by commas, spaces, or semicolons:
+# - sha256/<base64>
+# - raw base64
+# - 64-char hex
+BILLING_BACKEND_TLS_PINS=sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=;sha256/BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
+
+# Play Integrity and app signature verification.
+PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER=123456789012
+EXPECTED_RELEASE_SIGNING_CERT_SHA256=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef

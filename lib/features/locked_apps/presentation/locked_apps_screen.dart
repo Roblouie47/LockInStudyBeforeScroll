@@ -66,12 +66,18 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
       setState(() => _isLoading = true);
     }
 
-    await _loadRuleConfigs();
-    final studyFiles = await _db.getStudyFiles();
-
-    final installed = await NativeChannelService.getLaunchableApps();
-
-    final savedRows = await _db.getLockedApps();
+    final results = await Future.wait<Object?>([
+      LockedAppQuizService.loadConfigs(),
+      _db.getStudyFiles(),
+      NativeChannelService.getLaunchableApps(),
+      _db.getLockedApps(),
+    ]);
+    final configs = results[0] as Map<String, LockedAppQuizConfig>;
+    final studyFiles = results[1] as List<StudyFileModel>;
+    final installed = (results[2] as List<dynamic>)
+        .map((entry) => Map<String, Object?>.from(entry as Map))
+        .toList(growable: false);
+    final savedRows = results[3] as List<LockedAppModel>;
     final savedByPackage = {for (final row in savedRows) row.packageName: row};
 
     final merged =
@@ -102,6 +108,9 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
     }
 
     setState(() {
+      _ruleConfigs
+        ..clear()
+        ..addAll(configs);
       _apps
         ..clear()
         ..addAll(merged);
@@ -134,13 +143,6 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
       case _LockedAppsViewFilter.all:
         return apps;
     }
-  }
-
-  Future<void> _loadRuleConfigs() async {
-    final configs = await LockedAppQuizService.loadConfigs();
-    _ruleConfigs
-      ..clear()
-      ..addAll(configs);
   }
 
   Future<void> _persistRuleConfigs() async {
@@ -805,6 +807,7 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
       physics: const BouncingScrollPhysics(
         parent: AlwaysScrollableScrollPhysics(),
       ),
+      cacheExtent: 720,
       itemCount: visibleApps.length,
       itemBuilder: (context, index) {
         final app = visibleApps[index];
@@ -1126,10 +1129,23 @@ class _AppIconState extends State<_AppIcon> {
         child: Icon(Icons.apps_rounded, size: 16),
       );
     }
-    return CircleAvatar(
-      radius: 16,
-      backgroundImage: MemoryImage(bytes),
-      backgroundColor: Colors.transparent,
+    return ClipOval(
+      child: Image.memory(
+        bytes,
+        width: 32,
+        height: 32,
+        fit: BoxFit.cover,
+        cacheWidth: 96,
+        cacheHeight: 96,
+        filterQuality: FilterQuality.low,
+        gaplessPlayback: true,
+        errorBuilder: (context, error, stackTrace) {
+          return const CircleAvatar(
+            radius: 16,
+            child: Icon(Icons.apps_rounded, size: 16),
+          );
+        },
+      ),
     );
   }
 }

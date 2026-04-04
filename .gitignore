@@ -7,8 +7,10 @@ build/
 android/.gradle/
 android/local.properties
 android/key.properties
+android/release.properties
 android/keystore/*.jks
 android/keystore/*.keystore
+android/ci-release-keystore.jks
 
 # IDE
 .vscode/

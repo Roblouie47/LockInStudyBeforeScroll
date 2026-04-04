@@ -110,6 +110,16 @@ class NativeChannelService {
     return token;
   }
 
+  static Future<Map<String, dynamic>> getMonetizationRuntimeConfig() async {
+    final raw = await _channel.invokeMethod<dynamic>('getMonetizationRuntimeConfig');
+    return Map<String, dynamic>.from((raw as Map?) ?? <String, dynamic>{});
+  }
+
+  static Future<Map<String, dynamic>> getBillingSecurityPosture() async {
+    final raw = await _channel.invokeMethod<dynamic>('getBillingSecurityPosture');
+    return Map<String, dynamic>.from((raw as Map?) ?? <String, dynamic>{});
+  }
+
   static Future<void> syncLockedApps(
     List<String> packageNames, {
     Map<String, Map<String, dynamic>>? configs,

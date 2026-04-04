@@ -37,27 +37,39 @@ class AvailableQuizSetService {
     if (files.isEmpty) {
       return const <AvailableQuizSet>[];
     }
+    final fileNames = files
+        .map((file) => file.fileName.trim())
+        .where((name) => name.isNotEmpty)
+        .toList(growable: false);
+    final questions = await _database.getQuestionsBySourceFiles(fileNames);
+    final questionsBySource = <String, List<QuestionModel>>{};
+    for (final question in questions) {
+      final sourceFile = (question.sourceFile ?? '').trim();
+      if (sourceFile.isEmpty) {
+        continue;
+      }
+      questionsBySource
+          .putIfAbsent(sourceFile, () => <QuestionModel>[])
+          .add(question);
+    }
 
-    final results = await Future.wait(
-      files.map((file) async {
-        final questions = await _database.getQuestionsBySourceFile(
-          file.fileName,
-        );
-        if (questions.isEmpty) {
-          return null;
-        }
+    final results = files.map((file) {
+      final sourceQuestions =
+          questionsBySource[file.fileName.trim()] ?? const <QuestionModel>[];
+      if (sourceQuestions.isEmpty) {
+        return null;
+      }
 
-        final inferredConfig = _configService.inferFromQuestions(questions);
+      final inferredConfig = _configService.inferFromQuestions(sourceQuestions);
 
-        return AvailableQuizSet(
-          file: file,
-          questionCount: questions.length,
-          quizTypes: inferredConfig.quizTypes,
-          questionCountByType: inferredConfig.questionCountByType,
-          difficulty: inferredConfig.difficulty,
-        );
-      }),
-    );
+      return AvailableQuizSet(
+        file: file,
+        questionCount: sourceQuestions.length,
+        quizTypes: inferredConfig.quizTypes,
+        questionCountByType: inferredConfig.questionCountByType,
+        difficulty: inferredConfig.difficulty,
+      );
+    });
 
     final available =
         results.whereType<AvailableQuizSet>().toList(growable: false)

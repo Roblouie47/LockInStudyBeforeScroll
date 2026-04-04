@@ -3,6 +3,7 @@ package com.lockin.app
 import android.content.Intent
 import android.net.Uri
 import android.content.ComponentName
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.PowerManager
@@ -24,11 +25,33 @@ import com.lockin.app.util.nlp.NlpQuestionGenerator
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import java.io.File
+import java.security.MessageDigest
 
 class MainActivity : FlutterActivity() {
     private val channelName = "lockin/native"
     private var pendingLockPayload: Map<String, Any?>? = null
     private val repository by lazy { LockInRepository(this) }
+    private val trustedInstallerPackages = setOf("com.android.vending", "com.google.android.feedback")
+    private val knownHookPackages = listOf(
+        "de.robv.android.xposed.installer",
+        "org.lsposed.manager",
+        "com.saurik.substrate",
+        "com.topjohnwu.magisk",
+        "io.github.vvb2060.magisk",
+        "rikka.sui",
+    )
+    private val rootIndicatorPaths = listOf(
+        "/system/bin/su",
+        "/system/xbin/su",
+        "/sbin/su",
+        "/system/app/Superuser.apk",
+        "/system/bin/.ext/.su",
+        "/system/usr/we-need-root/su",
+        "/system/xbin/mu",
+        "/system/bin/magisk",
+        "/sbin/magisk",
+    )
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -117,6 +140,182 @@ class MainActivity : FlutterActivity() {
             "monitor_start_allowed" to hasAll,
             "force_stop_requires_manual_restart" to true
         )
+    }
+
+    private fun buildMonetizationRuntimeConfig(): Map<String, Any?> {
+        return mapOf(
+            "admobAndroidAppId" to BuildConfig.ADMOB_ANDROID_APP_ID,
+            "rewardedAdUnitId" to BuildConfig.ADMOB_ANDROID_REWARDED_AD_UNIT_ID,
+            "appOpenAdUnitId" to BuildConfig.ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID,
+            "removeAdsProductId" to BuildConfig.REMOVE_ADS_PRODUCT_ID,
+            "billingBackendBaseUrl" to BuildConfig.BILLING_BACKEND_BASE_URL,
+            "billingBackendSigningPublicKeyB64" to BuildConfig.BILLING_BACKEND_SIGNING_PUBLIC_KEY_B64,
+            "billingBackendTlsPins" to BuildConfig.BILLING_BACKEND_TLS_PINS,
+            "playIntegrityCloudProjectNumber" to BuildConfig.PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER,
+            "expectedReleaseSigningCertSha256" to BuildConfig.EXPECTED_RELEASE_SIGNING_CERT_SHA256,
+        )
+    }
+
+    private fun buildBillingSecurityPosture(): Map<String, Any?> {
+        val debuggable =
+            (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        val installerPackage = resolveInstallerPackage()
+        val trustedInstaller = installerPackage != null &&
+            trustedInstallerPackages.contains(installerPackage)
+        val signingDigests = resolveSigningCertificateDigests()
+        val expectedSigningDigest = BuildConfig.EXPECTED_RELEASE_SIGNING_CERT_SHA256
+            .trim()
+            .lowercase()
+        val signingTrusted = expectedSigningDigest.isBlank() ||
+            signingDigests.any { it.equals(expectedSigningDigest, ignoreCase = true) }
+        val adbEnabled = readGlobalSetting(Settings.Global.ADB_ENABLED)
+        val developerOptionsEnabled =
+            readGlobalSetting(Settings.Global.DEVELOPMENT_SETTINGS_ENABLED)
+        val emulatorLikely = isProbablyEmulator()
+        val rootLikely = hasRootIndicators()
+        val hookFrameworkLikely = hasKnownHookPackagesInstalled()
+        val testKeysLikely = (Build.TAGS ?: "").contains("test-keys", ignoreCase = true)
+        val deviceBindingHash = resolveDeviceBindingHash()
+
+        return mapOf(
+            "packageName" to packageName,
+            "installerPackage" to installerPackage,
+            "storeInstallerTrusted" to trustedInstaller,
+            "signingCertSha256" to signingDigests,
+            "signingCertTrusted" to signingTrusted,
+            "appDebuggable" to debuggable,
+            "adbEnabled" to adbEnabled,
+            "developerOptionsEnabled" to developerOptionsEnabled,
+            "emulatorLikely" to emulatorLikely,
+            "rootLikely" to rootLikely,
+            "hookFrameworkLikely" to hookFrameworkLikely,
+            "testKeysLikely" to testKeysLikely,
+            "sdkInt" to Build.VERSION.SDK_INT,
+            "deviceManufacturer" to Build.MANUFACTURER,
+            "deviceModel" to Build.MODEL,
+            "deviceBindingHash" to deviceBindingHash,
+        )
+    }
+
+    private fun resolveDeviceBindingHash(): String {
+        return try {
+            val androidId = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID)
+                ?.trim()
+                ?.lowercase()
+                .orEmpty()
+            if (androidId.isBlank() || androidId == "9774d56d682e549c") {
+                return ""
+            }
+            val material = "${packageName.lowercase()}|$androidId"
+            sha256Hex(material.toByteArray(Charsets.UTF_8))
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun resolveInstallerPackage(): String? {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                packageManager.getInstallSourceInfo(packageName).installingPackageName
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getInstallerPackageName(packageName)
+            }
+        } catch (_: Exception) {
+            null
+        }?.trim()?.takeIf { it.isNotBlank() }
+    }
+
+    private fun resolveSigningCertificateDigests(): List<String> {
+        return try {
+            val packageInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                packageManager.getPackageInfo(
+                    packageName,
+                    PackageManager.GET_SIGNING_CERTIFICATES,
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
+            }
+
+            val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val signingInfo = packageInfo.signingInfo ?: return emptyList()
+                val current = signingInfo.apkContentsSigners?.toList().orEmpty()
+                if (current.isNotEmpty()) current else signingInfo.signingCertificateHistory?.toList().orEmpty()
+            } else {
+                @Suppress("DEPRECATION")
+                packageInfo.signatures?.toList().orEmpty()
+            }
+
+            signatures
+                .mapNotNull { signature ->
+                    val bytes = when (signature) {
+                        is android.content.pm.Signature -> signature.toByteArray()
+                        else -> null
+                    } ?: return@mapNotNull null
+                    sha256Hex(bytes)
+                }
+                .distinct()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        return digest.joinToString(separator = "") { "%02x".format(it) }
+    }
+
+    private fun readGlobalSetting(name: String): Boolean {
+        return try {
+            Settings.Global.getInt(contentResolver, name, 0) == 1
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun isProbablyEmulator(): Boolean {
+        val fingerprint = Build.FINGERPRINT ?: ""
+        val model = Build.MODEL ?: ""
+        val manufacturer = Build.MANUFACTURER ?: ""
+        val brand = Build.BRAND ?: ""
+        val device = Build.DEVICE ?: ""
+        val product = Build.PRODUCT ?: ""
+        return fingerprint.startsWith("generic") ||
+            fingerprint.contains("emulator", ignoreCase = true) ||
+            fingerprint.contains("sdk_gphone", ignoreCase = true) ||
+            model.contains("Emulator", ignoreCase = true) ||
+            model.contains("Android SDK built for", ignoreCase = true) ||
+            manufacturer.contains("Genymotion", ignoreCase = true) ||
+            brand.startsWith("generic") && device.startsWith("generic") ||
+            product.contains("sdk", ignoreCase = true) ||
+            product.contains("simulator", ignoreCase = true)
+    }
+
+    private fun hasRootIndicators(): Boolean {
+        val hasSuPath = rootIndicatorPaths.any { path -> File(path).exists() }
+        if (hasSuPath) {
+            return true
+        }
+
+        return try {
+            Runtime.getRuntime().exec(arrayOf("/system/xbin/which", "su")).inputStream
+                .bufferedReader()
+                .use { reader -> reader.readLine()?.isNotBlank() == true }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun hasKnownHookPackagesInstalled(): Boolean {
+        return knownHookPackages.any { packageName ->
+            try {
+                packageManager.getPackageInfo(packageName, 0)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -232,6 +431,12 @@ class MainActivity : FlutterActivity() {
                                     null,
                                 )
                             }
+                    }
+                    "getMonetizationRuntimeConfig" -> {
+                        result.success(buildMonetizationRuntimeConfig())
+                    }
+                    "getBillingSecurityPosture" -> {
+                        result.success(buildBillingSecurityPosture())
                     }
                     "getMonitoringDiagnostics" -> {
                         result.success(MonitoringDiagnostics.snapshot(this))

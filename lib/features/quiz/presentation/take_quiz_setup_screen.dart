@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../../../core/models/quiz_type.dart';
@@ -27,6 +29,8 @@ class TakeQuizSetupScreen extends StatefulWidget {
 }
 
 class _TakeQuizSetupScreenState extends State<TakeQuizSetupScreen> {
+  static const int _quizSetChunkSize = 8;
+
   final _quizSetService = AvailableQuizSetService();
   final _configLabels = const SourceFileQuizSetConfigService();
 
@@ -36,6 +40,7 @@ class _TakeQuizSetupScreenState extends State<TakeQuizSetupScreen> {
   String? _selectedSetKey;
   Map<QuizType, int> _selectedQuestionCountByType = const <QuizType, int>{};
   PracticeQuizOrderMode _orderMode = PracticeQuizOrderMode.shuffled;
+  int _visibleQuizSetCount = _quizSetChunkSize;
 
   String _quizSetKey(AvailableQuizSet quizSet) {
     final id = quizSet.file.id;
@@ -78,6 +83,9 @@ class _TakeQuizSetupScreenState extends State<TakeQuizSetupScreen> {
     return total.clamp(0, 999);
   }
 
+  List<AvailableQuizSet> get _visibleQuizSets =>
+      _quizSets.take(_visibleQuizSetCount).toList(growable: false);
+
   List<QuizType> get _availableQuizTypes {
     final selectedSet = _selectedSet;
     if (selectedSet == null) {
@@ -90,8 +98,9 @@ class _TakeQuizSetupScreenState extends State<TakeQuizSetupScreen> {
 
   void _selectQuizSet(AvailableQuizSet quizSet) {
     final nextCounts = <QuizType, int>{
-      for (final type
-          in studyQuizTypes().where((type) => quizSet.countForType(type) > 0))
+      for (final type in studyQuizTypes().where(
+        (type) => quizSet.countForType(type) > 0,
+      ))
         type: quizSet.countForType(type),
     };
     setState(() {
@@ -139,6 +148,22 @@ class _TakeQuizSetupScreenState extends State<TakeQuizSetupScreen> {
     });
   }
 
+  bool _maybeLoadMoreQuizSets(ScrollNotification notification) {
+    if (_loading || _visibleQuizSetCount >= _quizSets.length) {
+      return false;
+    }
+    if (notification.metrics.extentAfter > 420) {
+      return false;
+    }
+    setState(() {
+      _visibleQuizSetCount = math.min(
+        _visibleQuizSetCount + _quizSetChunkSize,
+        _quizSets.length,
+      );
+    });
+    return false;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -160,6 +185,7 @@ class _TakeQuizSetupScreenState extends State<TakeQuizSetupScreen> {
       final initialSelectedSet = quizSets.isEmpty ? null : quizSets.first;
       setState(() {
         _quizSets = quizSets;
+        _visibleQuizSetCount = math.min(quizSets.length, _quizSetChunkSize);
         _selectedSetKey = initialSelectedSet == null
             ? null
             : _quizSetKey(initialSelectedSet);
@@ -242,160 +268,164 @@ class _TakeQuizSetupScreenState extends State<TakeQuizSetupScreen> {
       body: SafeArea(
         child: RefreshIndicator(
           onRefresh: _loadQuizSets,
-          child: ListView(
-            padding: EdgeInsets.zero,
-            children: [
-              AppPageFrame(
-                padding: EdgeInsets.fromLTRB(
-                  AppLayoutTokens.pageHorizontalPaddingForWidth(screenWidth),
-                  AppLayoutTokens.pageVerticalPaddingForWidth(screenWidth),
-                  AppLayoutTokens.pageHorizontalPaddingForWidth(screenWidth),
-                  AppLayoutTokens.pageVerticalPaddingForWidth(screenWidth) + 4,
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    AppSectionCard(
-                      accentColor: theme.colorScheme.primary,
-                      child: AppSectionHeader(
-                        eyebrow: 'Practice',
-                        title: 'Choose a saved quiz set',
-                        description:
-                            'Pick a set, tune counts by type, and start.',
-                        icon: Icons.play_circle_outline_rounded,
-                        accentColor: theme.colorScheme.primary,
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    if (_loading)
-                      const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 48),
-                        child: Center(child: CircularProgressIndicator()),
-                      )
-                    else if (_errorMessage != null)
-                      _TakeQuizEmptyState(
-                        icon: Icons.error_outline_rounded,
-                        title: 'Unable to load quiz sets',
-                        message: _errorMessage!,
-                        actionLabel: 'Try again',
-                        onPressed: _loadQuizSets,
-                      )
-                    else if (_quizSets.isEmpty)
-                      _TakeQuizEmptyState(
-                        icon: Icons.quiz_outlined,
-                        title: 'No quiz sets yet',
-                        message: 'Create a quiz set in Upload first.',
-                        actionLabel: 'Refresh',
-                        onPressed: _loadQuizSets,
-                      )
-                    else ...[
+          child: NotificationListener<ScrollNotification>(
+            onNotification: _maybeLoadMoreQuizSets,
+            child: ListView(
+              padding: EdgeInsets.zero,
+              children: [
+                AppPageFrame(
+                  padding: EdgeInsets.fromLTRB(
+                    AppLayoutTokens.pageHorizontalPaddingForWidth(screenWidth),
+                    AppLayoutTokens.pageVerticalPaddingForWidth(screenWidth),
+                    AppLayoutTokens.pageHorizontalPaddingForWidth(screenWidth),
+                    AppLayoutTokens.pageVerticalPaddingForWidth(screenWidth) +
+                        4,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
                       AppSectionCard(
                         accentColor: theme.colorScheme.primary,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Quiz set',
-                              style: theme.textTheme.titleMedium,
-                            ),
-                            const SizedBox(height: 14),
-                            ..._quizSets.map(_buildQuizSetCard),
-                          ],
+                        child: AppSectionHeader(
+                          eyebrow: 'Practice',
+                          title: 'Choose a saved quiz set',
+                          description:
+                              'Pick a set, tune counts by type, and start.',
+                          icon: Icons.play_circle_outline_rounded,
+                          accentColor: theme.colorScheme.primary,
                         ),
                       ),
                       const SizedBox(height: 16),
-                      AppSectionCard(
-                        accentColor: theme.colorScheme.secondary,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Quiz types',
-                              style: theme.textTheme.titleMedium,
-                            ),
-                            const SizedBox(height: 14),
-                            _buildQuizTypeSelectionCard(),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                      AppSectionCard(
-                        accentColor: theme.colorScheme.secondary,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Session summary',
-                              style: theme.textTheme.titleMedium,
-                            ),
-                            const SizedBox(height: 14),
-                            _buildItemCountCard(),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                      AppSectionCard(
-                        accentColor: theme.colorScheme.tertiary,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Question order',
-                              style: theme.textTheme.titleMedium,
-                            ),
-                            const SizedBox(height: 14),
-                            Wrap(
-                              spacing: 12,
-                              runSpacing: 12,
-                              children: [
-                                _OrderModeChip(
-                                  label: 'Random / Shuffled',
-                                  icon: Icons.shuffle_rounded,
-                                  selected:
-                                      _orderMode ==
-                                      PracticeQuizOrderMode.shuffled,
-                                  onTap: () => setState(
-                                    () => _orderMode =
-                                        PracticeQuizOrderMode.shuffled,
-                                  ),
-                                ),
-                                _OrderModeChip(
-                                  label: 'In Order',
-                                  icon: Icons.format_list_numbered_rounded,
-                                  selected:
-                                      _orderMode ==
-                                      PracticeQuizOrderMode.inOrder,
-                                  onTap: () => setState(
-                                    () => _orderMode =
-                                        PracticeQuizOrderMode.inOrder,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 20),
-                      FilledButton.icon(
-                        onPressed:
-                            _selectedSet == null ||
-                                _selectedItemCount <= 0 ||
-                                _selectedQuizTypes.isEmpty
-                            ? null
-                            : _startQuiz,
-                        icon: const Icon(Icons.play_circle_fill_rounded),
-                        label: const Text('Start Quiz'),
-                        style: FilledButton.styleFrom(
-                          minimumSize: const Size.fromHeight(
-                            AppLayoutTokens.buttonHeight,
+                      if (_loading)
+                        const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 48),
+                          child: Center(child: CircularProgressIndicator()),
+                        )
+                      else if (_errorMessage != null)
+                        _TakeQuizEmptyState(
+                          icon: Icons.error_outline_rounded,
+                          title: 'Unable to load quiz sets',
+                          message: _errorMessage!,
+                          actionLabel: 'Try again',
+                          onPressed: _loadQuizSets,
+                        )
+                      else if (_quizSets.isEmpty)
+                        _TakeQuizEmptyState(
+                          icon: Icons.quiz_outlined,
+                          title: 'No quiz sets yet',
+                          message: 'Create a quiz set in Upload first.',
+                          actionLabel: 'Refresh',
+                          onPressed: _loadQuizSets,
+                        )
+                      else ...[
+                        AppSectionCard(
+                          accentColor: theme.colorScheme.primary,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Quiz set',
+                                style: theme.textTheme.titleMedium,
+                              ),
+                              const SizedBox(height: 14),
+                              ..._visibleQuizSets.map(_buildQuizSetCard),
+                            ],
                           ),
                         ),
-                      ),
+                        const SizedBox(height: 16),
+                        AppSectionCard(
+                          accentColor: theme.colorScheme.secondary,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Quiz types',
+                                style: theme.textTheme.titleMedium,
+                              ),
+                              const SizedBox(height: 14),
+                              _buildQuizTypeSelectionCard(),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        AppSectionCard(
+                          accentColor: theme.colorScheme.secondary,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Session summary',
+                                style: theme.textTheme.titleMedium,
+                              ),
+                              const SizedBox(height: 14),
+                              _buildItemCountCard(),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        AppSectionCard(
+                          accentColor: theme.colorScheme.tertiary,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Question order',
+                                style: theme.textTheme.titleMedium,
+                              ),
+                              const SizedBox(height: 14),
+                              Wrap(
+                                spacing: 12,
+                                runSpacing: 12,
+                                children: [
+                                  _OrderModeChip(
+                                    label: 'Random / Shuffled',
+                                    icon: Icons.shuffle_rounded,
+                                    selected:
+                                        _orderMode ==
+                                        PracticeQuizOrderMode.shuffled,
+                                    onTap: () => setState(
+                                      () => _orderMode =
+                                          PracticeQuizOrderMode.shuffled,
+                                    ),
+                                  ),
+                                  _OrderModeChip(
+                                    label: 'In Order',
+                                    icon: Icons.format_list_numbered_rounded,
+                                    selected:
+                                        _orderMode ==
+                                        PracticeQuizOrderMode.inOrder,
+                                    onTap: () => setState(
+                                      () => _orderMode =
+                                          PracticeQuizOrderMode.inOrder,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 20),
+                        FilledButton.icon(
+                          onPressed:
+                              _selectedSet == null ||
+                                  _selectedItemCount <= 0 ||
+                                  _selectedQuizTypes.isEmpty
+                              ? null
+                              : _startQuiz,
+                          icon: const Icon(Icons.play_circle_fill_rounded),
+                          label: const Text('Start Quiz'),
+                          style: FilledButton.styleFrom(
+                            minimumSize: const Size.fromHeight(
+                              AppLayoutTokens.buttonHeight,
+                            ),
+                          ),
+                        ),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -491,7 +521,7 @@ class _TakeQuizSetupScreenState extends State<TakeQuizSetupScreen> {
           borderRadius: BorderRadius.circular(24),
           border: Border.all(color: theme.colorScheme.outlineVariant),
         ),
-      child: Text(
+        child: Text(
           'Select a quiz set to review the total questions for this session.',
           style: theme.textTheme.bodyMedium?.copyWith(
             color: theme.colorScheme.onSurfaceVariant,
@@ -508,7 +538,7 @@ class _TakeQuizSetupScreenState extends State<TakeQuizSetupScreen> {
           borderRadius: BorderRadius.circular(24),
           border: Border.all(color: theme.colorScheme.outlineVariant),
         ),
-      child: Text(
+        child: Text(
           'Use the plus and minus buttons above to choose at least one quiz item.',
           style: theme.textTheme.bodyMedium?.copyWith(
             color: theme.colorScheme.onSurfaceVariant,
@@ -640,10 +670,14 @@ class _TakeQuizSetupScreenState extends State<TakeQuizSetupScreen> {
                 type: type,
                 availableCount: selectedSet.countForType(type),
                 selectedCount: _selectedQuestionCountByType[type] ?? 0,
-                onDecrease: () =>
-                    _setQuizTypeCount(type, (_selectedQuestionCountByType[type] ?? 0) - 1),
-                onIncrease: () =>
-                    _setQuizTypeCount(type, (_selectedQuestionCountByType[type] ?? 0) + 1),
+                onDecrease: () => _setQuizTypeCount(
+                  type,
+                  (_selectedQuestionCountByType[type] ?? 0) - 1,
+                ),
+                onIncrease: () => _setQuizTypeCount(
+                  type,
+                  (_selectedQuestionCountByType[type] ?? 0) + 1,
+                ),
               ),
             ),
           ),

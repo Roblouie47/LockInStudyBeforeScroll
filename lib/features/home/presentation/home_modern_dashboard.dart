@@ -56,6 +56,8 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   int _monitoringTransitionToken = 0;
   bool _isActiveTab = true;
   bool _isAppResumed = true;
+  bool _supportSheetOpen = false;
+  bool _issueReportSheetOpen = false;
 
   static const Map<String, String> _permissionTitles = {
     'usageStats': 'Usage Access',
@@ -85,7 +87,12 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     _isActiveTab = widget.activeTabIndexListenable.value == 0;
     widget.activeTabIndexListenable.addListener(_handleActiveTabChanged);
     LaunchMetricsService.markAppOpened();
-    _refreshDashboard(refreshDiagnostics: true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) {
+        return;
+      }
+      _refreshDashboard(refreshDiagnostics: true);
+    });
   }
 
   @override
@@ -282,57 +289,71 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   }
 
   Future<void> _openSupportCenter() async {
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (context) {
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
-            child: SingleChildScrollView(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Support',
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                  const SizedBox(height: 8),
-                  Text('Email: ${QuizActionAdService.supportEmail}'),
-                  Text(QuizActionAdService.supportResponseSla),
-                  const SizedBox(height: 12),
-                  FilledButton.icon(
-                    onPressed: _openIssueReportForm,
-                    icon: const Icon(Icons.bug_report_rounded),
-                    label: const Text('Report issue'),
-                  ),
-                ],
+    if (_supportSheetOpen) {
+      return;
+    }
+    _supportSheetOpen = true;
+    try {
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        builder: (context) {
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Support',
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                    const SizedBox(height: 8),
+                    Text('Email: ${QuizActionAdService.supportEmail}'),
+                    Text(QuizActionAdService.supportResponseSla),
+                    const SizedBox(height: 12),
+                    FilledButton.icon(
+                      onPressed: _openIssueReportForm,
+                      icon: const Icon(Icons.bug_report_rounded),
+                      label: const Text('Report issue'),
+                    ),
+                  ],
+                ),
               ),
             ),
-          ),
-        );
-      },
-    );
+          );
+        },
+      );
+    } finally {
+      _supportSheetOpen = false;
+    }
   }
 
   Future<void> _openIssueReportForm() async {
+    if (_issueReportSheetOpen) {
+      return;
+    }
+    _issueReportSheetOpen = true;
     final titleController = TextEditingController();
     final descriptionController = TextEditingController();
     String? screenshotPath;
     bool includeDebugReport = false;
     bool submitting = false;
     String? formError;
+    DateTime? lastSubmitAttemptAt;
 
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(_cardRadius)),
-      ),
-      builder: (context) {
-        final theme = Theme.of(context);
-        return StatefulBuilder(
-          builder: (context, setSheetState) {
+    try {
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(_cardRadius)),
+        ),
+        builder: (context) {
+          final theme = Theme.of(context);
+          return StatefulBuilder(
+            builder: (context, setSheetState) {
             Future<void> pickScreenshot() async {
               final picked = await FilePicker.platform.pickFiles(
                 type: FileType.custom,
@@ -347,6 +368,17 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
             }
 
             Future<void> submit() async {
+              if (submitting) {
+                return;
+              }
+              final now = DateTime.now();
+              if (lastSubmitAttemptAt != null &&
+                  now.difference(lastSubmitAttemptAt!) <
+                      const Duration(milliseconds: 800)) {
+                return;
+              }
+              lastSubmitAttemptAt = now;
+
               final title = titleController.text.trim();
               final description = descriptionController.text.trim();
               if (title.isEmpty || description.isEmpty) {
@@ -380,6 +412,11 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                     content: Text('Your issue has been reported successfully.'),
                   ),
                 );
+              } on IssueReportRateLimitException catch (error) {
+                setSheetState(() {
+                  submitting = false;
+                  formError = error.message;
+                });
               } catch (_) {
                 setSheetState(() {
                   submitting = false;
@@ -389,117 +426,119 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
               }
             }
 
-            return SafeArea(
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(
-                  16,
-                  14,
-                  16,
-                  16 + MediaQuery.of(context).viewInsets.bottom,
-                ),
-                child: ListView(
-                  shrinkWrap: true,
-                  children: [
-                    Text('Report Issue', style: theme.textTheme.titleLarge),
-                    const SizedBox(height: 8),
-                    Text(
-                      'Reports are sent to ${IssueReportService.targetEmail}.',
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: titleController,
-                      decoration: const InputDecoration(
-                        labelText: 'Issue title',
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: descriptionController,
-                      minLines: 4,
-                      maxLines: 6,
-                      decoration: const InputDecoration(
-                        labelText: 'Describe the issue',
-                        hintText:
-                            'What happened? What did you expect? Steps to reproduce.',
-                        border: OutlineInputBorder(),
-                        alignLabelWithHint: true,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        OutlinedButton.icon(
-                          onPressed: submitting ? null : pickScreenshot,
-                          icon: const Icon(Icons.attachment_rounded),
-                          label: Text(
-                            screenshotPath == null
-                                ? 'Attach screenshot (optional)'
-                                : 'Screenshot attached',
-                          ),
-                        ),
-                        if (screenshotPath != null)
-                          TextButton(
-                            onPressed: submitting
-                                ? null
-                                : () => setSheetState(
-                                    () => screenshotPath = null,
-                                  ),
-                            child: const Text('Remove attachment'),
-                          ),
-                      ],
-                    ),
-                    ExpansionTile(
-                      tilePadding: EdgeInsets.zero,
-                      childrenPadding: EdgeInsets.zero,
-                      title: const Text('Advanced options'),
-                      subtitle: const Text(
-                        'Enable only when support asks for diagnostics.',
-                      ),
-                      children: [
-                        CheckboxListTile.adaptive(
-                          contentPadding: EdgeInsets.zero,
-                          value: includeDebugReport,
-                          onChanged: submitting
-                              ? null
-                              : (value) => setSheetState(
-                                  () => includeDebugReport = value ?? false,
-                                ),
-                          title: const Text('Include debug report'),
-                          subtitle: const Text(
-                            'Adds internal diagnostics only when you request it.',
-                          ),
-                        ),
-                      ],
-                    ),
-                    if (formError != null) ...[
+              return SafeArea(
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    14,
+                    16,
+                    16 + MediaQuery.of(context).viewInsets.bottom,
+                  ),
+                  child: ListView(
+                    shrinkWrap: true,
+                    children: [
+                      Text('Report Issue', style: theme.textTheme.titleLarge),
                       const SizedBox(height: 8),
                       Text(
-                        formError!,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: theme.colorScheme.error,
+                        'Reports are sent to ${IssueReportService.targetEmail}.',
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: titleController,
+                        decoration: const InputDecoration(
+                          labelText: 'Issue title',
+                          border: OutlineInputBorder(),
                         ),
                       ),
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: descriptionController,
+                        minLines: 4,
+                        maxLines: 6,
+                        decoration: const InputDecoration(
+                          labelText: 'Describe the issue',
+                          hintText:
+                              'What happened? What did you expect? Steps to reproduce.',
+                          border: OutlineInputBorder(),
+                          alignLabelWithHint: true,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          OutlinedButton.icon(
+                            onPressed: submitting ? null : pickScreenshot,
+                            icon: const Icon(Icons.attachment_rounded),
+                            label: Text(
+                              screenshotPath == null
+                                  ? 'Attach screenshot (optional)'
+                                  : 'Screenshot attached',
+                            ),
+                          ),
+                          if (screenshotPath != null)
+                            TextButton(
+                              onPressed: submitting
+                                  ? null
+                                  : () => setSheetState(
+                                      () => screenshotPath = null,
+                                    ),
+                              child: const Text('Remove attachment'),
+                            ),
+                        ],
+                      ),
+                      ExpansionTile(
+                        tilePadding: EdgeInsets.zero,
+                        childrenPadding: EdgeInsets.zero,
+                        title: const Text('Advanced options'),
+                        subtitle: const Text(
+                          'Enable only when support asks for diagnostics.',
+                        ),
+                        children: [
+                          CheckboxListTile.adaptive(
+                            contentPadding: EdgeInsets.zero,
+                            value: includeDebugReport,
+                            onChanged: submitting
+                                ? null
+                                : (value) => setSheetState(
+                                    () => includeDebugReport = value ?? false,
+                                  ),
+                            title: const Text('Include debug report'),
+                            subtitle: const Text(
+                              'Adds internal diagnostics only when you request it.',
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (formError != null) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          formError!,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: theme.colorScheme.error,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 12),
+                      FilledButton.icon(
+                        onPressed: submitting ? null : submit,
+                        icon: const Icon(Icons.send_rounded),
+                        label: Text(submitting ? 'Sending...' : 'Report issue'),
+                      ),
                     ],
-                    const SizedBox(height: 12),
-                    FilledButton.icon(
-                      onPressed: submitting ? null : submit,
-                      icon: const Icon(Icons.send_rounded),
-                      label: Text(submitting ? 'Sending...' : 'Report issue'),
-                    ),
-                  ],
+                  ),
                 ),
-              ),
-            );
-          },
-        );
-      },
-    );
-
-    titleController.dispose();
-    descriptionController.dispose();
+              );
+            },
+          );
+        },
+      );
+    } finally {
+      titleController.dispose();
+      descriptionController.dispose();
+      _issueReportSheetOpen = false;
+    }
   }
 
   Future<void> _loadPermissions() async {
@@ -629,70 +668,13 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
       if (!context.mounted || transitionToken != _monitoringTransitionToken) {
         return;
       }
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Starting protection...')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Starting protection...')));
 
-      final runningConfirmed = await _waitForMonitoringRunningState(
-        targetRunning: true,
-        maxAttempts: 45,
-        retryDelay: const Duration(milliseconds: 200),
-        requireHealthy: false,
-        applyIntermediateState: true,
-        allowBackgroundDuringWait: true,
-      );
-
-      if (!context.mounted || transitionToken != _monitoringTransitionToken) {
-        return;
-      }
-
-      if (!runningConfirmed) {
-        try {
-          await NativeChannelService.stopMonitoring();
-          await _waitForMonitoringRunningState(
-            targetRunning: false,
-            maxAttempts: 10,
-            retryDelay: const Duration(milliseconds: 200),
-            applyIntermediateState: true,
-          );
-        } catch (_) {
-          // Keep feedback stable even if rollback cannot be confirmed.
-        }
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text(
-                'Protection could not be activated. Please try again.',
-              ),
-            ),
-          );
-        }
-        return;
-      }
-
-      // Service is running on first tap. Continue with health confirmation
-      // without forcing a second tap if heartbeat arrives later.
-      if (_isProtectionActive) {
-        await _sampleVitalsNow();
-        if (context.mounted && transitionToken == _monitoringTransitionToken) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Protection is now active.')),
-          );
-        }
-        return;
-      }
-
-      if (context.mounted && transitionToken == _monitoringTransitionToken) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Protection is starting. Final health check is in progress.',
-            ),
-          ),
-        );
-      }
-
-      unawaited(_completeProtectionStartupHealthCheck(transitionToken));
+      // Keep the first tap as the single source of truth while Android brings
+      // the foreground service and heartbeat online.
+      await _completeProtectionStartupHealthCheck(transitionToken);
     } on PlatformException catch (e) {
       if (!context.mounted) {
         return;
@@ -714,8 +696,10 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     }
   }
 
-  Future<void> _completeProtectionStartupHealthCheck(int transitionToken) async {
-    final activated = await _waitForMonitoringRunningState(
+  Future<void> _completeProtectionStartupHealthCheck(
+    int transitionToken,
+  ) async {
+    var activated = await _waitForMonitoringRunningState(
       targetRunning: true,
       maxAttempts: 120,
       retryDelay: const Duration(milliseconds: 250),
@@ -726,6 +710,55 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
 
     if (!mounted || transitionToken != _monitoringTransitionToken) {
       return;
+    }
+
+    if (!activated) {
+      await _loadMonitoringHealth();
+      if (!mounted || transitionToken != _monitoringTransitionToken) {
+        return;
+      }
+
+      // Some devices report running before the first heartbeat is visible.
+      if (_isProtectionRunning && !_isProtectionActive) {
+        activated = await _waitForMonitoringRunningState(
+          targetRunning: true,
+          maxAttempts: 40,
+          retryDelay: const Duration(milliseconds: 250),
+          requireHealthy: true,
+          applyIntermediateState: true,
+          allowBackgroundDuringWait: true,
+        );
+      }
+    }
+
+    if (!activated) {
+      await _loadMonitoringHealth();
+      if (!mounted || transitionToken != _monitoringTransitionToken) {
+        return;
+      }
+
+      // If startup command did not latch, retry internally so one tap still
+      // drives a full activation attempt.
+      if (!_isProtectionRunning) {
+        try {
+          await NativeChannelService.startMonitoring();
+        } catch (_) {
+          // Fall through to failure handling below.
+        }
+
+        if (!mounted || transitionToken != _monitoringTransitionToken) {
+          return;
+        }
+
+        activated = await _waitForMonitoringRunningState(
+          targetRunning: true,
+          maxAttempts: 40,
+          retryDelay: const Duration(milliseconds: 250),
+          requireHealthy: true,
+          applyIntermediateState: true,
+          allowBackgroundDuringWait: true,
+        );
+      }
     }
 
     if (activated) {
@@ -744,15 +777,30 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
       return;
     }
 
-    if (_isProtectionRunning && !_isProtectionActive) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Protection is still starting. Keep this screen open for a moment.',
-          ),
-        ),
+    if (_isProtectionRunning) {
+      try {
+        await NativeChannelService.stopMonitoring();
+      } catch (_) {
+        // Keep failure feedback deterministic even if rollback stop fails.
+      }
+      if (!mounted || transitionToken != _monitoringTransitionToken) {
+        return;
+      }
+      await _waitForMonitoringRunningState(
+        targetRunning: false,
+        maxAttempts: 20,
+        retryDelay: const Duration(milliseconds: 200),
+        requireHealthy: false,
+        applyIntermediateState: true,
+        allowBackgroundDuringWait: true,
       );
-      return;
+      if (!mounted || transitionToken != _monitoringTransitionToken) {
+        return;
+      }
+      await _loadMonitoringHealth();
+      if (!mounted || transitionToken != _monitoringTransitionToken) {
+        return;
+      }
     }
 
     ScaffoldMessenger.of(context).showSnackBar(
@@ -918,7 +966,8 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     final bool canToggle = !_startingMonitor;
     final bool isRunning = _isProtectionRunning;
     final bool isProtected = _isProtectionActive;
-    final bool isTransitioning = _startingMonitor || (isRunning && !isProtected);
+    final bool isTransitioning =
+        _startingMonitor || (isRunning && !isProtected);
     final Color stateAccent = isTransitioning
         ? AppTheme.infoColor
         : (isProtected ? AppTheme.successColor : AppTheme.highlightColor);
@@ -934,9 +983,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
       metrics: [
         AppHeroMetric(
           label: 'Protection',
-          value: isProtected
-              ? 'Enabled'
-              : (isRunning ? 'Starting' : 'Off'),
+          value: isProtected ? 'Enabled' : (isRunning ? 'Starting' : 'Off'),
           icon: Icons.verified_user_rounded,
           color: stateAccent,
         ),
@@ -958,7 +1005,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
       primaryAction: FilledButton.icon(
         onPressed: canToggle
             ? () {
-                if (isRunning) {
+                if (isProtected) {
                   _stopMonitoring();
                 } else {
                   _startMonitoring();
@@ -979,10 +1026,12 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
         ),
         label: Text(
           _startingMonitor
-            ? (_startingTargetRunning ? 'Starting...' : 'Stopping...')
+              ? (_startingTargetRunning ? 'Starting...' : 'Stopping...')
               : (isProtected
                     ? 'Protection on'
-                    : (isRunning ? 'Starting protection...' : 'Start protection')),
+                    : (isRunning
+                          ? 'Starting protection...'
+                          : 'Start protection')),
         ),
       ),
       secondaryAction: ConstrainedBox(
@@ -1080,7 +1129,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   // ignore: unused_element
   Widget _buildActionCard(ThemeData theme) {
     final bool canToggle = !_startingMonitor;
-    final bool isProtected = _isProtectionRunning;
+    final bool isProtected = _isProtectionActive;
     final Color stateAccent = _startingMonitor
         ? AppTheme.infoColor
         : (isProtected ? AppTheme.successColor : AppTheme.highlightColor);

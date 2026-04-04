@@ -13,6 +13,21 @@ subprojects {
     project.evaluationDependsOn(":app")
 }
 
+// Keep app-level shrinking enabled while preventing plugin/library variants from
+// being independently minified into empty runtime jars.
+subprojects { subproject ->
+    subproject.plugins.withId("com.android.library") {
+        def androidExt = subproject.extensions.findByName("android")
+        if (androidExt != null && androidExt.hasProperty("buildTypes")) {
+            androidExt.buildTypes.configureEach { buildType ->
+                if (buildType.hasProperty("minifyEnabled")) {
+                    buildType.minifyEnabled = false
+                }
+            }
+        }
+    }
+}
+
 tasks.register("clean", Delete) {
     delete rootProject.buildDir
 }

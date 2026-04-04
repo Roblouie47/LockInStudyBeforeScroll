@@ -1,5 +1,6 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:lockin_study_before_scroll/core/services/app_launch_session_service.dart';
 import 'package:lockin_study_before_scroll/core/services/app_open_ad_service.dart';
@@ -8,11 +9,16 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() {
+    SharedPreferences.setMockInitialValues({});
     AppLaunchSessionService.resetForTesting();
     AppOpenAdService.resetForTesting();
+    AppOpenAdService.debugSetEntitlementAccessOverride(({
+      required bool forceRefresh,
+    }) async => false);
   });
 
   tearDown(() {
+    SharedPreferences.setMockInitialValues({});
     AppLaunchSessionService.resetForTesting();
     AppOpenAdService.resetForTesting();
   });
@@ -71,5 +77,23 @@ void main() {
     expect(firstResult, isTrue);
     expect(secondResult, isTrue, reason: 'A true relaunch must allow a new app-open ad.');
     expect(showCalls, 2);
+  });
+
+  test('remove ads entitlement skips app-open ad display', () async {
+    var showCalls = 0;
+    AppOpenAdService.debugSetShowColdStartAdOverride(() async {
+      showCalls += 1;
+      return true;
+    });
+    AppOpenAdService.debugSetEntitlementAccessOverride(({
+      required bool forceRefresh,
+    }) async => true);
+
+    final result = await AppOpenAdService.showOnColdStartIfEligible(
+      explanationLeadIn: Duration.zero,
+    );
+
+    expect(result, isFalse);
+    expect(showCalls, 0);
   });
 }

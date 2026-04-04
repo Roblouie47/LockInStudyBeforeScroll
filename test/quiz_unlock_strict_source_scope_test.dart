@@ -86,6 +86,55 @@ void main() {
         equals(<String>{'set_a.txt', 'set_b.txt'}),
       );
       expect(find.textContaining('Question 1/2'), findsOneWidget);
+      expect(find.textContaining('Difficulty:'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'unlock by studying config removes quiz setup difficulty controls and keeps the remaining settings visible',
+    (tester) async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'getStudyFiles':
+                return <Map<String, Object?>>[
+                  _studyFileRow(id: 1, name: 'set_a.txt'),
+                  _studyFileRow(id: 2, name: 'set_b.txt'),
+                ];
+              case 'getQuestionsBySourceFile':
+                return <Map<String, Object?>>[];
+              case 'recordQuizSessionDuration':
+                return null;
+              default:
+                return null;
+            }
+          });
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: QuizUnlockScreen(
+            packageName: packageName,
+            shuffleQuestions: false,
+          ),
+        ),
+      );
+
+      await tester.pumpAndSettle();
+
+      expect(find.text('Unlock by Studying'), findsOneWidget);
+      expect(find.text('Quiz Setup'), findsNothing);
+      expect(find.textContaining('Adaptive suggestion:'), findsNothing);
+      expect(find.widgetWithText(ChoiceChip, 'Easy'), findsNothing);
+      expect(find.widgetWithText(ChoiceChip, 'Medium'), findsNothing);
+      expect(find.widgetWithText(ChoiceChip, 'Hard'), findsNothing);
+      expect(find.widgetWithText(ChoiceChip, 'Exact'), findsNothing);
+
+      expect(find.text('Quiz types (single or mixed)'), findsOneWidget);
+      expect(find.text('Spaced repetition mode'), findsOneWidget);
+      expect(find.text('Weak-topic focus'), findsOneWidget);
+      expect(find.text('Source file'), findsOneWidget);
+      expect(find.text('Re-lock interval (minutes)'), findsOneWidget);
+      expect(find.text('Custom interval (1-240)'), findsOneWidget);
     },
   );
 }

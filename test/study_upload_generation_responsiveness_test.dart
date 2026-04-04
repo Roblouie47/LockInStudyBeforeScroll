@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:lockin_study_before_scroll/core/services/quiz_action_ad_service.dart';
 import 'package:lockin_study_before_scroll/core/services/quiz_generation_mode_service.dart';
+import 'package:lockin_study_before_scroll/features/upload/presentation/smart_quiz_preview_screen.dart';
 import 'package:lockin_study_before_scroll/features/upload/presentation/study_upload_screen.dart';
 
 void main() {
@@ -154,7 +155,9 @@ Noise disrupts message delivery.
     await tester.pumpAndSettle();
 
     expect(find.text('Use these quiz items'), findsOneWidget);
-    await tester.tap(find.widgetWithText(FilledButton, 'Use these quiz items'));
+    final useItemsFinder = find.text('Use these quiz items').hitTestable();
+    expect(useItemsFinder, findsOneWidget);
+    await tester.tap(useItemsFinder);
     await tester.pumpAndSettle();
 
     final generateFinder = find.widgetWithText(
@@ -330,9 +333,11 @@ Noise disrupts message delivery.
       await tester.pumpAndSettle();
 
       expect(find.text('Use these quiz items'), findsOneWidget);
-      await tester.tap(
-        find.widgetWithText(FilledButton, 'Use these quiz items'),
-      );
+      final staleUseItemsFinder = find.text(
+        'Use these quiz items',
+      ).hitTestable();
+      expect(staleUseItemsFinder, findsOneWidget);
+      await tester.tap(staleUseItemsFinder);
       await tester.pumpAndSettle();
 
       final generateFinder = find.widgetWithText(
@@ -494,19 +499,151 @@ Noise disrupts message delivery.
     editButtons.first.onPressed!.call();
     await tester.pumpAndSettle();
 
-    final questionField = find.widgetWithText(TextField, 'Question');
-    expect(questionField, findsOneWidget);
-    await tester.enterText(questionField, editedQuestion);
+    final editSheetFinder = find.byType(BottomSheet);
+    expect(editSheetFinder, findsOneWidget);
+
+    final questionField = find.descendant(
+      of: editSheetFinder,
+      matching: find.widgetWithText(TextField, 'Question'),
+    );
+    final statementField = find.descendant(
+      of: editSheetFinder,
+      matching: find.widgetWithText(TextField, 'Statement'),
+    );
+    if (questionField.evaluate().isNotEmpty) {
+      await tester.enterText(questionField, editedQuestion);
+    } else if (statementField.evaluate().isNotEmpty) {
+      await tester.enterText(statementField, editedQuestion);
+    }
+
+    final acceptedAnswersField = find.descendant(
+      of: editSheetFinder,
+      matching: find.widgetWithText(TextField, 'Accepted answers'),
+    );
+    if (acceptedAnswersField.evaluate().isNotEmpty) {
+      if (questionField.evaluate().isNotEmpty) {
+        await tester.enterText(questionField, '$editedQuestion _____');
+      }
+      await tester.enterText(acceptedAnswersField, 'receiver');
+    }
+
+    final referenceAnswerField = find.descendant(
+      of: editSheetFinder,
+      matching: find.widgetWithText(TextField, 'Reference answer'),
+    );
+    if (referenceAnswerField.evaluate().isNotEmpty) {
+      await tester.enterText(
+        referenceAnswerField,
+        'The receiver gets the message from the sender.',
+      );
+    }
+
+    final frontField = find.descendant(
+      of: editSheetFinder,
+      matching: find.widgetWithText(TextField, 'Front'),
+    );
+    if (frontField.evaluate().isNotEmpty) {
+      await tester.enterText(frontField, editedQuestion);
+    }
+
+    final backField = find.descendant(
+      of: editSheetFinder,
+      matching: find.widgetWithText(TextField, 'Back'),
+    );
+    if (backField.evaluate().isNotEmpty) {
+      await tester.enterText(backField, 'Receiver');
+    }
+
+    for (final entry in <String, String>{
+      'Choice A': 'Sender',
+      'Choice B': 'Receiver',
+      'Choice C': 'Message',
+      'Choice D': 'Feedback',
+    }.entries) {
+      final choiceField = find.descendant(
+        of: editSheetFinder,
+        matching: find.widgetWithText(TextField, entry.key),
+      );
+      if (choiceField.evaluate().isNotEmpty) {
+        await tester.enterText(choiceField, entry.value);
+      }
+    }
+
+    for (var pairIndex = 1; pairIndex <= 3; pairIndex++) {
+      final leftField = find.descendant(
+        of: editSheetFinder,
+        matching: find.widgetWithText(TextField, 'Left $pairIndex'),
+      );
+      final rightField = find.descendant(
+        of: editSheetFinder,
+        matching: find.widgetWithText(TextField, 'Right $pairIndex'),
+      );
+      if (leftField.evaluate().isNotEmpty) {
+        await tester.enterText(leftField, 'Left $pairIndex');
+      }
+      if (rightField.evaluate().isNotEmpty) {
+        await tester.enterText(rightField, 'Right $pairIndex');
+      }
+    }
+
+    final checkboxFinders = find.descendant(
+      of: editSheetFinder,
+      matching: find.byType(Checkbox),
+    );
+    if (checkboxFinders.evaluate().isNotEmpty) {
+      var selectedCount = 0;
+      final checkboxCount = checkboxFinders.evaluate().length;
+      for (var index = 0; index < checkboxCount; index++) {
+        final checkbox = tester.widget<Checkbox>(checkboxFinders.at(index));
+        if (checkbox.value == true) {
+          selectedCount += 1;
+        }
+      }
+      for (var index = 0; index < checkboxCount && selectedCount < 2; index++) {
+        final checkbox = tester.widget<Checkbox>(checkboxFinders.at(index));
+        if (checkbox.value == true) {
+          continue;
+        }
+        await tester.tap(checkboxFinders.at(index));
+        await tester.pumpAndSettle();
+        selectedCount += 1;
+      }
+    }
+
+    final dialogTextFields = find.descendant(
+      of: editSheetFinder,
+      matching: find.byType(TextField),
+    );
+    final dialogFieldCount = dialogTextFields.evaluate().length;
+    for (var index = 0; index < dialogFieldCount; index++) {
+      final fieldFinder = dialogTextFields.at(index);
+      final field = tester.widget<TextField>(fieldFinder);
+      final currentValue = field.controller?.text.trim() ?? '';
+      if (currentValue.isNotEmpty) {
+        continue;
+      }
+      await tester.enterText(fieldFinder, 'Edited value ${index + 1}');
+    }
+
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
 
-    final saveChangesFinder = find.widgetWithText(FilledButton, 'Save changes');
+    final saveChangesFinder = find.descendant(
+      of: editSheetFinder,
+      matching: find.widgetWithText(FilledButton, 'Save changes'),
+    );
     expect(saveChangesFinder, findsOneWidget);
     await tester.ensureVisible(saveChangesFinder);
     await tester.tap(saveChangesFinder);
     await tester.pumpAndSettle();
+    expect(find.widgetWithText(FilledButton, 'Save changes'), findsNothing);
 
-    await tester.tap(find.widgetWithText(FilledButton, 'Use these quiz items'));
+    expect(find.byType(SmartQuizPreviewScreen), findsOneWidget);
+    final firstUseItemsIconFinder = find
+        .byIcon(Icons.check_circle_outline_rounded)
+        .hitTestable();
+    expect(firstUseItemsIconFinder, findsOneWidget);
+    await tester.tap(firstUseItemsIconFinder);
     await tester.pumpAndSettle();
 
     final reviewAgainFinder = find.widgetWithText(
@@ -521,7 +658,12 @@ Noise disrupts message delivery.
 
     expect(find.textContaining('Who receives the message'), findsWidgets);
 
-    await tester.tap(find.widgetWithText(FilledButton, 'Use these quiz items'));
+    expect(find.byType(SmartQuizPreviewScreen), findsOneWidget);
+    final secondUseItemsIconFinder = find
+        .byIcon(Icons.check_circle_outline_rounded)
+        .hitTestable();
+    expect(secondUseItemsIconFinder, findsOneWidget);
+    await tester.tap(secondUseItemsIconFinder);
     await tester.pumpAndSettle();
 
     final generateFinder = find.widgetWithText(

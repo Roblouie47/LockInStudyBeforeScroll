@@ -1,8 +1,54 @@
 # Play Store Release Runbook
 
+## Secure Release Build Prerequisites
+
+- Configure signing through one of these secure paths:
+  - `android/key.properties` (local only, never committed)
+  - `ANDROID_KEYSTORE_*` env vars (CI/CD)
+- Configure release monetization/billing/security values through one of:
+  - `android/release.properties` (local only, never committed)
+  - release env vars in CI/CD
+- Required release config keys:
+  - `ADMOB_ANDROID_APP_ID`
+  - `ADMOB_ANDROID_REWARDED_AD_UNIT_ID`
+  - `ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID`
+  - `REMOVE_ADS_PRODUCT_ID`
+  - `BILLING_BACKEND_BASE_URL` (HTTPS)
+  - `BILLING_BACKEND_SIGNING_PUBLIC_KEY_B64`
+  - `BILLING_BACKEND_TLS_PINS`
+  - `PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER`
+  - `EXPECTED_RELEASE_SIGNING_CERT_SHA256`
+
+Recommended local release command (from repo root):
+
+```powershell
+.\scripts\build_android_release.ps1
+```
+
+Equivalent manual Flutter commands:
+
+```powershell
+.\scripts\flutter_ascii.cmd build appbundle --release --obfuscate --split-debug-info=build/symbols/aab
+.\scripts\flutter_ascii.cmd build apk --release --obfuscate --split-debug-info=build/symbols/apk
+```
+
+## Versioning Gate
+
+- Source of truth: `pubspec.yaml` `version: <versionName>+<versionCode>`.
+- `versionCode` must be incremented for every Play upload.
+- Keep Android local Flutter version fields synchronized (`android/local.properties`) when running local release builds.
+- Recommended command (`.\scripts\build_android_release.ps1`) now enforces version sync and injects explicit `--build-name`/`--build-number`.
+
 ## Internal Testing Gate
 
 - Build a signed release `aab` with production `ADMOB_ANDROID_APP_ID`, `ADMOB_ANDROID_REWARDED_AD_UNIT_ID`, and `ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID`.
+- Upload to the Play internal track first, not production.
+- Run one real-device purchase + restore smoke test against the internal track artifact before any wider rollout.
+- Execute `docs/INTERNAL_TRACK_BILLING_SMOKE_TEST.md` and attach evidence.
+- Required billing outcomes before public rollout:
+  - same Google account restores Remove Ads on a second device
+  - different Google account does not restore
+  - owner remains ad-free after relaunch/foreground while non-owner still sees ad gate
 - Confirm the in-app support email and issue reporting flow work on a physical Android device.
 - Verify these flows on at least 3 real devices:
   - app-open ad appears once on true cold start
@@ -67,6 +113,10 @@
 - Production AdMob app ID configured
 - Production rewarded ad unit configured
 - Production app-open ad unit configured
+- Billing backend base URL configured
+- Billing backend signing key configured
+- Billing backend TLS pin set configured
+- Play Integrity cloud project number configured
 - Privacy policy URL ready in Play Console
 - Accessibility disclosure reviewed
 - Usage Access and Overlay rationale reviewed

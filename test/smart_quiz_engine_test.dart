@@ -1028,6 +1028,18 @@ process of producing usable energy for the cell
           ),
           isTrue,
         );
+        final mitochondriaRecord = preview.records.firstWhere(
+          (record) =>
+              record.title == 'Mitochondria' &&
+              (record.type == StructuredRecordType.termDefinition ||
+                  record.type == StructuredRecordType.conceptExplanation),
+        );
+        expect(
+          (mitochondriaRecord.metadata['definition_evidence_score'] as num?)
+                  ?.toDouble() ??
+              0,
+          greaterThanOrEqualTo(0.72),
+        );
       },
     );
 
@@ -1335,6 +1347,217 @@ SSD stores data using flash memory.
     );
 
     test(
+      'records subject mode, source trace, and ranked diagnostics for math-heavy content',
+      () {
+        const source = '''
+Kinetic Energy
+The formula for kinetic energy is KE = 1/2mv^2
+where m is mass (kg)
+where v is velocity (m/s)
+''';
+
+        final preview = engine.buildPreviewSync(
+          sourceText: source,
+          quizTypes: {QuizType.fillInTheBlanks, QuizType.identification},
+          targetCount: 6,
+          difficulty: 'medium',
+          preserveSourceWording: true,
+        );
+
+        expect(
+          preview.diagnostics.subjectMode,
+          SmartQuizSubjectMode.mathAlgebra,
+        );
+        expect(
+          preview.diagnostics.stageSummaries.length,
+          greaterThanOrEqualTo(6),
+        );
+        expect(
+          preview.diagnostics.parserCounts.containsKey(
+            'formula_explanation_parser',
+          ),
+          isTrue,
+        );
+
+        final formulaRecord = preview.records.firstWhere(
+          (record) => record.type == StructuredRecordType.formulaExplanation,
+        );
+        expect(formulaRecord.sourceTrace, isNotNull);
+        expect(
+          formulaRecord.sourceTrace!.parserType,
+          'formula_explanation_parser',
+        );
+        expect(
+          formulaRecord.sourceTrace!.startLineIndex,
+          greaterThanOrEqualTo(0),
+        );
+        expect(
+          formulaRecord.sourceTrace!.endLineIndex,
+          greaterThanOrEqualTo(formulaRecord.sourceTrace!.startLineIndex),
+        );
+        expect(
+          formulaRecord.metadata['record_builder_parser_id'],
+          'formula_explanation_record_parser',
+        );
+        final recordParserCounts = Map<String, Object?>.from(
+          preview.diagnostics.metadata['record_parser_counts'] as Map? ??
+              const <String, Object?>{},
+        );
+        expect(
+          recordParserCounts['formula_explanation_record_parser'],
+          isNotNull,
+        );
+        expect(
+          preview.diagnostics.stageSummaries.map((stage) => stage.id),
+          containsAll(const <String>[
+            'pass_1_normalize',
+            'pass_2_segment_parse',
+            'pass_3_relationships',
+            'pass_4_records',
+            'pass_5_validate_recover',
+            'pass_6_generation_gate',
+          ]),
+        );
+        expect(
+          (formulaRecord.metadata['generation_safety_score'] as num?)
+              ?.toDouble(),
+          greaterThan(0.8),
+        );
+        expect(
+          (formulaRecord.metadata['source_traceability_score'] as num?)
+                  ?.toDouble() ??
+              0,
+          greaterThanOrEqualTo(0.7),
+        );
+        expect(
+          (formulaRecord.metadata['structural_relationship_score'] as num?)
+                  ?.toDouble() ??
+              0,
+          greaterThanOrEqualTo(0.7),
+        );
+        expect(
+          formulaRecord.metadata['record_quality_bucket'],
+          anyOf('high', 'medium'),
+        );
+        expect(formulaRecord.metadata['exact_mode_recommended'], isTrue);
+        final qualityBucketCounts = Map<String, Object?>.from(
+          preview.diagnostics.metadata['quality_bucket_counts'] as Map? ??
+              const <String, Object?>{},
+        );
+        expect(qualityBucketCounts.isNotEmpty, isTrue);
+        expect(
+          (preview.diagnostics.metadata['traceable_record_count'] as num?)
+                  ?.toInt() ??
+              0,
+          greaterThan(0),
+        );
+        expect(
+          Map<String, Object?>.from(
+            preview.diagnostics.metadata['coverage_totals'] as Map? ??
+                const <String, Object?>{},
+          )['total_lines'],
+          isNotNull,
+        );
+
+        final result = engine.generate(
+          preview: preview,
+          config: const SmartQuizGenerationConfig(
+            noteId: 7,
+            sourceText: source,
+            targetCount: 4,
+            quizTypes: {QuizType.fillInTheBlanks, QuizType.identification},
+            perTypeTargetCounts: {
+              QuizType.fillInTheBlanks: 2,
+              QuizType.identification: 2,
+            },
+            difficulty: 'exact',
+            sourceFile: null,
+            preserveSourceWording: true,
+          ),
+        );
+        final formulaCandidate = result.candidates.firstWhere(
+          (candidate) =>
+              '${candidate.traceability.metadata['record_type'] ?? ''}' ==
+                  StructuredRecordType.formulaExplanation.id &&
+              candidate.traceability.metadata['record_builder_parser_id'] ==
+                  'formula_explanation_record_parser',
+        );
+        expect(
+          formulaCandidate.traceability.metadata['generation_safety_score'],
+          isNotNull,
+        );
+        expect(
+          formulaCandidate.traceability.metadata['source_traceability_score'],
+          isNotNull,
+        );
+        expect(
+          formulaCandidate.traceability.metadata['definition_evidence_score'],
+          isNotNull,
+        );
+      },
+    );
+
+    test(
+      'rejects unresolved competing meanings for the same term instead of keeping ambiguous records',
+      () {
+        const source = '''
+Mass is the amount of matter in an object.
+Mass is the force caused by gravity on an object.
+''';
+
+        final preview = engine.buildPreviewSync(
+          sourceText: source,
+          quizTypes: allQuizTypes(),
+          targetCount: 6,
+          difficulty: 'medium',
+          preserveSourceWording: true,
+        );
+
+        expect(
+          preview.records.any((record) => record.title.toLowerCase() == 'mass'),
+          isFalse,
+        );
+        expect(
+          preview.diagnostics.unresolvedConflictCount,
+          greaterThanOrEqualTo(2),
+        );
+      },
+    );
+
+    test(
+      'keeps the stronger structured meaning when a weaker nearby conflict competes for the same term',
+      () {
+        const source = '''
+Velocity
+The rate of change of displacement with respect to time.
+Velocity is distance traveled over time.
+''';
+
+        final preview = engine.buildPreviewSync(
+          sourceText: source,
+          quizTypes: allQuizTypes(),
+          targetCount: 6,
+          difficulty: 'medium',
+          preserveSourceWording: true,
+        );
+
+        final velocityRecords = preview.records
+            .where(
+              (record) =>
+                  record.title.toLowerCase() == 'velocity' &&
+                  record.type == StructuredRecordType.conceptExplanation,
+            )
+            .toList(growable: false);
+
+        expect(velocityRecords.length, 1);
+        expect(
+          velocityRecords.single.content.toLowerCase(),
+          contains('displacement'),
+        );
+      },
+    );
+
+    test(
       'preserves coverage and record metadata through preview serialization',
       () {
         final preview = engine.buildPreviewSync(
@@ -1363,9 +1586,26 @@ A: It stores working data temporarily.
           preview.coverage.coveredLineCount,
         );
         expect(
+          restored.diagnostics.subjectMode,
+          preview.diagnostics.subjectMode,
+        );
+        expect(
+          restored.diagnostics.stageSummaries.length,
+          preview.diagnostics.stageSummaries.length,
+        );
+        expect(
           restored.records.every(
             (record) =>
                 record.topicId == null || record.topicId!.trim().isNotEmpty,
+          ),
+          isTrue,
+        );
+        expect(
+          restored.records.every(
+            (record) =>
+                record.sourceTrace != null &&
+                record.sourceTrace!.sourceRaw.trim().isNotEmpty &&
+                record.sourceTrace!.parserType.trim().isNotEmpty,
           ),
           isTrue,
         );

@@ -6,6 +6,8 @@ import 'package:flutter/widgets.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 
 import 'app_launch_session_service.dart';
+import 'billing_service.dart';
+import 'monetization_runtime_config_service.dart';
 import 'operational_event_service.dart';
 
 class AppOpenAdService {
@@ -13,10 +15,6 @@ class AppOpenAdService {
 
   static const String _googleTestAndroidAppOpenAdUnitId =
       'ca-app-pub-3940256099942544/9257395921';
-  static const String _androidAppOpenAdUnitId = String.fromEnvironment(
-    'ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID',
-    defaultValue: _googleTestAndroidAppOpenAdUnitId,
-  );
   static const Duration _adLoadTimeout = Duration(seconds: 8);
   static const Duration _adShowTimeout = Duration(seconds: 16);
   static const String startupAdExplanation = 'This process may contain ads.';
@@ -28,16 +26,31 @@ class AppOpenAdService {
   static AppOpenAd? _appOpenAd;
   static String? _lastLoadError;
   static Future<bool> Function()? _debugShowColdStartAdOverride;
+  static Future<bool> Function({required bool forceRefresh})?
+      _debugEntitlementAccessOverride;
 
   static bool get _hasConfiguredAppOpenAdUnit =>
       _androidAppOpenAdUnitId.trim().isNotEmpty &&
       _androidAppOpenAdUnitId != _googleTestAndroidAppOpenAdUnitId;
+  static String get _androidAppOpenAdUnitId =>
+      MonetizationRuntimeConfigService.instance.config.appOpenAdUnitId;
+  static Future<bool> _hasEntitlementAccess({required bool forceRefresh}) {
+    final override = _debugEntitlementAccessOverride;
+    if (override != null) {
+      return override(forceRefresh: forceRefresh);
+    }
+    return BillingService.hasEntitlementAccess(forceRefresh: forceRefresh);
+  }
   static bool get _isProductionAdConfigMissing =>
       kReleaseMode && !_hasConfiguredAppOpenAdUnit;
 
   static Future<void> initializeForSession() async {
     AppLaunchSessionService.startSessionIfNeeded();
+    await MonetizationRuntimeConfigService.instance.ensureLoaded();
     if (!Platform.isAndroid || _isProductionAdConfigMissing) {
+      return;
+    }
+    if (await _hasEntitlementAccess(forceRefresh: false)) {
       return;
     }
 
@@ -84,11 +97,19 @@ class AppOpenAdService {
 
     final debugShowOverride = _debugShowColdStartAdOverride;
     if (debugShowOverride != null) {
+      if (await _hasEntitlementAccess(forceRefresh: false)) {
+        return false;
+      }
       onBeforeAdShown?.call();
       if (explanationLeadIn > Duration.zero) {
         await Future<void>.delayed(explanationLeadIn);
       }
       return debugShowOverride();
+    }
+
+    await MonetizationRuntimeConfigService.instance.ensureLoaded();
+    if (await _hasEntitlementAccess(forceRefresh: false)) {
+      return false;
     }
 
     if (!Platform.isAndroid || _isProductionAdConfigMissing) {
@@ -126,7 +147,11 @@ class AppOpenAdService {
   }
 
   static Future<void> _primeAdIfNeeded() async {
+    await MonetizationRuntimeConfigService.instance.ensureLoaded();
     if (_appOpenAd != null || _loadingAd || !Platform.isAndroid) {
+      return;
+    }
+    if (await _hasEntitlementAccess(forceRefresh: false)) {
       return;
     }
     await _loadAppOpenAd();
@@ -278,6 +303,8 @@ class AppOpenAdService {
     _showingAd = false;
     _lastLoadError = null;
     _debugShowColdStartAdOverride = null;
+    _debugEntitlementAccessOverride = null;
+    MonetizationRuntimeConfigService.instance.debugReset();
   }
 
   @visibleForTesting
@@ -285,5 +312,12 @@ class AppOpenAdService {
     Future<bool> Function()? value,
   ) {
     _debugShowColdStartAdOverride = value;
+  }
+
+  @visibleForTesting
+  static void debugSetEntitlementAccessOverride(
+    Future<bool> Function({required bool forceRefresh})? value,
+  ) {
+    _debugEntitlementAccessOverride = value;
   }
 }

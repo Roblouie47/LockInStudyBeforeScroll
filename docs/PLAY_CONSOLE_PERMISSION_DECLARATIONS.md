@@ -2,17 +2,17 @@
 
 This document provides copy-ready justifications for high-scrutiny Android permissions used by LockIn: Study Before Scroll.
 
-## 1) QUERY_ALL_PACKAGES
-- Permission: `android.permission.QUERY_ALL_PACKAGES`
-- Where used: `android/app/src/main/AndroidManifest.xml`
-- Core feature dependency: Required for app-lock setup where users choose installed distracting apps to lock.
-- Why broad visibility is required: The app must display the user's installed app list so the user can explicitly select which apps to lock and configure unlock rules.
+## 1) PACKAGE VISIBILITY (Launcher app queries)
+- Capability: Android package visibility via manifest `<queries>` for launcher intents.
+- Where used: `android/app/src/main/AndroidManifest.xml` `<queries>` and locked-app selection flow.
+- Core feature dependency: Required so users can choose installed launchable apps to lock.
+- Why limited visibility is required: LockIn only needs launchable app entries for user-selected lock targets, not unrestricted package visibility.
 - User value: Enables the primary product promise: "study before scroll" with app-level lock controls.
 - Data handling statement:
   - Installed app package names are used only for local lock configuration and local enforcement logic.
   - App list data is not sold and is not used for advertising.
   - If sync is enabled by user configuration, only lock configuration deltas are sent to the user-configured endpoint.
-- If denied: App-lock setup cannot enumerate target apps and core lock feature is incomplete.
+- If restricted: App-lock setup cannot enumerate lock targets and core lock feature is incomplete.
 
 ## 2) PACKAGE_USAGE_STATS
 - Permission/AppOp: Usage Access (`android.permission.PACKAGE_USAGE_STATS` via AppOps)
@@ -71,7 +71,7 @@ This document provides copy-ready justifications for high-scrutiny Android permi
 ## User Disclosure Copy (In-app)
 Recommended concise disclosure shown before permission onboarding:
 
-"LockIn needs app visibility, Usage Access, Overlay, and optional Accessibility access to detect when selected distracting apps open and show your unlock quiz. On Android 13+, notification permission keeps lock monitoring visible. LockIn uses this only for lock enforcement and does not sell your app activity data."
+"LockIn needs launcher app visibility (for the app picker), Usage Access, Overlay, and optional Accessibility access to detect when selected distracting apps open and show your unlock quiz. On Android 13+, notification permission keeps lock monitoring visible. LockIn uses this only for lock enforcement and does not sell your app activity data."
 
 ## Review Notes for Play Submission
 - Provide a short demo video showing:

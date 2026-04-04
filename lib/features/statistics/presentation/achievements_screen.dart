@@ -15,10 +15,12 @@ class AchievementsScreen extends StatefulWidget {
 
 class _AchievementsScreenState extends State<AchievementsScreen> {
   static const double _kBadgeSpacing = 10;
+  static const int _categoryChunkSize = 3;
 
   AchievementSnapshot? _snapshot;
   bool _loading = true;
   String? _selectedCategory;
+  int _visibleCategoryCount = _categoryChunkSize;
 
   @override
   void initState() {
@@ -36,6 +38,7 @@ class _AchievementsScreenState extends State<AchievementsScreen> {
     setState(() {
       _snapshot = snapshot;
       _loading = false;
+      _visibleCategoryCount = _initialVisibleCategoryCount(snapshot);
       if (_selectedCategory != null &&
           !snapshot.categories.any(
             (category) => category.key == _selectedCategory,
@@ -51,11 +54,52 @@ class _AchievementsScreenState extends State<AchievementsScreen> {
       return const <AchievementCategorySnapshot>[];
     }
     if (_selectedCategory == null) {
-      return snapshot.categories;
+      return snapshot.categories
+          .take(_visibleCategoryCount)
+          .toList(growable: false);
     }
     return snapshot.categories
         .where((category) => category.key == _selectedCategory)
         .toList(growable: false);
+  }
+
+  int _initialVisibleCategoryCount(AchievementSnapshot snapshot) {
+    return snapshot.categories.length < _categoryChunkSize
+        ? snapshot.categories.length
+        : _categoryChunkSize;
+  }
+
+  void _setSelectedCategory(String? categoryKey) {
+    if (_selectedCategory == categoryKey) {
+      return;
+    }
+    final snapshot = _snapshot;
+    setState(() {
+      _selectedCategory = categoryKey;
+      if (categoryKey == null && snapshot != null) {
+        _visibleCategoryCount = _initialVisibleCategoryCount(snapshot);
+      }
+    });
+  }
+
+  bool _maybeLoadMoreCategories(ScrollNotification notification) {
+    final snapshot = _snapshot;
+    if (_loading ||
+        snapshot == null ||
+        _selectedCategory != null ||
+        _visibleCategoryCount >= snapshot.categories.length) {
+      return false;
+    }
+    if (notification.metrics.extentAfter > 420) {
+      return false;
+    }
+    setState(() {
+      final nextCount = _visibleCategoryCount + _categoryChunkSize;
+      _visibleCategoryCount = nextCount < snapshot.categories.length
+          ? nextCount
+          : snapshot.categories.length;
+    });
+    return false;
   }
 
   @override
@@ -68,15 +112,18 @@ class _AchievementsScreenState extends State<AchievementsScreen> {
       body: SafeArea(
         child: RefreshIndicator(
           onRefresh: _load,
-          child: _loading
-              ? ListView(
-                  physics: const AlwaysScrollableScrollPhysics(),
-                  children: const [
-                    SizedBox(height: 180),
-                    Center(child: CircularProgressIndicator()),
-                  ],
-                )
-              : _buildContent(theme, colorScheme),
+          child: NotificationListener<ScrollNotification>(
+            onNotification: _maybeLoadMoreCategories,
+            child: _loading
+                ? ListView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    children: const [
+                      SizedBox(height: 180),
+                      Center(child: CircularProgressIndicator()),
+                    ],
+                  )
+                : _buildContent(theme, colorScheme),
+          ),
         ),
       ),
     );
@@ -156,9 +203,7 @@ class _AchievementsScreenState extends State<AchievementsScreen> {
                         child: FilterChip(
                           label: const Text('All'),
                           selected: _selectedCategory == null,
-                          onSelected: (_) => setState(() {
-                            _selectedCategory = null;
-                          }),
+                          onSelected: (_) => _setSelectedCategory(null),
                         ),
                       ),
                       ...snapshot.categories.map(
@@ -167,9 +212,8 @@ class _AchievementsScreenState extends State<AchievementsScreen> {
                           child: FilterChip(
                             label: Text(category.label),
                             selected: _selectedCategory == category.key,
-                            onSelected: (_) => setState(() {
-                              _selectedCategory = category.key;
-                            }),
+                            onSelected: (_) =>
+                                _setSelectedCategory(category.key),
                           ),
                         ),
                       ),
@@ -311,11 +355,9 @@ class _AchievementsScreenState extends State<AchievementsScreen> {
   Widget _buildBadgeTile(
     ThemeData theme,
     ColorScheme colorScheme,
-    AchievementBadgeSnapshot badge,
-    {
+    AchievementBadgeSnapshot badge, {
     required bool compact,
-  }
-  ) {
+  }) {
     final onSurface = colorScheme.onSurface;
     final progressFraction = '${badge.progressCurrent}/${badge.progressTarget}';
     final statusLabel = badge.unlocked ? 'Unlocked' : 'Locked';
@@ -435,6 +477,10 @@ class _AchievementsScreenState extends State<AchievementsScreen> {
     Widget image = Image.asset(
       badge.assetPath,
       fit: BoxFit.contain,
+      cacheWidth: 192,
+      cacheHeight: 192,
+      filterQuality: FilterQuality.low,
+      gaplessPlayback: true,
       errorBuilder: (context, error, stackTrace) {
         return const Icon(Icons.broken_image_outlined);
       },

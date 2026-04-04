@@ -50,6 +50,8 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   DateTime? _lastAutoRecoverAttemptAt;
   bool _permissionCoachRunning = false;
   bool _permissionCoachInitialized = false;
+  bool _supportSheetOpen = false;
+  bool _issueReportSheetOpen = false;
   static const List<String> _targetOems = [
     'samsung',
     'xiaomi',
@@ -249,9 +251,9 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
       if (!mounted) {
         return;
       }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(result.message)),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(result.message)));
     } catch (_) {
       if (!mounted) {
         return;
@@ -275,289 +277,323 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   }
 
   Future<void> _openIssueReportForm() async {
+    if (_issueReportSheetOpen) {
+      return;
+    }
+    _issueReportSheetOpen = true;
     final titleController = TextEditingController();
     final descriptionController = TextEditingController();
     String? screenshotPath;
     bool includeDebugReport = false;
     bool submitting = false;
     String? formError;
+    DateTime? lastSubmitAttemptAt;
 
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
-      builder: (context) {
-        final theme = Theme.of(context);
-        return StatefulBuilder(
-          builder: (context, setSheetState) {
-            Future<void> pickScreenshot() async {
-              final picked = await FilePicker.platform.pickFiles(
-                type: FileType.custom,
-                allowedExtensions: const ['png', 'jpg', 'jpeg', 'webp'],
-                withData: false,
-              );
-              final path = picked?.files.single.path;
-              if (path == null || path.trim().isEmpty) {
-                return;
-              }
-              setSheetState(() => screenshotPath = path);
-            }
-
-            Future<void> submit() async {
-              final title = titleController.text.trim();
-              final description = descriptionController.text.trim();
-              if (title.isEmpty || description.isEmpty) {
-                setSheetState(() {
-                  formError =
-                      'Title and description are required to report an issue.';
-                });
-                return;
-              }
-
-              setSheetState(() {
-                submitting = true;
-                formError = null;
-              });
-
-              try {
-                await IssueReportService.submitIssueReport(
-                  title: title,
-                  description: description,
-                  screenshotPath: screenshotPath,
-                  includeDebugReport: includeDebugReport,
+    try {
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+        ),
+        builder: (context) {
+          final theme = Theme.of(context);
+          return StatefulBuilder(
+            builder: (context, setSheetState) {
+              Future<void> pickScreenshot() async {
+                final picked = await FilePicker.platform.pickFiles(
+                  type: FileType.custom,
+                  allowedExtensions: const ['png', 'jpg', 'jpeg', 'webp'],
+                  withData: false,
                 );
-                if (!mounted) {
+                final path = picked?.files.single.path;
+                if (path == null || path.trim().isEmpty) {
                   return;
                 }
-                if (context.mounted) {
-                  Navigator.of(context).pop();
-                }
-                ScaffoldMessenger.of(this.context).showSnackBar(
-                  const SnackBar(
-                    content: Text('Your issue has been reported successfully.'),
-                  ),
-                );
-              } catch (_) {
-                setSheetState(() {
-                  submitting = false;
-                  formError =
-                      'Issue report could not be sent. Please retry, or check your email app setup.';
-                });
+                setSheetState(() => screenshotPath = path);
               }
-            }
 
-            return SafeArea(
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(
-                  16,
-                  14,
-                  16,
-                  16 + MediaQuery.of(context).viewInsets.bottom,
-                ),
-                child: ListView(
-                  shrinkWrap: true,
-                  children: [
-                    Text('Report Issue', style: theme.textTheme.titleLarge),
-                    const SizedBox(height: 8),
-                    Text(
-                      'Issues reported here are automatically routed to ${IssueReportService.targetEmail}.',
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: titleController,
-                      decoration: const InputDecoration(
-                        labelText: 'Issue title',
-                        border: OutlineInputBorder(),
+              Future<void> submit() async {
+                if (submitting) {
+                  return;
+                }
+                final now = DateTime.now();
+                if (lastSubmitAttemptAt != null &&
+                    now.difference(lastSubmitAttemptAt!) <
+                        const Duration(milliseconds: 800)) {
+                  return;
+                }
+                lastSubmitAttemptAt = now;
+
+                final title = titleController.text.trim();
+                final description = descriptionController.text.trim();
+                if (title.isEmpty || description.isEmpty) {
+                  setSheetState(() {
+                    formError =
+                        'Title and description are required to report an issue.';
+                  });
+                  return;
+                }
+
+                setSheetState(() {
+                  submitting = true;
+                  formError = null;
+                });
+
+                try {
+                  await IssueReportService.submitIssueReport(
+                    title: title,
+                    description: description,
+                    screenshotPath: screenshotPath,
+                    includeDebugReport: includeDebugReport,
+                  );
+                  if (!mounted) {
+                    return;
+                  }
+                  if (context.mounted) {
+                    Navigator.of(context).pop();
+                  }
+                  ScaffoldMessenger.of(this.context).showSnackBar(
+                    const SnackBar(
+                      content: Text(
+                        'Your issue has been reported successfully.',
                       ),
                     ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: descriptionController,
-                      minLines: 4,
-                      maxLines: 6,
-                      decoration: const InputDecoration(
-                        labelText: 'Describe the issue',
-                        hintText:
-                            'What happened? What did you expect? Steps to reproduce.',
-                        border: OutlineInputBorder(),
-                        alignLabelWithHint: true,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        OutlinedButton.icon(
-                          onPressed: submitting ? null : pickScreenshot,
-                          icon: const Icon(Icons.attachment_rounded),
-                          label: Text(
-                            screenshotPath == null
-                                ? 'Attach screenshot (optional)'
-                                : 'Screenshot attached',
-                          ),
-                        ),
-                        if (screenshotPath != null)
-                          TextButton(
-                            onPressed: submitting
-                                ? null
-                                : () => setSheetState(
-                                    () => screenshotPath = null,
-                                  ),
-                            child: const Text('Remove attachment'),
-                          ),
-                      ],
-                    ),
-                    ExpansionTile(
-                      tilePadding: EdgeInsets.zero,
-                      childrenPadding: EdgeInsets.zero,
-                      title: const Text('Advanced options'),
-                      subtitle: const Text(
-                        'Enable only when support asks for diagnostics.',
-                      ),
-                      children: [
-                        CheckboxListTile.adaptive(
-                          contentPadding: EdgeInsets.zero,
-                          value: includeDebugReport,
-                          onChanged: submitting
-                              ? null
-                              : (value) => setSheetState(
-                                  () => includeDebugReport = value ?? false,
-                                ),
-                          title: const Text('Include debug report'),
-                          subtitle: const Text(
-                            'Adds internal diagnostics only when you request it.',
-                          ),
-                        ),
-                      ],
-                    ),
-                    if (formError != null) ...[
+                  );
+                } on IssueReportRateLimitException catch (error) {
+                  setSheetState(() {
+                    submitting = false;
+                    formError = error.message;
+                  });
+                } catch (_) {
+                  setSheetState(() {
+                    submitting = false;
+                    formError =
+                        'Issue report could not be sent. Please retry, or check your email app setup.';
+                  });
+                }
+              }
+
+              return SafeArea(
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    14,
+                    16,
+                    16 + MediaQuery.of(context).viewInsets.bottom,
+                  ),
+                  child: ListView(
+                    shrinkWrap: true,
+                    children: [
+                      Text('Report Issue', style: theme.textTheme.titleLarge),
                       const SizedBox(height: 8),
                       Text(
-                        formError!,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: theme.colorScheme.error,
+                        'Issues reported here are automatically routed to ${IssueReportService.targetEmail}.',
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: titleController,
+                        decoration: const InputDecoration(
+                          labelText: 'Issue title',
+                          border: OutlineInputBorder(),
                         ),
                       ),
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: descriptionController,
+                        minLines: 4,
+                        maxLines: 6,
+                        decoration: const InputDecoration(
+                          labelText: 'Describe the issue',
+                          hintText:
+                              'What happened? What did you expect? Steps to reproduce.',
+                          border: OutlineInputBorder(),
+                          alignLabelWithHint: true,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          OutlinedButton.icon(
+                            onPressed: submitting ? null : pickScreenshot,
+                            icon: const Icon(Icons.attachment_rounded),
+                            label: Text(
+                              screenshotPath == null
+                                  ? 'Attach screenshot (optional)'
+                                  : 'Screenshot attached',
+                            ),
+                          ),
+                          if (screenshotPath != null)
+                            TextButton(
+                              onPressed: submitting
+                                  ? null
+                                  : () => setSheetState(
+                                      () => screenshotPath = null,
+                                    ),
+                              child: const Text('Remove attachment'),
+                            ),
+                        ],
+                      ),
+                      ExpansionTile(
+                        tilePadding: EdgeInsets.zero,
+                        childrenPadding: EdgeInsets.zero,
+                        title: const Text('Advanced options'),
+                        subtitle: const Text(
+                          'Enable only when support asks for diagnostics.',
+                        ),
+                        children: [
+                          CheckboxListTile.adaptive(
+                            contentPadding: EdgeInsets.zero,
+                            value: includeDebugReport,
+                            onChanged: submitting
+                                ? null
+                                : (value) => setSheetState(
+                                    () => includeDebugReport = value ?? false,
+                                  ),
+                            title: const Text('Include debug report'),
+                            subtitle: const Text(
+                              'Adds internal diagnostics only when you request it.',
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (formError != null) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          formError!,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: theme.colorScheme.error,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 12),
+                      FilledButton.icon(
+                        onPressed: submitting ? null : submit,
+                        icon: const Icon(Icons.send_rounded),
+                        label: Text(submitting ? 'Sending...' : 'Report issue'),
+                      ),
                     ],
-                    const SizedBox(height: 12),
-                    FilledButton.icon(
-                      onPressed: submitting ? null : submit,
-                      icon: const Icon(Icons.send_rounded),
-                      label: Text(submitting ? 'Sending...' : 'Report issue'),
-                    ),
-                  ],
+                  ),
                 ),
-              ),
-            );
-          },
-        );
-      },
-    );
-
-    titleController.dispose();
-    descriptionController.dispose();
+              );
+            },
+          );
+        },
+      );
+    } finally {
+      titleController.dispose();
+      descriptionController.dispose();
+      _issueReportSheetOpen = false;
+    }
   }
 
   Future<void> _openSupportCenter() async {
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (context) {
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: ListView(
-              shrinkWrap: true,
-              children: [
-                Text(
-                  'Support Center',
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-                const SizedBox(height: 8),
-                const Text('For help, billing, and refunds contact us:'),
-                const SizedBox(height: 6),
-                SelectableText(_supportEmail),
-                const SizedBox(height: 6),
-                const Text(_responseTarget),
-                const SizedBox(height: 12),
-                FilledButton.icon(
-                  onPressed: _openIssueReportForm,
-                  icon: const Icon(Icons.bug_report_rounded),
-                  label: const Text('Report issue'),
-                ),
-                const SizedBox(height: 8),
-                OutlinedButton.icon(
-                  onPressed: _copySupportEmail,
-                  icon: const Icon(Icons.copy_outlined),
-                  label: const Text('Copy support email'),
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  'Refund policy',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                const SizedBox(height: 6),
-                const Text(
-                  'Refunds follow Google Play policy. If purchase problems occur, contact support with your order ID and device model for faster help.',
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  'Quick troubleshooting',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                const SizedBox(height: 6),
-                const _TroubleshootItem(
-                  title: 'Lock did not trigger',
-                  steps: [
-                    'Open Permission Status and enable Usage Access, Overlay, and Accessibility.',
-                    'Tap Start App Detection again.',
-                    'Check battery/background restrictions for LockIn on your device brand.',
-                  ],
-                ),
-                const _TroubleshootItem(
-                  title: 'Quiz generation failed',
-                  steps: [
-                    'Upload a file with enough readable text (not image-only pages).',
-                    'Use plain notes with more detail if file extraction is weak.',
-                    'Retry generation and check setup status messages in Upload.',
-                  ],
-                ),
-                const _TroubleshootItem(
-                  title: 'Billing status seems wrong',
-                  steps: [
-                    'Use Restore purchase in Billing & plan card.',
-                    'Refresh billing status after a minute for pending transactions.',
-                    'Contact support with order ID if still unresolved.',
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    FilledButton.tonal(
-                      onPressed: () => _logRefundReason(context),
-                      child: const Text('Log refund reason'),
-                    ),
-                    FilledButton.tonal(
-                      onPressed: () => _logComplaintTheme(context),
-                      child: const Text('Log complaint theme'),
-                    ),
-                    FilledButton.tonal(
-                      onPressed: () => _logRatingSample(context),
-                      child: const Text('Log rating sample'),
-                    ),
-                  ],
-                ),
-              ],
+    if (_supportSheetOpen) {
+      return;
+    }
+    _supportSheetOpen = true;
+    try {
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        builder: (context) {
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  Text(
+                    'Support Center',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 8),
+                  const Text('For help, billing, and refunds contact us:'),
+                  const SizedBox(height: 6),
+                  SelectableText(_supportEmail),
+                  const SizedBox(height: 6),
+                  const Text(_responseTarget),
+                  const SizedBox(height: 12),
+                  FilledButton.icon(
+                    onPressed: _openIssueReportForm,
+                    icon: const Icon(Icons.bug_report_rounded),
+                    label: const Text('Report issue'),
+                  ),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed: _copySupportEmail,
+                    icon: const Icon(Icons.copy_outlined),
+                    label: const Text('Copy support email'),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    'Refund policy',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Refunds follow Google Play policy. If purchase problems occur, contact support with your order ID and device model for faster help.',
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    'Quick troubleshooting',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 6),
+                  const _TroubleshootItem(
+                    title: 'Lock did not trigger',
+                    steps: [
+                      'Open Permission Status and enable Usage Access, Overlay, and Accessibility.',
+                      'Tap Start App Detection again.',
+                      'Check battery/background restrictions for LockIn on your device brand.',
+                    ],
+                  ),
+                  const _TroubleshootItem(
+                    title: 'Quiz generation failed',
+                    steps: [
+                      'Upload a file with enough readable text (not image-only pages).',
+                      'Use plain notes with more detail if file extraction is weak.',
+                      'Retry generation and check setup status messages in Upload.',
+                    ],
+                  ),
+                  const _TroubleshootItem(
+                    title: 'Billing status seems wrong',
+                    steps: [
+                      'Use Restore Purchases in Billing & plan card.',
+                      'Refresh billing status after a minute for pending transactions.',
+                      'Contact support with order ID if still unresolved.',
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton.tonal(
+                        onPressed: () => _logRefundReason(context),
+                        child: const Text('Log refund reason'),
+                      ),
+                      FilledButton.tonal(
+                        onPressed: () => _logComplaintTheme(context),
+                        child: const Text('Log complaint theme'),
+                      ),
+                      FilledButton.tonal(
+                        onPressed: () => _logRatingSample(context),
+                        child: const Text('Log rating sample'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
-          ),
-        );
-      },
-    );
+          );
+        },
+      );
+    } finally {
+      _supportSheetOpen = false;
+    }
   }
 
   Future<void> _logRefundReason(BuildContext context) async {
@@ -1246,7 +1282,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                       children: [
                         OutlinedButton(
                           onPressed: _restorePurchase,
-                          child: const Text('Restore purchase'),
+                          child: const Text('Restore Purchases'),
                         ),
                         OutlinedButton(
                           onPressed: _loadBilling,

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../models/models.dart';
@@ -8,31 +9,112 @@ class DatabaseHelper {
 
   static final DatabaseHelper instance = DatabaseHelper._();
   static const MethodChannel _channel = MethodChannel('lockin/native');
+  static final bool _enableRuntimeCaches = kReleaseMode || kProfileMode;
+
+  List<NoteModel>? _notesCache;
+  Future<List<NoteModel>>? _notesInFlight;
+  List<StudyFileModel>? _studyFilesCache;
+  Future<List<StudyFileModel>>? _studyFilesInFlight;
+  List<LockedAppModel>? _lockedAppsCache;
+  Future<List<LockedAppModel>>? _lockedAppsInFlight;
+  final Map<String, List<QuestionModel>> _questionsBySourceCache =
+      <String, List<QuestionModel>>{};
+  final Map<String, Future<List<QuestionModel>>> _questionsBySourceInFlight =
+      <String, Future<List<QuestionModel>>>{};
+
+  String _normalizedSourceFileKey(String sourceFile) =>
+      sourceFile.trim().toLowerCase();
+
+  bool get _cachingEnabled => _enableRuntimeCaches;
+
+  List<T> _copyList<T>(List<T> items) => List<T>.from(items, growable: false);
+
+  void _invalidateNotesCache() {
+    _notesCache = null;
+    _notesInFlight = null;
+  }
+
+  void _invalidateStudyFileCache() {
+    _studyFilesCache = null;
+    _studyFilesInFlight = null;
+  }
+
+  void _invalidateLockedAppsCache() {
+    _lockedAppsCache = null;
+    _lockedAppsInFlight = null;
+  }
+
+  void _invalidateQuestionCaches({String? sourceFile, String? oldSourceFile}) {
+    final keys = <String>{
+      if ((sourceFile ?? '').trim().isNotEmpty)
+        _normalizedSourceFileKey(sourceFile!),
+      if ((oldSourceFile ?? '').trim().isNotEmpty)
+        _normalizedSourceFileKey(oldSourceFile!),
+    };
+    if (keys.isEmpty) {
+      _questionsBySourceCache.clear();
+      _questionsBySourceInFlight.clear();
+      return;
+    }
+    for (final key in keys) {
+      _questionsBySourceCache.remove(key);
+      _questionsBySourceInFlight.remove(key);
+    }
+  }
 
   Future<int> insertNote(NoteModel note) async {
     final id = await _channel.invokeMethod<int>('insertNote', {
       'note': note.toMap(),
     });
+    _invalidateNotesCache();
     return id ?? 0;
   }
 
   Future<List<NoteModel>> getNotes() async {
-    final raw = await _channel.invokeMethod<dynamic>('getNotes');
-    final list = (raw as List<dynamic>? ?? <dynamic>[])
-        .map((e) => Map<String, Object?>.from(e as Map))
-        .map(NoteModel.fromMap)
-        .toList();
-    return list;
+    if (!_cachingEnabled) {
+      final raw = await _channel.invokeMethod<dynamic>('getNotes');
+      return (raw as List<dynamic>? ?? <dynamic>[])
+          .map((e) => Map<String, Object?>.from(e as Map))
+          .map(NoteModel.fromMap)
+          .toList(growable: false);
+    }
+    final cached = _notesCache;
+    if (cached != null) {
+      return _copyList(cached);
+    }
+    final inFlight = _notesInFlight;
+    if (inFlight != null) {
+      return _copyList(await inFlight);
+    }
+    final future = () async {
+      final raw = await _channel.invokeMethod<dynamic>('getNotes');
+      final list = (raw as List<dynamic>? ?? <dynamic>[])
+          .map((e) => Map<String, Object?>.from(e as Map))
+          .map(NoteModel.fromMap)
+          .toList(growable: false);
+      _notesCache = list;
+      return list;
+    }();
+    _notesInFlight = future;
+    try {
+      return _copyList(await future);
+    } finally {
+      _notesInFlight = null;
+    }
   }
 
   Future<void> deleteNote(int id) async {
     await _channel.invokeMethod<void>('deleteNote', {'id': id});
+    _invalidateNotesCache();
   }
 
   Future<bool> updateNote(NoteModel note) async {
     final raw = await _channel.invokeMethod<dynamic>('updateNote', {
       'note': note.toMap(),
     });
+    if (raw == true) {
+      _invalidateNotesCache();
+    }
     return raw == true;
   }
 
@@ -40,6 +122,17 @@ class DatabaseHelper {
     await _channel.invokeMethod<void>('insertQuestions', {
       'questions': questions.map((e) => e.toMap()).toList(),
     });
+    final affectedSources = questions
+        .map((question) => question.sourceFile ?? '')
+        .where((value) => value.trim().isNotEmpty)
+        .toSet();
+    if (affectedSources.isEmpty) {
+      _invalidateQuestionCaches();
+      return;
+    }
+    for (final source in affectedSources) {
+      _invalidateQuestionCaches(sourceFile: source);
+    }
   }
 
   Future<List<QuestionModel>> getQuestions({
@@ -62,15 +155,46 @@ class DatabaseHelper {
   Future<List<QuestionModel>> getQuestionsBySourceFile(
     String sourceFile,
   ) async {
-    final raw = await _channel.invokeMethod<dynamic>(
-      'getQuestionsBySourceFile',
-      {'sourceFile': sourceFile},
-    );
-    final list = (raw as List<dynamic>? ?? <dynamic>[])
-        .map((e) => Map<String, Object?>.from(e as Map))
-        .map(QuestionModel.fromMap)
-        .toList();
-    return list;
+    final key = _normalizedSourceFileKey(sourceFile);
+    if (key.isEmpty) {
+      return const <QuestionModel>[];
+    }
+    if (!_cachingEnabled) {
+      final raw = await _channel.invokeMethod<dynamic>(
+        'getQuestionsBySourceFile',
+        {'sourceFile': sourceFile},
+      );
+      return (raw as List<dynamic>? ?? <dynamic>[])
+          .map((e) => Map<String, Object?>.from(e as Map))
+          .map(QuestionModel.fromMap)
+          .toList(growable: false);
+    }
+    final cached = _questionsBySourceCache[key];
+    if (cached != null) {
+      return _copyList(cached);
+    }
+    final inFlight = _questionsBySourceInFlight[key];
+    if (inFlight != null) {
+      return _copyList(await inFlight);
+    }
+    final future = () async {
+      final raw = await _channel.invokeMethod<dynamic>(
+        'getQuestionsBySourceFile',
+        {'sourceFile': sourceFile},
+      );
+      final list = (raw as List<dynamic>? ?? <dynamic>[])
+          .map((e) => Map<String, Object?>.from(e as Map))
+          .map(QuestionModel.fromMap)
+          .toList(growable: false);
+      _questionsBySourceCache[key] = list;
+      return list;
+    }();
+    _questionsBySourceInFlight[key] = future;
+    try {
+      return _copyList(await future);
+    } finally {
+      _questionsBySourceInFlight.remove(key);
+    }
   }
 
   Future<List<QuestionModel>> getQuestionsBySourceFiles(
@@ -107,6 +231,9 @@ class DatabaseHelper {
     final raw = await _channel.invokeMethod<dynamic>('updateQuestion', {
       'question': question.toMap(),
     });
+    if (raw == true) {
+      _invalidateQuestionCaches(sourceFile: question.sourceFile);
+    }
     return raw == true;
   }
 
@@ -114,22 +241,50 @@ class DatabaseHelper {
     await _channel.invokeMethod<void>('deleteQuestionsBySourceFile', {
       'sourceFile': sourceFile,
     });
+    _invalidateQuestionCaches(sourceFile: sourceFile);
   }
 
   Future<int> insertStudyFile(StudyFileModel file) async {
     final id = await _channel.invokeMethod<int>('insertStudyFile', {
       'studyFile': file.toMap(),
     });
+    _invalidateStudyFileCache();
     return id ?? 0;
   }
 
   Future<List<StudyFileModel>> getStudyFiles() async {
-    final raw = await _channel.invokeMethod<dynamic>('getStudyFiles');
-    final files = (raw as List<dynamic>? ?? <dynamic>[])
-        .map((e) => Map<String, Object?>.from(e as Map))
-        .map(StudyFileModel.fromMap)
-        .toList();
-    return StudyFileIntegrityService.deduplicateFiles(files);
+    if (!_cachingEnabled) {
+      final raw = await _channel.invokeMethod<dynamic>('getStudyFiles');
+      final files = (raw as List<dynamic>? ?? <dynamic>[])
+          .map((e) => Map<String, Object?>.from(e as Map))
+          .map(StudyFileModel.fromMap)
+          .toList(growable: false);
+      return StudyFileIntegrityService.deduplicateFiles(files);
+    }
+    final cached = _studyFilesCache;
+    if (cached != null) {
+      return _copyList(cached);
+    }
+    final inFlight = _studyFilesInFlight;
+    if (inFlight != null) {
+      return _copyList(await inFlight);
+    }
+    final future = () async {
+      final raw = await _channel.invokeMethod<dynamic>('getStudyFiles');
+      final files = (raw as List<dynamic>? ?? <dynamic>[])
+          .map((e) => Map<String, Object?>.from(e as Map))
+          .map(StudyFileModel.fromMap)
+          .toList(growable: false);
+      final deduplicated = StudyFileIntegrityService.deduplicateFiles(files);
+      _studyFilesCache = deduplicated;
+      return deduplicated;
+    }();
+    _studyFilesInFlight = future;
+    try {
+      return _copyList(await future);
+    } finally {
+      _studyFilesInFlight = null;
+    }
   }
 
   Future<bool> updateStudyFileQuizSet({
@@ -148,6 +303,13 @@ class DatabaseHelper {
         'extracted_text': extractedText,
       },
     });
+    if (raw == true) {
+      _invalidateStudyFileCache();
+      _invalidateQuestionCaches(
+        sourceFile: fileName,
+        oldSourceFile: oldFileName,
+      );
+    }
     return raw == true;
   }
 
@@ -155,21 +317,48 @@ class DatabaseHelper {
     await _channel.invokeMethod<void>('deleteSourceFileQuizSet', {
       'fileName': fileName,
     });
+    _invalidateStudyFileCache();
+    _invalidateQuestionCaches(sourceFile: fileName);
   }
 
   Future<void> upsertLockedApp(LockedAppModel app) async {
     await _channel.invokeMethod<void>('upsertLockedApp', {
       'lockedApp': app.toMap(),
     });
+    _invalidateLockedAppsCache();
   }
 
   Future<List<LockedAppModel>> getLockedApps() async {
-    final raw = await _channel.invokeMethod<dynamic>('getLockedApps');
-    final list = (raw as List<dynamic>? ?? <dynamic>[])
-        .map((e) => Map<String, Object?>.from(e as Map))
-        .map(LockedAppModel.fromMap)
-        .toList();
-    return list;
+    if (!_cachingEnabled) {
+      final raw = await _channel.invokeMethod<dynamic>('getLockedApps');
+      return (raw as List<dynamic>? ?? <dynamic>[])
+          .map((e) => Map<String, Object?>.from(e as Map))
+          .map(LockedAppModel.fromMap)
+          .toList(growable: false);
+    }
+    final cached = _lockedAppsCache;
+    if (cached != null) {
+      return _copyList(cached);
+    }
+    final inFlight = _lockedAppsInFlight;
+    if (inFlight != null) {
+      return _copyList(await inFlight);
+    }
+    final future = () async {
+      final raw = await _channel.invokeMethod<dynamic>('getLockedApps');
+      final list = (raw as List<dynamic>? ?? <dynamic>[])
+          .map((e) => Map<String, Object?>.from(e as Map))
+          .map(LockedAppModel.fromMap)
+          .toList(growable: false);
+      _lockedAppsCache = list;
+      return list;
+    }();
+    _lockedAppsInFlight = future;
+    try {
+      return _copyList(await future);
+    } finally {
+      _lockedAppsInFlight = null;
+    }
   }
 
   Future<void> setTemporaryUnlock(String packageName, DateTime until) async {
@@ -177,12 +366,14 @@ class DatabaseHelper {
       'packageName': packageName,
       'until': until.toUtc().toIso8601String(),
     });
+    _invalidateLockedAppsCache();
   }
 
   Future<void> clearTemporaryUnlock(String packageName) async {
     await _channel.invokeMethod<void>('clearTemporaryUnlock', {
       'packageName': packageName,
     });
+    _invalidateLockedAppsCache();
   }
 
   Future<void> recordStudyStat({required bool correct}) async {

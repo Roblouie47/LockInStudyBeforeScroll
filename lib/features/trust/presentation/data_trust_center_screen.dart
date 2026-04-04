@@ -211,6 +211,14 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
                 children: [
                   _buildSectionCard(
                     context,
+                    title: 'Remove Ads (Google Play)',
+                    subtitle:
+                        'One-time purchase at PHP 99 to skip quiz-action rewarded ads.',
+                    child: _buildRemoveAdsSection(context),
+                  ),
+                  const SizedBox(height: 12),
+                  _buildSectionCard(
+                    context,
                     title: 'Appearance',
                     subtitle: 'Choose the look you want across the app.',
                     child: SwitchListTile.adaptive(
@@ -269,14 +277,6 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
                         Text(QuizActionAdService.supportResponseSla),
                       ],
                     ),
-                  ),
-                  const SizedBox(height: 12),
-                  _buildSectionCard(
-                    context,
-                    title: 'Remove Ads (Google Play)',
-                    subtitle:
-                        'One-time purchase at PHP 99 to skip quiz-action rewarded ads.',
-                    child: _buildRemoveAdsSection(context),
                   ),
                   const SizedBox(height: 12),
                   _buildSectionCard(
@@ -442,10 +442,12 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
             OutlinedButton.icon(
               onPressed: _billingBusy ? null : _restoreRemoveAds,
               icon: const Icon(Icons.restore_rounded),
-              label: const Text('Restore purchase'),
+              label: const Text('Restore Purchases'),
             ),
             TextButton.icon(
-              onPressed: _billingBusy ? null : () => _loadBilling(refresh: true),
+              onPressed: _billingBusy
+                  ? null
+                  : () => _loadBilling(refresh: true),
               icon: const Icon(Icons.refresh_rounded),
               label: const Text('Refresh status'),
             ),

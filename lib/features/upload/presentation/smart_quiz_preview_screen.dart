@@ -37,6 +37,127 @@ bool _safeBoolValue(Object? value, {bool fallback = false}) {
   return fallback;
 }
 
+double _safeUnitInterval(double value, {double fallback = 0.0}) {
+  final normalizedFallback = !fallback.isFinite
+      ? 0.0
+      : (fallback < 0.0)
+      ? 0.0
+      : (fallback > 1.0)
+      ? 1.0
+      : fallback;
+  if (!value.isFinite) {
+    return normalizedFallback;
+  }
+  if (value < 0.0) {
+    return 0.0;
+  }
+  if (value > 1.0) {
+    return 1.0;
+  }
+  return value;
+}
+
+int _safeConfidencePercent(double value, {int fallback = 0}) {
+  final boundedFallback = fallback < 0
+      ? 0
+      : fallback > 100
+      ? 100
+      : fallback;
+  return (_safeUnitInterval(value, fallback: boundedFallback / 100) * 100)
+      .round();
+}
+
+String _subjectModeLabel(SmartQuizSubjectMode mode) {
+  switch (mode) {
+    case SmartQuizSubjectMode.generalStudy:
+      return 'General study';
+    case SmartQuizSubjectMode.definitionHeavy:
+      return 'Definition-heavy';
+    case SmartQuizSubjectMode.mathAlgebra:
+      return 'Math / Algebra';
+    case SmartQuizSubjectMode.science:
+      return 'Science';
+    case SmartQuizSubjectMode.processHeavy:
+      return 'Process-heavy';
+  }
+}
+
+String _parserLabel(String raw) {
+  final value = _safeTextValue(raw);
+  if (value.isEmpty) {
+    return 'Unknown parser';
+  }
+  return value
+      .replaceAll('_parser', '')
+      .replaceAll('_', ' ')
+      .split(' ')
+      .where((part) => part.trim().isNotEmpty)
+      .map(
+        (part) => '${part[0].toUpperCase()}${part.substring(1).toLowerCase()}',
+      )
+      .join(' ');
+}
+
+String _lineRangeLabel({required int startLineIndex, int? endLineIndex}) {
+  final safeStart = startLineIndex < 0 ? 0 : startLineIndex;
+  final safeEnd = endLineIndex == null || endLineIndex < safeStart
+      ? safeStart
+      : endLineIndex;
+  if (safeEnd <= safeStart) {
+    return 'Line ${safeStart + 1}';
+  }
+  return 'Lines ${safeStart + 1}-${safeEnd + 1}';
+}
+
+String _recordQualityHint(StructuredQuizRecord record) {
+  final generationSafety = record.metadata['generation_safety_score'];
+  final safetyValue = generationSafety is num
+      ? generationSafety.toDouble()
+      : double.tryParse('$generationSafety') ?? record.confidence;
+  final exactMode = _safeBoolValue(record.metadata['exact_mode_recommended']);
+  if (safetyValue >= 0.88) {
+    return exactMode
+        ? 'Ready, exact wording preferred'
+        : 'Ready for transformation';
+  }
+  if (safetyValue >= 0.68) {
+    return exactMode
+        ? 'Review with exact wording'
+        : 'Review before transformation';
+  }
+  return 'Needs careful review';
+}
+
+String _prettyTraceLabel(String raw, {String prefix = ''}) {
+  final value = _safeTextValue(raw);
+  if (value.isEmpty) {
+    return '';
+  }
+  final normalized = value
+      .replaceAll(RegExp(r'^topic[-_]?'), '')
+      .replaceAll(RegExp(r'^section[-_]?'), '')
+      .replaceAll(RegExp(r'^block[-_]?'), '')
+      .replaceAll(RegExp(r'[_-]+'), ' ')
+      .trim();
+  if (normalized.isEmpty) {
+    return '';
+  }
+  final label = normalized
+      .split(' ')
+      .where((part) => part.trim().isNotEmpty)
+      .map((part) => '${part[0].toUpperCase()}${part.substring(1)}')
+      .join(' ');
+  return prefix.isEmpty ? label : '$prefix: $label';
+}
+
+String _recordEvidenceLabel(StructuredQuizRecord record) {
+  final evidence = record.metadata['definition_evidence_score'];
+  final value = evidence is num
+      ? evidence.toDouble()
+      : double.tryParse('$evidence') ?? record.confidence;
+  return 'Evidence ${_safeConfidencePercent(value)}%';
+}
+
 class SmartQuizPreviewScreen extends StatefulWidget {
   const SmartQuizPreviewScreen({
     super.key,
@@ -73,12 +194,15 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
   ];
 
   late final QuizGeneratorService _quizGeneratorService;
+  late SmartQuizPreview _basePreview;
   late List<ParsedContentItem> _items;
   late List<TopicGroup> _groups;
   late List<StructuredQuizRecord> _records;
   late List<SmartQuizCandidate> _generatedCandidates;
   late final ScrollController _contentScrollController;
   final Set<String> _suppressedAutoCandidateIds = <String>{};
+  bool _isRecoveringPreviewContent = false;
+  bool _attemptedPreviewRecovery = false;
   QuizType? _selectedRecordQuizTypeFilter;
   QuizType? _selectedQuizTypeFilter;
 
@@ -88,29 +212,17 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
     _contentScrollController = ScrollController(keepScrollOffset: false);
     _quizGeneratorService =
         widget.quizGeneratorService ?? QuizGeneratorService();
-    _items =
-        widget.initialPreview.items
-            .map((item) => item.copyWith())
-            .toList(growable: true)
-          ..sort(
-            (left, right) => left.sourceIndex.compareTo(right.sourceIndex),
-          );
-    _groups =
-        widget.initialPreview.groups
-            .map((group) => group.copyWith())
-            .toList(growable: true)
-          ..sort((left, right) => left.title.compareTo(right.title));
-    _records =
-        widget.initialPreview.records
-            .map((record) => record.copyWith())
-            .toList(growable: true)
-          ..sort(
-            (left, right) => left.sourceIndex.compareTo(right.sourceIndex),
-          );
-    _generatedCandidates = _buildGeneratedCandidates(
-      _currentPreview,
+    _applyPreviewSnapshot(
+      _prepareInitialPreview(widget.initialPreview),
       preferSerializedCandidates: true,
     );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_contentScrollController.hasClients) {
+        return;
+      }
+      _contentScrollController.jumpTo(0);
+    });
+    _schedulePreviewRecoveryIfNeeded();
   }
 
   @override
@@ -119,8 +231,116 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
     super.dispose();
   }
 
+  void _applyPreviewSnapshot(
+    SmartQuizPreview preview, {
+    required bool preferSerializedCandidates,
+  }) {
+    _basePreview = preview;
+    _items = preview.items.map((item) => item.copyWith()).toList(growable: true)
+      ..sort((left, right) => left.sourceIndex.compareTo(right.sourceIndex));
+    _groups =
+        preview.groups.map((group) => group.copyWith()).toList(growable: true)
+          ..sort((left, right) => left.title.compareTo(right.title));
+    _records =
+        preview.records
+            .map((record) => record.copyWith())
+            .toList(growable: true)
+          ..sort(
+            (left, right) => left.sourceIndex.compareTo(right.sourceIndex),
+          );
+    _generatedCandidates = _buildGeneratedCandidates(
+      _currentPreview,
+      preferSerializedCandidates: preferSerializedCandidates,
+    );
+  }
+
+  String get _previewSourceText {
+    final normalized = _basePreview.normalizedText.trim();
+    if (normalized.isNotEmpty) {
+      return normalized;
+    }
+    return _basePreview.rawText.trim();
+  }
+
+  bool get _needsPreviewRecovery =>
+      _items.isEmpty &&
+      _groups.isEmpty &&
+      _records.isEmpty &&
+      _previewSourceText.isNotEmpty;
+
+  void _schedulePreviewRecoveryIfNeeded() {
+    if (_attemptedPreviewRecovery || !_needsPreviewRecovery) {
+      return;
+    }
+    _attemptedPreviewRecovery = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) {
+        return;
+      }
+      _recoverPreviewContent();
+    });
+  }
+
+  Future<void> _recoverPreviewContent() async {
+    if (_isRecoveringPreviewContent || !_needsPreviewRecovery) {
+      return;
+    }
+
+    setState(() {
+      _isRecoveringPreviewContent = true;
+    });
+
+    try {
+      final recovered = _prepareInitialPreview(
+        await _quizGeneratorService.buildPreview(
+          noteText: _previewSourceText,
+          quizTypes: widget.quizTypes,
+          difficulty: widget.difficulty,
+          preserveSourceWording: true,
+          forceRefresh: true,
+        ),
+      );
+      if (!mounted) {
+        return;
+      }
+      if (recovered.items.isEmpty &&
+          recovered.groups.isEmpty &&
+          recovered.records.isEmpty) {
+        return;
+      }
+      setState(() {
+        _applyPreviewSnapshot(
+          recovered.copyWith(
+            metadata: {
+              ...recovered.metadata,
+              'preview_rehydrated_for_display': true,
+            },
+          ),
+          preferSerializedCandidates: true,
+        );
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_contentScrollController.hasClients) {
+          return;
+        }
+        _contentScrollController.jumpTo(0);
+      });
+    } catch (_) {
+      // Keep the current preview snapshot if recovery does not improve it.
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isRecoveringPreviewContent = false;
+        });
+      }
+    }
+  }
+
   List<StructuredQuizRecord> get _enabledRecords =>
       _records.where((record) => record.isEnabled).toList(growable: false);
+
+  List<ParsedContentItem> get _enabledItems =>
+      _items.where((item) => item.isEnabled).toList(growable: false);
 
   List<QuizType> get _availableRecordQuizTypeFilters {
     return List<QuizType>.from(_quizTypeFilterOrder, growable: false);
@@ -207,7 +427,9 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
         if (sourceCompare != 0) {
           return sourceCompare;
         }
-        final confidenceCompare = right.confidence.compareTo(left.confidence);
+        final confidenceCompare = _safeUnitInterval(
+          right.confidence,
+        ).compareTo(_safeUnitInterval(left.confidence));
         if (confidenceCompare != 0) {
           return confidenceCompare;
         }
@@ -357,7 +579,7 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
       _buildPreview(metadata: _serializedGeneratedCandidateMetadata);
 
   Map<String, Object?> get _serializedGeneratedCandidateMetadata => {
-    ...widget.initialPreview.metadata,
+    ..._basePreview.metadata,
     QuizGeneratorService.previewCandidateOverrideKey: _generatedCandidates
         .map((candidate) => candidate.toMap())
         .toList(growable: false),
@@ -383,13 +605,17 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
         .toList(growable: false);
 
     return widget.initialPreview.copyWith(
+      fingerprint: _basePreview.fingerprint,
+      rawText: _basePreview.rawText,
+      normalizedText: _basePreview.normalizedText,
       items: nextItems,
       groups: nextGroups,
       records: nextRecords,
+      coverage: _basePreview.coverage,
       estimatedQuestionCount: _estimateQuestionCountFor(records: nextRecords),
       averageConfidence: _averageRecordConfidenceFor(enabledRecords),
       metadata: {
-        ...widget.initialPreview.metadata,
+        ..._basePreview.metadata,
         'difficulty': widget.difficulty,
         'quiz_type_ids': widget.quizTypes.map((type) => type.id).toList(),
         'preview_reviewed': true,
@@ -401,6 +627,150 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
     );
   }
 
+  SmartQuizPreview _prepareInitialPreview(SmartQuizPreview preview) {
+    final sourceText = preview.normalizedText.trim().isNotEmpty
+        ? preview.normalizedText
+        : preview.rawText.trim();
+    if (sourceText.isEmpty) {
+      return preview;
+    }
+
+    final needsItems = preview.items.isEmpty;
+    final needsGroups = preview.groups.isEmpty;
+    final needsRecords = preview.records.isEmpty;
+    final needsCoverage = preview.coverage.totalLineCount <= 0;
+    if (!needsItems && !needsGroups && !needsRecords && !needsCoverage) {
+      return preview;
+    }
+
+    try {
+      final recovered = _quizGeneratorService.buildPreviewSync(
+        noteText: sourceText,
+        quizTypes: widget.quizTypes,
+        difficulty: widget.difficulty,
+        preserveSourceWording: true,
+      );
+      final mergedItems = needsItems && recovered.items.isNotEmpty
+          ? recovered.items
+          : preview.items;
+      final mergedGroups = needsGroups && recovered.groups.isNotEmpty
+          ? recovered.groups
+          : preview.groups;
+      final mergedRecords = needsRecords && recovered.records.isNotEmpty
+          ? recovered.records
+          : preview.records;
+      final mergedCoverage =
+          needsCoverage && recovered.coverage.totalLineCount > 0
+          ? recovered.coverage
+          : preview.coverage;
+      final mergedEstimatedQuestionCount = preview.estimatedQuestionCount > 0
+          ? preview.estimatedQuestionCount
+          : recovered.estimatedQuestionCount;
+      final mergedAverageConfidence = _safeUnitInterval(
+        preview.averageConfidence,
+        fallback: recovered.averageConfidence,
+      );
+
+      final recoveredAnything =
+          mergedItems.length != preview.items.length ||
+          mergedGroups.length != preview.groups.length ||
+          mergedRecords.length != preview.records.length ||
+          mergedCoverage.totalLineCount != preview.coverage.totalLineCount;
+      if (!recoveredAnything) {
+        return preview;
+      }
+
+      return preview.copyWith(
+        normalizedText: preview.normalizedText.trim().isNotEmpty
+            ? preview.normalizedText
+            : recovered.normalizedText,
+        items: mergedItems,
+        groups: mergedGroups,
+        records: mergedRecords,
+        coverage: mergedCoverage,
+        estimatedQuestionCount: mergedEstimatedQuestionCount,
+        averageConfidence: mergedAverageConfidence,
+        metadata: {...preview.metadata, 'preview_rehydrated_for_display': true},
+      );
+    } catch (_) {
+      return preview;
+    }
+  }
+
+  List<String> _sourceExcerptLinesFor(SmartQuizPreview preview) {
+    final source = preview.normalizedText.trim().isNotEmpty
+        ? preview.normalizedText
+        : preview.rawText;
+    if (source.trim().isEmpty) {
+      return const <String>[];
+    }
+
+    final lines = <String>[];
+    final seen = <String>{};
+    for (final rawLine in source.split(RegExp(r'\r?\n'))) {
+      final line = rawLine.trim();
+      if (line.isEmpty) {
+        continue;
+      }
+      final key = line.toLowerCase();
+      if (!seen.add(key)) {
+        continue;
+      }
+      lines.add(line);
+      if (lines.length >= 12) {
+        break;
+      }
+    }
+    return lines;
+  }
+
+  ({String title, String content, String sourceLabel})?
+  _summaryPreviewExcerptFor(SmartQuizPreview preview) {
+    if (_enabledRecords.isNotEmpty) {
+      final record = _enabledRecords.first;
+      final title = record.title.trim().isNotEmpty
+          ? record.title.trim()
+          : record.type.label;
+      final content = record.content.trim().isNotEmpty
+          ? record.content.trim()
+          : record.sourceRaw.trim();
+      if (content.isNotEmpty) {
+        return (
+          title: title,
+          content: content,
+          sourceLabel: 'Structured record from line ${record.sourceIndex + 1}',
+        );
+      }
+    }
+
+    if (_enabledItems.isNotEmpty) {
+      final item = _enabledItems.first;
+      final title = item.displayTitle.trim().isNotEmpty
+          ? item.displayTitle.trim()
+          : item.type.label;
+      final content = item.displayContent.trim().isNotEmpty
+          ? item.displayContent.trim()
+          : item.raw.trim();
+      if (content.isNotEmpty) {
+        return (
+          title: title,
+          content: content,
+          sourceLabel: 'Parsed content from line ${item.sourceIndex + 1}',
+        );
+      }
+    }
+
+    final excerptLines = _sourceExcerptLinesFor(preview);
+    if (excerptLines.isNotEmpty) {
+      return (
+        title: 'Source excerpt',
+        content: excerptLines.first,
+        sourceLabel: 'Recovered from the latest source text',
+      );
+    }
+    return null;
+  }
+
   double _averageRecordConfidenceFor(
     List<StructuredQuizRecord> enabledRecords,
   ) {
@@ -409,9 +779,9 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
     }
     final total = enabledRecords.fold<double>(
       0,
-      (sum, record) => sum + record.confidence,
+      (sum, record) => sum + _safeUnitInterval(record.confidence),
     );
-    return total / enabledRecords.length;
+    return _safeUnitInterval(total / enabledRecords.length);
   }
 
   int _estimateQuestionCountFor({required List<StructuredQuizRecord> records}) {
@@ -453,7 +823,9 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
       .toList(growable: false);
 
   List<StructuredQuizRecord> _recordsForGroup(TopicGroup group) => _records
-      .where((record) => record.isEnabled && _recordBelongsToGroup(record, group))
+      .where(
+        (record) => record.isEnabled && _recordBelongsToGroup(record, group),
+      )
       .toList(growable: false);
 
   List<SmartQuizCandidate> _buildGeneratedCandidates(
@@ -738,7 +1110,9 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
     final question = candidate.question.trim();
     switch (type) {
       case QuizType.flashcard:
-        final front = _safeTextValue(candidate.answerPayload['flashcard_front']);
+        final front = _safeTextValue(
+          candidate.answerPayload['flashcard_front'],
+        );
         final back = _safeTextValue(candidate.answerPayload['flashcard_back']);
         return front.isEmpty && back.isEmpty && question.isEmpty;
       case QuizType.matching:
@@ -903,30 +1277,30 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
     );
     final flashcardFrontController = TextEditingController(
       text: _safeTextValue(candidate.answerPayload['flashcard_front']).isEmpty
-        ? candidate.question.trim()
-        : _safeTextValue(candidate.answerPayload['flashcard_front']),
+          ? candidate.question.trim()
+          : _safeTextValue(candidate.answerPayload['flashcard_front']),
     );
     final flashcardBackController = TextEditingController(
       text: _safeTextValue(candidate.answerPayload['flashcard_back']).isEmpty
-        ? (candidate.correctIndex >= 0 &&
-            candidate.correctIndex < candidate.options.length
-          ? candidate.options[candidate.correctIndex].trim()
-          : '')
-        : _safeTextValue(candidate.answerPayload['flashcard_back']),
+          ? (candidate.correctIndex >= 0 &&
+                    candidate.correctIndex < candidate.options.length
+                ? candidate.options[candidate.correctIndex].trim()
+                : '')
+          : _safeTextValue(candidate.answerPayload['flashcard_back']),
     );
     final referenceAnswerController = TextEditingController(
       text: _safeTextValue(candidate.answerPayload['reference_answer']).isEmpty
-        ? (candidate.correctIndex >= 0 &&
-            candidate.correctIndex < candidate.options.length
-          ? candidate.options[candidate.correctIndex].trim()
-          : '')
-        : _safeTextValue(candidate.answerPayload['reference_answer']),
+          ? (candidate.correctIndex >= 0 &&
+                    candidate.correctIndex < candidate.options.length
+                ? candidate.options[candidate.correctIndex].trim()
+                : '')
+          : _safeTextValue(candidate.answerPayload['reference_answer']),
     );
     final keywordsController = TextEditingController(
       text: _safeObjectList(candidate.answerPayload['expected_keywords'])
-        .map((value) => '$value'.trim())
-        .where((value) => value.isNotEmpty)
-        .join(', '),
+          .map((value) => '$value'.trim())
+          .where((value) => value.isNotEmpty)
+          .join(', '),
     );
     final pairControllers = _matchingPairsForCandidate(candidate)
         .map(
@@ -1507,10 +1881,11 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
   }
 
   String _confidenceLabel(double value) {
-    if (value >= 0.82) {
+    final normalized = _safeUnitInterval(value);
+    if (normalized >= 0.82) {
       return 'High confidence';
     }
-    if (value >= 0.64) {
+    if (normalized >= 0.64) {
       return 'Moderate confidence';
     }
     return 'Review carefully';
@@ -1518,10 +1893,11 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
 
   Color _confidenceColor(BuildContext context, double value) {
     final scheme = Theme.of(context).colorScheme;
-    if (value >= 0.82) {
+    final normalized = _safeUnitInterval(value);
+    if (normalized >= 0.82) {
       return scheme.primary;
     }
-    if (value >= 0.64) {
+    if (normalized >= 0.64) {
       return scheme.tertiary;
     }
     return scheme.error;
@@ -1567,6 +1943,27 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
       case QuizType.multipleResponse:
         return 'Multiple Response';
     }
+  }
+
+  QuizType _displayQuizTypeForCandidate(SmartQuizCandidate candidate) {
+    return QuizTypeX.fromId(candidate.questionTypeId) ??
+        QuizType.identification;
+  }
+
+  String _displayQuizTypeLabelForCandidate(SmartQuizCandidate candidate) {
+    final resolved = QuizTypeX.fromId(candidate.questionTypeId);
+    if (resolved != null) {
+      return _quizTypeLabel(resolved);
+    }
+    return 'Imported quiz item';
+  }
+
+  IconData _displayQuizTypeIconForCandidate(SmartQuizCandidate candidate) {
+    final resolved = QuizTypeX.fromId(candidate.questionTypeId);
+    if (resolved != null) {
+      return _iconForQuizType(resolved);
+    }
+    return Icons.quiz_rounded;
   }
 
   IconData _iconForType(ParsedContentType type) {
@@ -1786,10 +2183,7 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
             (current) => current.id == group.id
                 ? current.copyWith(
                     isConfirmed: value,
-                    metadata: {
-                      ...current.metadata,
-                      'preview_reviewed': true,
-                    },
+                    metadata: {...current.metadata, 'preview_reviewed': true},
                   )
                 : current,
           )
@@ -1799,28 +2193,28 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
             (item) => item.groupId == group.id
                 ? item.copyWith(
                     isEnabled: value,
-                    metadata: {
-                      ...item.metadata,
-                      'group_review_enabled': value,
-                    },
+                    metadata: {...item.metadata, 'group_review_enabled': value},
                   )
                 : item,
           )
           .toList(growable: true);
-      _records = _records
-          .map(
-            (record) => _recordBelongsToGroup(record, group)
-                ? record.copyWith(
-                    isEnabled: value,
-                    metadata: {
-                      ...record.metadata,
-                      'group_review_enabled': value,
-                    },
-                  )
-                : record,
-          )
-          .toList(growable: true)
-        ..sort((left, right) => left.sourceIndex.compareTo(right.sourceIndex));
+      _records =
+          _records
+              .map(
+                (record) => _recordBelongsToGroup(record, group)
+                    ? record.copyWith(
+                        isEnabled: value,
+                        metadata: {
+                          ...record.metadata,
+                          'group_review_enabled': value,
+                        },
+                      )
+                    : record,
+              )
+              .toList(growable: true)
+            ..sort(
+              (left, right) => left.sourceIndex.compareTo(right.sourceIndex),
+            );
       _refreshGeneratedCandidates();
     });
   }
@@ -1920,91 +2314,98 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
     final resolvedTitle = nextTitle!;
 
     setState(() {
-      _groups = _groups
-          .map(
-            (current) => current.id == group.id
-                ? current.copyWith(
-                    title: resolvedTitle,
-                    metadata: {
-                      ...current.metadata,
-                      'preview_reviewed': true,
-                    },
-                  )
-                : current,
-          )
-          .toList(growable: true)
-        ..sort((left, right) => left.title.compareTo(right.title));
+      _groups =
+          _groups
+              .map(
+                (current) => current.id == group.id
+                    ? current.copyWith(
+                        title: resolvedTitle,
+                        metadata: {
+                          ...current.metadata,
+                          'preview_reviewed': true,
+                        },
+                      )
+                    : current,
+              )
+              .toList(growable: true)
+            ..sort((left, right) => left.title.compareTo(right.title));
       _items = _items
           .map(
-            (item) => item.groupId == group.id &&
+            (item) =>
+                item.groupId == group.id &&
                     item.type == ParsedContentType.groupedHeading
                 ? item.copyWith(
                     title: resolvedTitle,
-                    metadata: {
-                      ...item.metadata,
-                      'preview_edited': true,
-                    },
+                    metadata: {...item.metadata, 'preview_edited': true},
                   )
                 : item,
           )
           .toList(growable: true);
-      _records = _records
-          .map((record) {
-            if (!_isGroupAggregateRecord(record) || record.groupId != group.id) {
-              return record;
-            }
-            return record.copyWith(
-              title: resolvedTitle,
-              fields: {
-                ...record.fields,
-                if (record.type == StructuredRecordType.categoryItems ||
-                    record.type == StructuredRecordType.processSteps)
-                  'category': resolvedTitle,
-                'group_title': resolvedTitle,
-              },
-              metadata: {
-                ...record.metadata,
-                'preview_edited': true,
-              },
+      _records =
+          _records
+              .map((record) {
+                if (!_isGroupAggregateRecord(record) ||
+                    record.groupId != group.id) {
+                  return record;
+                }
+                return record.copyWith(
+                  title: resolvedTitle,
+                  fields: {
+                    ...record.fields,
+                    if (record.type == StructuredRecordType.categoryItems ||
+                        record.type == StructuredRecordType.processSteps)
+                      'category': resolvedTitle,
+                    'group_title': resolvedTitle,
+                  },
+                  metadata: {...record.metadata, 'preview_edited': true},
+                );
+              })
+              .toList(growable: true)
+            ..sort(
+              (left, right) => left.sourceIndex.compareTo(right.sourceIndex),
             );
-          })
-          .toList(growable: true)
-        ..sort((left, right) => left.sourceIndex.compareTo(right.sourceIndex));
       _refreshGeneratedCandidates();
     });
   }
 
   void _toggleItem(ParsedContentItem item, bool value) {
     setState(() {
-      _items = _items
-          .map(
-            (current) => current.id == item.id
-                ? current.copyWith(
-                    isEnabled: value,
-                    metadata: {
-                      ...current.metadata,
-                      'preview_reviewed': true,
-                    },
-                  )
-                : current,
-          )
-          .toList(growable: true)
-        ..sort((left, right) => left.sourceIndex.compareTo(right.sourceIndex));
-      _records = _records
-          .map(
-            (record) => record.sourceItemIds.length == 1 &&
-                    record.sourceItemIds.contains(item.id)
-                ? record.copyWith(
-                    isEnabled: value,
-                    metadata: {
-                      ...record.metadata,
-                      'preview_reviewed': true,
-                    },
-                  )
-                : record,
-          )
-          .toList(growable: true)
-        ..sort((left, right) => left.sourceIndex.compareTo(right.sourceIndex));
+      _items =
+          _items
+              .map(
+                (current) => current.id == item.id
+                    ? current.copyWith(
+                        isEnabled: value,
+                        metadata: {
+                          ...current.metadata,
+                          'preview_reviewed': true,
+                        },
+                      )
+                    : current,
+              )
+              .toList(growable: true)
+            ..sort(
+              (left, right) => left.sourceIndex.compareTo(right.sourceIndex),
+            );
+      _records =
+          _records
+              .map(
+                (record) =>
+                    record.sourceItemIds.length == 1 &&
+                        record.sourceItemIds.contains(item.id)
+                    ? record.copyWith(
+                        isEnabled: value,
+                        metadata: {
+                          ...record.metadata,
+                          'preview_reviewed': true,
+                        },
+                      )
+                    : record,
+              )
+              .toList(growable: true)
+            ..sort(
+              (left, right) => left.sourceIndex.compareTo(right.sourceIndex),
+            );
       _refreshGeneratedCandidates();
     });
   }
@@ -2131,10 +2532,13 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
     }
 
     setState(() {
-      _items = _items
-          .map((current) => current.id == nextItem.id ? nextItem : current)
-          .toList(growable: true)
-        ..sort((left, right) => left.sourceIndex.compareTo(right.sourceIndex));
+      _items =
+          _items
+              .map((current) => current.id == nextItem.id ? nextItem : current)
+              .toList(growable: true)
+            ..sort(
+              (left, right) => left.sourceIndex.compareTo(right.sourceIndex),
+            );
       _refreshGeneratedCandidates();
     });
   }
@@ -2186,8 +2590,8 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
         StructuredRecordType.categoryItems ||
         StructuredRecordType.processSteps =>
           ((_safeObjectList(record.fields['items']).isNotEmpty
-                      ? _safeObjectList(record.fields['items'])
-                      : _safeObjectList(record.fields['steps'])))
+                  ? _safeObjectList(record.fields['items'])
+                  : _safeObjectList(record.fields['steps'])))
               .map((value) => '$value'.trim())
               .where((value) => value.isNotEmpty)
               .join('\n'),
@@ -2208,7 +2612,10 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
         _ => '',
       },
     );
-    var truthValue = _safeBoolValue(record.fields['truth_value'], fallback: true);
+    var truthValue = _safeBoolValue(
+      record.fields['truth_value'],
+      fallback: true,
+    );
     String? validationMessage;
     StructuredQuizRecord? updatedRecord;
 
@@ -2744,6 +3151,8 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
               children: [
                 _buildSummaryCard(theme, scheme, preview),
                 const SizedBox(height: 16),
+                _buildParsedContentCard(theme, scheme, preview),
+                const SizedBox(height: 16),
                 _buildTopicGroupsCard(theme, scheme, preview),
                 const SizedBox(height: 16),
                 _buildStructuredRecordsCard(theme, scheme, preview),
@@ -2833,11 +3242,126 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
     );
   }
 
+  Widget _buildParsedContentCard(
+    ThemeData theme,
+    ColorScheme scheme,
+    SmartQuizPreview preview,
+  ) {
+    final excerptLines = _sourceExcerptLinesFor(preview);
+    return AppSectionCard(
+      accentColor: scheme.primary,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          AppSectionHeader(
+            eyebrow: 'Source review',
+            title: 'Parsed Content',
+            description:
+                'Review the extracted lines and detected relationships before confirming the quiz items.',
+            icon: Icons.segment_rounded,
+            accentColor: scheme.primary,
+          ),
+          const SizedBox(height: 16),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              _PreviewStatChip(
+                icon: Icons.notes_rounded,
+                label: 'Parsed items',
+                value: '${_items.length}',
+              ),
+              _PreviewStatChip(
+                icon: Icons.checklist_rounded,
+                label: 'Enabled items',
+                value: '${_enabledItems.length}',
+              ),
+              _PreviewStatChip(
+                icon: Icons.article_outlined,
+                label: 'Source lines',
+                value: '${preview.coverage.totalLineCount}',
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          if (_items.isNotEmpty)
+            Column(
+              children: _items
+                  .asMap()
+                  .entries
+                  .map((entry) {
+                    final item = entry.value;
+                    return Padding(
+                      padding: EdgeInsets.only(
+                        bottom: entry.key == _items.length - 1 ? 0 : 10,
+                      ),
+                      child: KeyedSubtree(
+                        key: ValueKey<String>('parsed-item-${item.id}'),
+                        child: _buildParsedItemCard(theme, scheme, item),
+                      ),
+                    );
+                  })
+                  .toList(growable: false),
+            )
+          else if (excerptLines.isNotEmpty)
+            Column(
+              children: excerptLines
+                  .asMap()
+                  .entries
+                  .map((entry) {
+                    return Padding(
+                      padding: EdgeInsets.only(
+                        bottom: entry.key == excerptLines.length - 1 ? 0 : 10,
+                      ),
+                      child: _SourceExcerptCard(
+                        key: ValueKey<String>(
+                          'source-excerpt-line-${entry.key}',
+                        ),
+                        index: entry.key + 1,
+                        line: entry.value,
+                      ),
+                    );
+                  })
+                  .toList(growable: false),
+            )
+          else
+            const _PreviewEmptyCard(
+              icon: Icons.segment_rounded,
+              message:
+                  'No parsed content is available to review yet. Add source text, then open the preview again.',
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildSummaryCard(
     ThemeData theme,
     ColorScheme scheme,
     SmartQuizPreview preview,
   ) {
+    final averageConfidence = _safeUnitInterval(preview.averageConfidence);
+    final previewExcerpt = _summaryPreviewExcerptFor(preview);
+    final diagnostics = preview.diagnostics;
+    final recordParserCounts =
+        diagnostics.metadata['record_parser_counts'] is Map
+        ? Map<String, Object?>.from(
+            diagnostics.metadata['record_parser_counts'] as Map,
+          )
+        : const <String, Object?>{};
+    final topRecordParserEntry = recordParserCounts.entries
+        .fold<MapEntry<String, Object?>?>(null, (best, entry) {
+          final bestCount = best?.value is num
+              ? (best!.value as num).toInt()
+              : -1;
+          final nextCount = entry.value is num
+              ? (entry.value as num).toInt()
+              : int.tryParse('${entry.value}') ?? -1;
+          if (nextCount <= bestCount) {
+            return best;
+          }
+          return entry;
+        });
     return AppSectionCard(
       accentColor: widget.usesOfflineExtraction
           ? scheme.tertiary
@@ -2863,6 +3387,25 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
               label: const Text('Add'),
             ),
           ),
+          if (previewExcerpt != null) ...[
+            const SizedBox(height: 16),
+            _PreviewExcerptCard(
+              key: const ValueKey<String>('smart-preview-excerpt'),
+              title: previewExcerpt.title,
+              content: previewExcerpt.content,
+              sourceLabel: previewExcerpt.sourceLabel,
+            ),
+          ],
+          if (_isRecoveringPreviewContent) ...[
+            const SizedBox(height: 16),
+            AppInfoBanner(
+              icon: Icons.refresh_rounded,
+              title: 'Refreshing preview',
+              message:
+                  'Rebuilding the latest review content from your source text.',
+              accentColor: scheme.primary,
+            ),
+          ],
           const SizedBox(height: 16),
           Wrap(
             spacing: 10,
@@ -2900,6 +3443,27 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
                 value:
                     '${preview.coverage.lowConfidenceLineCount + preview.coverage.skippedLineCount}',
               ),
+              _PreviewStatChip(
+                icon: Icons.school_rounded,
+                label: 'Subject mode',
+                value: _subjectModeLabel(diagnostics.subjectMode),
+              ),
+              _PreviewStatChip(
+                icon: Icons.build_circle_outlined,
+                label: 'Repaired',
+                value: '${diagnostics.repairedRecordCount}',
+              ),
+              _PreviewStatChip(
+                icon: Icons.merge_type_rounded,
+                label: 'Conflicts',
+                value:
+                    '${diagnostics.conflictResolvedCount}/${diagnostics.unresolvedConflictCount}',
+              ),
+              _PreviewStatChip(
+                icon: Icons.refresh_rounded,
+                label: 'Recovered',
+                value: '${diagnostics.secondPassRecoveredRecordCount}',
+              ),
             ],
           ),
           const SizedBox(height: 14),
@@ -2909,20 +3473,20 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(999),
                   child: LinearProgressIndicator(
-                    value: preview.averageConfidence.clamp(0.0, 1.0),
+                    value: averageConfidence,
                     minHeight: 10,
                     backgroundColor: scheme.surfaceContainerHighest,
                     valueColor: AlwaysStoppedAnimation<Color>(
-                      _confidenceColor(context, preview.averageConfidence),
+                      _confidenceColor(context, averageConfidence),
                     ),
                   ),
                 ),
               ),
               const SizedBox(width: 12),
               Text(
-                _confidenceLabel(preview.averageConfidence),
+                _confidenceLabel(averageConfidence),
                 style: theme.textTheme.labelLarge?.copyWith(
-                  color: _confidenceColor(context, preview.averageConfidence),
+                  color: _confidenceColor(context, averageConfidence),
                   fontWeight: FontWeight.w700,
                 ),
               ),
@@ -2935,6 +3499,63 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
               title: 'Coverage review',
               message: preview.coverage.skipReasons.entries.first.key,
               accentColor: scheme.primary,
+            ),
+          ],
+          if (topRecordParserEntry != null ||
+              diagnostics.weakAreas.isNotEmpty ||
+              diagnostics.sectionCoverage.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Diagnostics snapshot',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      if (topRecordParserEntry != null)
+                        Chip(
+                          label: Text(
+                            'Top parser: ${_parserLabel(topRecordParserEntry.key)}',
+                          ),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      if (diagnostics.sectionCoverage.isNotEmpty)
+                        Chip(
+                          label: Text(
+                            'Sections tracked: ${diagnostics.sectionCoverage.length}',
+                          ),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      Chip(
+                        label: Text(
+                          'Stages: ${diagnostics.stageSummaries.length}',
+                        ),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ],
+                  ),
+                  if (diagnostics.weakAreas.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      diagnostics.weakAreas.first,
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  ],
+                ],
+              ),
             ),
           ],
         ],
@@ -3119,10 +3740,14 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
           children: [
             Icon(_iconForQuizType(type), size: 18, color: scheme.primary),
             const SizedBox(width: 8),
-            Text(
-              '${_quizTypeLabel(type)} (${records.length})',
-              style: theme.textTheme.titleSmall?.copyWith(
-                fontWeight: FontWeight.w700,
+            Expanded(
+              child: Text(
+                '${_quizTypeLabel(type)} (${records.length})',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
               ),
             ),
           ],
@@ -3220,22 +3845,71 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
                   'No ${_quizTypeLabel(_selectedQuizTypeFilter!)} items are available from the current structure.',
             )
           else if (_selectedQuizTypeFilter == null)
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                for (final type in _availableQuizTypeFilters)
-                  if ((groupedCandidates[type] ?? const <SmartQuizCandidate>[])
-                      .isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 14),
-                      child: _buildCandidateTypeSection(
-                        theme,
-                        scheme,
-                        type,
-                        groupedCandidates[type]!,
+            Builder(
+              builder: (context) {
+                final sections = _availableQuizTypeFilters
+                    .where(
+                      (type) =>
+                          (groupedCandidates[type] ??
+                                  const <SmartQuizCandidate>[])
+                              .isNotEmpty,
+                    )
+                    .toList(growable: false);
+
+                if (sections.isEmpty) {
+                  return Column(
+                    children: _filteredCandidates
+                        .asMap()
+                        .entries
+                        .map((entry) {
+                          final candidate = entry.value;
+                          final displayType = _displayQuizTypeForCandidate(
+                            candidate,
+                          );
+                          return Padding(
+                            padding: EdgeInsets.only(
+                              bottom:
+                                  entry.key == _filteredCandidates.length - 1
+                                  ? 0
+                                  : 10,
+                            ),
+                            child: _GeneratedQuizCandidateCard(
+                              key: ValueKey<String>(
+                                'generated-candidate-${candidate.id}',
+                              ),
+                              index: entry.key + 1,
+                              candidate: candidate,
+                              type: displayType,
+                              typeLabel: _displayQuizTypeLabelForCandidate(
+                                candidate,
+                              ),
+                              icon: _displayQuizTypeIconForCandidate(candidate),
+                              onEdit: () => _editGeneratedCandidate(candidate),
+                              onDelete: () =>
+                                  _removeGeneratedCandidate(candidate),
+                            ),
+                          );
+                        })
+                        .toList(growable: false),
+                  );
+                }
+
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final type in sections)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 14),
+                        child: _buildCandidateTypeSection(
+                          theme,
+                          scheme,
+                          type,
+                          groupedCandidates[type]!,
+                        ),
                       ),
-                    ),
-              ],
+                  ],
+                );
+              },
             )
           else
             Column(
@@ -3244,9 +3918,7 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
                   .entries
                   .map((entry) {
                     final candidate = entry.value;
-                    final type =
-                        QuizTypeX.fromId(candidate.questionTypeId) ??
-                        QuizType.identification;
+                    final type = _displayQuizTypeForCandidate(candidate);
                     return Padding(
                       padding: EdgeInsets.only(
                         bottom: entry.key == _filteredCandidates.length - 1
@@ -3260,8 +3932,8 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
                         index: entry.key + 1,
                         candidate: candidate,
                         type: type,
-                        typeLabel: _quizTypeLabel(type),
-                        icon: _iconForQuizType(type),
+                        typeLabel: _displayQuizTypeLabelForCandidate(candidate),
+                        icon: _displayQuizTypeIconForCandidate(candidate),
                         onEdit: () => _editGeneratedCandidate(candidate),
                         onDelete: () => _removeGeneratedCandidate(candidate),
                       ),
@@ -3288,10 +3960,14 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
           children: [
             Icon(_iconForQuizType(type), size: 18, color: scheme.primary),
             const SizedBox(width: 8),
-            Text(
-              '${_quizTypeLabel(type)} (${items.length})',
-              style: theme.textTheme.titleSmall?.copyWith(
-                fontWeight: FontWeight.w700,
+            Expanded(
+              child: Text(
+                '${_quizTypeLabel(type)} (${items.length})',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
               ),
             ),
           ],
@@ -3393,7 +4069,6 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
     );
   }
 
-  // ignore: unused_element
   Widget _buildParsedItemCard(
     ThemeData theme,
     ColorScheme scheme,
@@ -3415,104 +4090,130 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
       ),
       child: Padding(
         padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final compact = constraints.maxWidth < 430;
+
+            final leading = Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: confidenceColor.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Icon(_iconForType(item.type), color: confidenceColor),
+            );
+
+            final details = Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    item.displayTitle,
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(item.displayContent, style: theme.textTheme.bodyMedium),
+                ],
+              ),
+            );
+
+            final toggle = Switch.adaptive(
+              value: item.isEnabled,
+              onChanged: (value) => _toggleItem(item, value),
+            );
+
+            return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: confidenceColor.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Icon(_iconForType(item.type), color: confidenceColor),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
+                if (!compact)
+                  Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        item.displayTitle,
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
+                      leading,
+                      const SizedBox(width: 12),
+                      details,
+                      toggle,
+                    ],
+                  )
+                else
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [leading, const SizedBox(width: 12), details],
                       ),
-                      const SizedBox(height: 4),
-                      Text(
-                        item.displayContent,
-                        style: theme.textTheme.bodyMedium,
-                      ),
+                      const SizedBox(height: 10),
+                      Align(alignment: Alignment.centerRight, child: toggle),
                     ],
                   ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    Chip(
+                      label: Text(item.type.label),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    Chip(
+                      label: Text(
+                        '${_safeConfidencePercent(item.confidence)}% confidence',
+                      ),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    Chip(
+                      label: Text('Line ${item.sourceIndex + 1}'),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    if (group != null)
+                      Chip(
+                        label: Text(group.title),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                  ],
                 ),
-                Switch.adaptive(
-                  value: item.isEnabled,
-                  onChanged: (value) => _toggleItem(item, value),
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                Chip(
-                  label: Text(item.type.label),
-                  visualDensity: VisualDensity.compact,
-                ),
-                Chip(
-                  label: Text('${(item.confidence * 100).round()}% confidence'),
-                  visualDensity: VisualDensity.compact,
-                ),
-                Chip(
-                  label: Text('Line ${item.sourceIndex + 1}'),
-                  visualDensity: VisualDensity.compact,
-                ),
-                if (group != null)
-                  Chip(
-                    label: Text(group.title),
-                    visualDensity: VisualDensity.compact,
-                  ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                if (item.canEditTitle || item.canEditContent)
-                  TextButton.icon(
-                    onPressed: () => _editItem(item),
-                    icon: const Icon(Icons.edit_rounded),
-                    label: const Text('Refine'),
-                  ),
-                TextButton.icon(
-                  onPressed: () {
-                    showDialog<void>(
-                      context: context,
-                      builder: (context) {
-                        return AlertDialog(
-                          title: const Text('Source line'),
-                          content: SingleChildScrollView(
-                            child: Text(item.raw.trim()),
-                          ),
-                          actions: [
-                            FilledButton(
-                              onPressed: () => Navigator.of(context).pop(),
-                              child: const Text('Close'),
-                            ),
-                          ],
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    if (item.canEditTitle || item.canEditContent)
+                      TextButton.icon(
+                        onPressed: () => _editItem(item),
+                        icon: const Icon(Icons.edit_rounded),
+                        label: const Text('Refine'),
+                      ),
+                    TextButton.icon(
+                      onPressed: () {
+                        showDialog<void>(
+                          context: context,
+                          builder: (context) {
+                            return AlertDialog(
+                              title: const Text('Source line'),
+                              content: SingleChildScrollView(
+                                child: Text(item.raw.trim()),
+                              ),
+                              actions: [
+                                FilledButton(
+                                  onPressed: () => Navigator.of(context).pop(),
+                                  child: const Text('Close'),
+                                ),
+                              ],
+                            );
+                          },
                         );
                       },
-                    );
-                  },
-                  icon: const Icon(Icons.description_outlined),
-                  label: const Text('View source'),
+                      icon: const Icon(Icons.description_outlined),
+                      label: const Text('View source'),
+                    ),
+                  ],
                 ),
               ],
-            ),
-          ],
+            );
+          },
         ),
       ),
     );
@@ -3588,11 +4289,36 @@ class _StructuredRecordCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final confidenceColor = record.confidence >= 0.82
+    final normalizedConfidence = _safeUnitInterval(record.confidence);
+    final sourceTrace = record.sourceTrace;
+    final confidenceColor = normalizedConfidence >= 0.82
         ? scheme.primary
-        : record.confidence >= 0.64
+        : normalizedConfidence >= 0.64
         ? scheme.tertiary
         : scheme.error;
+    final parserId = _safeTextValue(
+      record.metadata['record_builder_parser_id'] ??
+          sourceTrace?.metadata['record_builder_parser_id'] ??
+          record.metadata['specialized_parser'] ??
+          sourceTrace?.parserType,
+    );
+    final lineLabel = _lineRangeLabel(
+      startLineIndex: sourceTrace?.startLineIndex ?? record.sourceIndex,
+      endLineIndex: sourceTrace?.endLineIndex ?? record.sourceEndIndex,
+    );
+    final qualityHint = _recordQualityHint(record);
+    final sectionLabel = _prettyTraceLabel(
+      _safeTextValue(record.sectionId ?? sourceTrace?.sectionId),
+      prefix: 'Section',
+    );
+    final topicLabel = _prettyTraceLabel(
+      _safeTextValue(record.topicId ?? sourceTrace?.topicId),
+      prefix: 'Topic',
+    );
+    final blockIndex =
+        (sourceTrace?.blockIndex ??
+                (record.metadata['source_block_index'] as num?))
+            ?.toInt();
 
     return Container(
       padding: const EdgeInsets.all(14),
@@ -3666,13 +4392,43 @@ class _StructuredRecordCard extends StatelessWidget {
             runSpacing: 8,
             children: [
               Chip(
-                label: Text('Line ${record.sourceIndex + 1}'),
+                label: Text(lineLabel),
                 visualDensity: VisualDensity.compact,
               ),
               Chip(
-                label: Text('${(record.confidence * 100).round()}% confidence'),
+                label: Text(
+                  '${_safeConfidencePercent(record.confidence)}% confidence',
+                ),
                 visualDensity: VisualDensity.compact,
               ),
+              Chip(
+                label: Text(qualityHint),
+                visualDensity: VisualDensity.compact,
+              ),
+              Chip(
+                label: Text(_recordEvidenceLabel(record)),
+                visualDensity: VisualDensity.compact,
+              ),
+              if (parserId.isNotEmpty)
+                Chip(
+                  label: Text(_parserLabel(parserId)),
+                  visualDensity: VisualDensity.compact,
+                ),
+              if (sectionLabel.isNotEmpty)
+                Chip(
+                  label: Text(sectionLabel),
+                  visualDensity: VisualDensity.compact,
+                ),
+              if (topicLabel.isNotEmpty && topicLabel != sectionLabel)
+                Chip(
+                  label: Text(topicLabel),
+                  visualDensity: VisualDensity.compact,
+                ),
+              if (blockIndex != null)
+                Chip(
+                  label: Text('Block ${blockIndex + 1}'),
+                  visualDensity: VisualDensity.compact,
+                ),
               ...record.supportedQuizTypes.map(
                 (type) => Chip(
                   label: Text(quizTypeLabelBuilder(type)),
@@ -3727,25 +4483,91 @@ class _PreviewStatChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(16),
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 220),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: theme.colorScheme.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 18),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    value,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelLarge,
+                  ),
+                  Text(
+                    label,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
+    );
+  }
+}
+
+class _PreviewExcerptCard extends StatelessWidget {
+  const _PreviewExcerptCard({
+    super.key,
+    required this.title,
+    required this.content,
+    required this.sourceLabel,
+  });
+
+  final String title;
+  final String content;
+  final String sourceLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(icon, size: 18),
-          const SizedBox(width: 8),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(value, style: theme.textTheme.labelLarge),
-              Text(label, style: theme.textTheme.bodySmall),
-            ],
+          Text(
+            title,
+            style: theme.textTheme.labelLarge?.copyWith(
+              fontWeight: FontWeight.w700,
+              color: scheme.primary,
+            ),
           ),
+          const SizedBox(height: 6),
+          Text(
+            content,
+            maxLines: 4,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(sourceLabel, style: theme.textTheme.bodySmall),
         ],
       ),
     );
@@ -3878,7 +4700,7 @@ class _GeneratedQuizCandidateCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final confidence = (candidate.confidence * 100).round();
+    final confidence = _safeConfidencePercent(candidate.confidence);
     const letters = <String>['A', 'B', 'C', 'D'];
 
     Widget buildChoiceList({required bool allowMultiSelect}) {
@@ -4011,9 +4833,9 @@ class _GeneratedQuizCandidateCard extends StatelessWidget {
         );
         final back = backPayload.isEmpty
             ? (candidate.correctIndex >= 0 &&
-                    candidate.correctIndex < candidate.options.length
-                ? candidate.options[candidate.correctIndex].trim()
-                : '')
+                      candidate.correctIndex < candidate.options.length
+                  ? candidate.options[candidate.correctIndex].trim()
+                  : '')
             : backPayload;
         body = Row(
           children: [
@@ -4102,19 +4924,22 @@ class _GeneratedQuizCandidateCard extends StatelessWidget {
         break;
       case QuizType.evaluation:
         final reference =
-          _safeTextValue(candidate.answerPayload['reference_answer'])
-            .isNotEmpty
-          ? _safeTextValue(candidate.answerPayload['reference_answer'])
-          : _safeTextValue(candidate.answerPayload['expected_answer'])
-                .isNotEmpty
-          ? _safeTextValue(candidate.answerPayload['expected_answer'])
-          : _safeTextValue(candidate.answerPayload['sample_answer'])
-                .isNotEmpty
-          ? _safeTextValue(candidate.answerPayload['sample_answer'])
-          : (candidate.correctIndex >= 0 &&
-              candidate.correctIndex < candidate.options.length
-            ? candidate.options[candidate.correctIndex].trim()
-            : '');
+            _safeTextValue(
+              candidate.answerPayload['reference_answer'],
+            ).isNotEmpty
+            ? _safeTextValue(candidate.answerPayload['reference_answer'])
+            : _safeTextValue(
+                candidate.answerPayload['expected_answer'],
+              ).isNotEmpty
+            ? _safeTextValue(candidate.answerPayload['expected_answer'])
+            : _safeTextValue(
+                candidate.answerPayload['sample_answer'],
+              ).isNotEmpty
+            ? _safeTextValue(candidate.answerPayload['sample_answer'])
+            : (candidate.correctIndex >= 0 &&
+                      candidate.correctIndex < candidate.options.length
+                  ? candidate.options[candidate.correctIndex].trim()
+                  : '');
         body = Container(
           width: double.infinity,
           padding: const EdgeInsets.all(14),
@@ -4152,9 +4977,81 @@ class _GeneratedQuizCandidateCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Container(
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final compactActions = constraints.maxWidth < 430;
+
+              final badges = Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: scheme.primaryContainer.withValues(alpha: 0.7),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 2,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Icon(icon, size: 16, color: scheme.onPrimaryContainer),
+                        Text(
+                          typeLabel,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelLarge?.copyWith(
+                            color: scheme.onPrimaryContainer,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      '$confidence% confidence',
+                      style: theme.textTheme.labelLarge?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              );
+
+              final actions = Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  IconButton.outlined(
+                    key: ValueKey<String>('edit-candidate-${candidate.id}'),
+                    onPressed: onEdit,
+                    tooltip: 'Edit quiz item',
+                    icon: const Icon(Icons.edit_rounded, size: 18),
+                  ),
+                  IconButton.outlined(
+                    key: ValueKey<String>('delete-candidate-${candidate.id}'),
+                    onPressed: onDelete,
+                    tooltip: 'Delete quiz item',
+                    icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                  ),
+                ],
+              );
+
+              final leadingIndex = Container(
                 width: 34,
                 height: 34,
                 alignment: Alignment.center,
@@ -4168,81 +5065,36 @@ class _GeneratedQuizCandidateCard extends StatelessWidget {
                     fontWeight: FontWeight.w800,
                   ),
                 ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  crossAxisAlignment: WrapCrossAlignment.center,
+              );
+
+              if (!compactActions) {
+                return Row(
                   children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 8,
-                      ),
-                      decoration: BoxDecoration(
-                        color: scheme.primaryContainer.withValues(alpha: 0.7),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            icon,
-                            size: 16,
-                            color: scheme.onPrimaryContainer,
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            typeLabel,
-                            style: theme.textTheme.labelLarge?.copyWith(
-                              color: scheme.onPrimaryContainer,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 8,
-                      ),
-                      decoration: BoxDecoration(
-                        color: scheme.surfaceContainerHighest,
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Text(
-                        '$confidence% confidence',
-                        style: theme.textTheme.labelLarge?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
+                    leadingIndex,
+                    const SizedBox(width: 10),
+                    Expanded(child: badges),
+                    const SizedBox(width: 8),
+                    actions,
                   ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              Row(
-                mainAxisSize: MainAxisSize.min,
+                );
+              }
+
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  IconButton.outlined(
-                    key: ValueKey<String>('edit-candidate-${candidate.id}'),
-                    onPressed: onEdit,
-                    tooltip: 'Edit quiz item',
-                    icon: const Icon(Icons.edit_rounded, size: 18),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      leadingIndex,
+                      const SizedBox(width: 10),
+                      Expanded(child: badges),
+                    ],
                   ),
-                  const SizedBox(width: 8),
-                  IconButton.outlined(
-                    key: ValueKey<String>('delete-candidate-${candidate.id}'),
-                    onPressed: onDelete,
-                    tooltip: 'Delete quiz item',
-                    icon: const Icon(Icons.delete_outline_rounded, size: 18),
-                  ),
+                  const SizedBox(height: 10),
+                  Align(alignment: Alignment.centerRight, child: actions),
                 ],
-              ),
-            ],
+              );
+            },
           ),
           const SizedBox(height: 14),
           Text(
@@ -4305,6 +5157,53 @@ class _FlashcardPreviewFace extends StatelessWidget {
               fontWeight: FontWeight.w600,
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SourceExcerptCard extends StatelessWidget {
+  const _SourceExcerptCard({
+    super.key,
+    required this.index,
+    required this.line,
+  });
+
+  final int index;
+  final String line;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: scheme.surface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 30,
+            height: 30,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: scheme.primaryContainer,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Text(
+              '$index',
+              style: theme.textTheme.labelLarge?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(child: Text(line, style: theme.textTheme.bodyMedium)),
         ],
       ),
     );

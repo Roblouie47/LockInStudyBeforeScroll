@@ -114,8 +114,19 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Remove Ads (Google Play)'), findsOneWidget);
+    final removeAdsTop = tester
+        .getTopLeft(find.text('Remove Ads (Google Play)'))
+        .dy;
+    final appearanceTop = tester.getTopLeft(find.text('Appearance')).dy;
+    final privacyTop = tester
+        .getTopLeft(find.text('Privacy, Legal, and Support'))
+        .dy;
+
+    expect(removeAdsTop, lessThan(appearanceTop));
+    expect(removeAdsTop, lessThan(privacyTop));
+
     expect(find.textContaining('One-time purchase at PHP 99'), findsOneWidget);
-    expect(find.text('Restore purchase'), findsOneWidget);
+    expect(find.text('Restore Purchases'), findsOneWidget);
     expect(find.textContaining('Buy Remove Ads'), findsOneWidget);
   });
 }

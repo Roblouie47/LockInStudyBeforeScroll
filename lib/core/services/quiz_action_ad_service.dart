@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'billing_service.dart';
 import 'issue_report_service.dart';
+import 'monetization_runtime_config_service.dart';
 
 enum QuizAdAction { createQuiz, generateQuiz }
 
@@ -71,18 +72,8 @@ class QuizActionAdService {
   QuizActionAdService._();
 
   static const Duration rewardedAdDuration = Duration(seconds: 30);
-  static const String _googleTestAndroidAppId =
-      'ca-app-pub-3940256099942544~3347511713';
   static const String _googleTestAndroidRewardedAdUnitId =
       'ca-app-pub-3940256099942544/5224354917';
-  static const String _androidAppId = String.fromEnvironment(
-    'ADMOB_ANDROID_APP_ID',
-    defaultValue: _googleTestAndroidAppId,
-  );
-  static const String _androidRewardedAdUnitId = String.fromEnvironment(
-    'ADMOB_ANDROID_REWARDED_AD_UNIT_ID',
-    defaultValue: _googleTestAndroidRewardedAdUnitId,
-  );
   static const String _supportResponseSla =
       'Support response target: within 24 hours (weekdays).';
   static const String _lastFallbackReasonKey = 'quiz_ad_last_fallback_reason';
@@ -100,6 +91,10 @@ class QuizActionAdService {
   static Future<bool> Function({required bool forceRefresh})?
       _debugEntitlementAccessOverride;
 
+  static String get _androidAppId =>
+      MonetizationRuntimeConfigService.instance.config.admobAndroidAppId;
+  static String get _androidRewardedAdUnitId =>
+      MonetizationRuntimeConfigService.instance.config.rewardedAdUnitId;
   static String get androidAppId => _androidAppId;
   static String get rewardedAdDurationLabel =>
       '${rewardedAdDuration.inSeconds}-second rewarded ad';
@@ -110,11 +105,15 @@ class QuizActionAdService {
       _androidRewardedAdUnitId != _googleTestAndroidRewardedAdUnitId;
   static bool get _isProductionAdConfigMissing =>
       kReleaseMode && !_hasConfiguredRewardedAdUnit;
+    static bool get _testingOverridesEnabled => !kReleaseMode;
   static bool get _isAndroidPlatform =>
-      _debugAndroidPlatformOverride ?? Platform.isAndroid;
+      _testingOverridesEnabled
+      ? (_debugAndroidPlatformOverride ?? Platform.isAndroid)
+      : Platform.isAndroid;
 
   static Future<bool> _hasEntitlementAccess({required bool forceRefresh}) {
-    final override = _debugEntitlementAccessOverride;
+    final override =
+        _testingOverridesEnabled ? _debugEntitlementAccessOverride : null;
     if (override != null) {
       return override(forceRefresh: forceRefresh);
     }
@@ -123,11 +122,17 @@ class QuizActionAdService {
 
   @visibleForTesting
   static void debugSetAndroidPlatformOverride(bool? value) {
+    if (!_testingOverridesEnabled) {
+      return;
+    }
     _debugAndroidPlatformOverride = value;
   }
 
   @visibleForTesting
   static void debugSetOnlineOverride(Future<bool> Function()? value) {
+    if (!_testingOverridesEnabled) {
+      return;
+    }
     _debugOnlineOverride = value;
   }
 
@@ -135,11 +140,17 @@ class QuizActionAdService {
   static void debugSetEntitlementAccessOverride(
     Future<bool> Function({required bool forceRefresh})? value,
   ) {
+    if (!_testingOverridesEnabled) {
+      return;
+    }
     _debugEntitlementAccessOverride = value;
   }
 
   @visibleForTesting
   static void debugResetForTesting() {
+    if (!_testingOverridesEnabled) {
+      return;
+    }
     _initialized = false;
     _initializing = false;
     _showingAd = false;
@@ -150,9 +161,11 @@ class QuizActionAdService {
     _debugAndroidPlatformOverride = null;
     _debugOnlineOverride = null;
     _debugEntitlementAccessOverride = null;
+    MonetizationRuntimeConfigService.instance.debugReset();
   }
 
   static Future<void> initialize() async {
+    await MonetizationRuntimeConfigService.instance.ensureLoaded();
     if (_initialized ||
         _initializing ||
         !_isAndroidPlatform ||
@@ -171,6 +184,7 @@ class QuizActionAdService {
   }
 
   static Future<QuizAdGateStatus> getStatus() async {
+    await MonetizationRuntimeConfigService.instance.ensureLoaded();
     final hasPremium = await _hasEntitlementAccess(forceRefresh: false);
     if (hasPremium) {
       return const QuizAdGateStatus(
@@ -239,6 +253,7 @@ class QuizActionAdService {
   }
 
   static Future<void> primeAdIfNeeded() async {
+    await MonetizationRuntimeConfigService.instance.ensureLoaded();
     if (_rewardedAd != null || _loadingAd || !_isAndroidPlatform) {
       return;
     }
@@ -250,6 +265,7 @@ class QuizActionAdService {
     BuildContext context, {
     required QuizAdAction action,
   }) async {
+    await MonetizationRuntimeConfigService.instance.ensureLoaded();
     final hasPremium = await _hasEntitlementAccess(forceRefresh: true);
     if (hasPremium) {
       return QuizAdGateResult(
@@ -624,7 +640,7 @@ class QuizActionAdService {
   }
 
   static Future<bool> _isOnline() async {
-    final override = _debugOnlineOverride;
+    final override = _testingOverridesEnabled ? _debugOnlineOverride : null;
     if (override != null) {
       return override();
     }
