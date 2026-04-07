@@ -7,6 +7,19 @@ import 'package:lockin_study_before_scroll/core/smart_quiz/smart_quiz_models.dar
 import 'package:lockin_study_before_scroll/features/upload/presentation/smart_quiz_preview_screen.dart';
 
 void main() {
+  Future<void> expectNoOverflow(WidgetTester tester) async {
+    await tester.pump();
+    final exception = tester.takeException();
+    if (exception == null) {
+      return;
+    }
+    expect(
+      exception.toString(),
+      isNot(contains('overflowed')),
+      reason: exception.toString(),
+    );
+  }
+
   testWidgets('Smart Quiz Preview filters generated quiz items by type', (
     tester,
   ) async {
@@ -192,6 +205,86 @@ void main() {
       findsOneWidget,
     );
   });
+
+  testWidgets(
+    'Smart Quiz Preview stays overflow-free on compact portrait and landscape sizes',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      const preview = SmartQuizPreview(
+        fingerprint: 'preview-compact',
+        rawText:
+            'Communication - sharing information\nFeedback - response sent back to the source',
+        normalizedText:
+            'Communication - sharing information\nFeedback - response sent back to the source',
+        items: [
+          ParsedContentItem(
+            id: 'item-1',
+            type: ParsedContentType.termDefinition,
+            title: 'Communication',
+            content: 'sharing information',
+            raw: 'Communication - sharing information',
+            sourceIndex: 0,
+            confidence: 0.94,
+          ),
+          ParsedContentItem(
+            id: 'item-2',
+            type: ParsedContentType.termDefinition,
+            title: 'Feedback',
+            content: 'response sent back to the source',
+            raw: 'Feedback - response sent back to the source',
+            sourceIndex: 1,
+            confidence: 0.9,
+          ),
+        ],
+        groups: [],
+        estimatedQuestionCount: 2,
+        averageConfidence: 0.92,
+      );
+
+      final generator = _FakeQuizGeneratorService(
+        SmartQuizGenerationResult(
+          preview: preview,
+          candidates: [
+            _candidate(
+              id: 'id-1',
+              question:
+                  'Identify the term described by: sharing information between people.',
+              type: QuizType.identification,
+              options: const ['Communication', 'Noise', 'Feedback', 'Channel'],
+              correctIndex: 0,
+            ),
+          ],
+          discardedCount: 0,
+          validationWarnings: const [],
+          usedFallbackCount: 0,
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SmartQuizPreviewScreen(
+            initialPreview: preview,
+            difficulty: 'exact',
+            quizTypes: const {QuizType.identification},
+            usesOfflineExtraction: true,
+            modeLabel: 'Offline Smart Mode',
+            quizGeneratorService: generator,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await expectNoOverflow(tester);
+
+      tester.view.physicalSize = const Size(640, 320);
+      await tester.pump();
+      await tester.pumpAndSettle();
+      await expectNoOverflow(tester);
+    },
+  );
 
   testWidgets(
     'Smart Quiz Preview shows parsed content when structured records are not available yet',

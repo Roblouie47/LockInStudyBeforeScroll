@@ -240,6 +240,7 @@ Recommended commands (from repo root):
 ## 14) Environment Variables and Secrets (Release-Critical)
 Ad and billing identifiers:
 - ADMOB_ANDROID_APP_ID
+- ADMOB_ANDROID_BANNER_AD_UNIT_ID
 - ADMOB_ANDROID_REWARDED_AD_UNIT_ID
 - ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID
 - REMOVE_ADS_PRODUCT_ID

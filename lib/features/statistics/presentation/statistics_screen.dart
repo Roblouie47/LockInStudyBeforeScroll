@@ -10,6 +10,7 @@ import '../../../../core/services/quiz_personalization_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/theme/layout_tokens.dart';
 import '../../../../core/widgets/app_surfaces.dart';
+import '../../../../core/widgets/inline_banner_ad_slot.dart';
 import 'achievements_screen.dart';
 import 'missing_quiz_screen.dart';
 import 'review_notes_screen.dart';
@@ -173,10 +174,12 @@ class _StatisticsScreenState extends State<StatisticsScreen>
 
   List<StudyStatModel> _statsForCurrentYear(Iterable<StudyStatModel> stats) {
     final year = DateTime.now().year;
-    return stats.where((stat) {
-      final parsed = DateTime.tryParse(stat.dateKey);
-      return parsed != null && parsed.year == year;
-    }).toList(growable: false);
+    return stats
+        .where((stat) {
+          final parsed = DateTime.tryParse(stat.dateKey);
+          return parsed != null && parsed.year == year;
+        })
+        .toList(growable: false);
   }
 
   Color _weakTopicStatusColor(double accuracy) {
@@ -932,6 +935,9 @@ class _StatisticsScreenState extends State<StatisticsScreen>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  const InlineBannerAdSlot(
+                    placement: BannerAdPlacement.statisticsTop,
+                  ),
                   AppSectionCard(
                     accentColor: colorScheme.primary,
                     child: Column(
@@ -1250,11 +1256,19 @@ class _StatisticsScreenState extends State<StatisticsScreen>
                                                         TextOverflow.ellipsis,
                                                   ),
                                                 ),
-                                                Text(
-                                                  '${percent.toStringAsFixed(1)}% (${item.correct} correct)',
-                                                  style: const TextStyle(
-                                                    fontWeight: FontWeight.w600,
-                                                    fontSize: 12,
+                                                const SizedBox(width: 8),
+                                                Flexible(
+                                                  child: Text(
+                                                    '${percent.toStringAsFixed(1)}% (${item.correct} correct)',
+                                                    maxLines: 2,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    textAlign: TextAlign.right,
+                                                    style: const TextStyle(
+                                                      fontWeight:
+                                                          FontWeight.w600,
+                                                      fontSize: 12,
+                                                    ),
                                                   ),
                                                 ),
                                               ],
@@ -1331,8 +1345,8 @@ class _StatSummaryCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    return SizedBox(
-      height: 150,
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 150),
       child: AppSectionCard(
         padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
         accentColor: color,
@@ -1341,6 +1355,7 @@ class _StatSummaryCard extends StatelessWidget {
           colorScheme.surface,
         ),
         child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Container(
               width: 42,
@@ -1357,10 +1372,13 @@ class _StatSummaryCard extends StatelessWidget {
               style: theme.textTheme.titleLarge?.copyWith(
                 fontWeight: FontWeight.w800,
               ),
+              textAlign: TextAlign.center,
             ),
             const SizedBox(height: 4),
             Text(
               title,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
               style: theme.textTheme.bodySmall?.copyWith(
                 color: colorScheme.onSurfaceVariant,
                 fontWeight: FontWeight.w600,

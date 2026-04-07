@@ -167,6 +167,8 @@ class BillingService {
       'billing_verification_attempt_count';
   static const _verificationBackoffUntilMsKey =
       'billing_verification_backoff_until_ms';
+    static const _verificationServerBackoffUntilMsKey =
+      'billing_verification_server_backoff_until_ms';
 
   static const _secureProofPayloadKey = 'billing_secure_proof_payload';
   static const _secureProofSignatureKey = 'billing_secure_proof_signature';
@@ -195,7 +197,7 @@ class BillingService {
   static const _androidPackageName = 'com.lockin.app';
   static const _defaultPriceLabel = 'PHP 99.00';
 
-  static const _supportEmail = 'support@lockinapp.dev';
+  static const _supportEmail = 'roblouie670@gmail.com';
   static const _supportResponseSla =
       'Support response target: within 24 hours (weekdays).';
   static const _secureTransportFailureMessage =
@@ -209,6 +211,7 @@ class BillingService {
 
   static const Duration _verificationFreshFor = Duration(hours: 6);
   static const Duration _offlineGraceWindow = Duration(days: 7);
+  static const Duration _storeAvailabilityFreshFor = Duration(minutes: 20);
   static const Duration _restoreCooldown = Duration(seconds: 25);
   static const Duration _autoOwnershipSyncCooldown = Duration(minutes: 2);
   static const Duration _ownershipSyncPollInterval = Duration(
@@ -219,6 +222,10 @@ class BillingService {
   static const Duration _maxProofTtl = Duration(hours: 6);
   static const Duration _verificationAttemptWindow = Duration(minutes: 3);
   static const Duration _verificationBackoff = Duration(minutes: 2);
+  static const Duration _maxServerRateLimitBackoff = Duration(minutes: 30);
+  static const Duration _verificationSessionIdempotencyBucket = Duration(
+    minutes: 2,
+  );
   static const Duration _maxSessionTtl = Duration(minutes: 5);
   static const Duration _sessionClockSkewAllowance = Duration(seconds: 45);
   static const Duration _maxStoredPurchaseTokenAge = Duration(days: 30);
@@ -1722,10 +1729,13 @@ class BillingService {
           );
         }
         if (response.statusCode == 429) {
-          return const _BackendVerificationResult(
+          final cooldown = await _persistServerRateLimitCooldown(
+            headers: response.headers,
+            eventName: 'billing_verify_server_rate_limited',
+          );
+          return _BackendVerificationResult(
             success: false,
-            message:
-                'Verification is temporarily rate limited. Please wait and try again.',
+            message: _serverRateLimitMessage(cooldown),
           );
         }
         return const _BackendVerificationResult(
@@ -1859,12 +1869,18 @@ class BillingService {
     required _BillingSecurityPosture securityPosture,
     required http.Client client,
   }) async {
+    final idempotencyKey = await _buildSessionIdempotencyKey(
+      purchaseToken: purchaseToken,
+      reason: reason,
+      securityPosture: securityPosture,
+    );
     final body = <String, Object?>{
       'platform': 'android',
       'packageName': _androidPackageName,
       'productId': _productId,
       'purchaseToken': purchaseToken,
       'verificationReason': reason,
+      'idempotency_key': idempotencyKey,
       'clientSecurity': securityPosture.backendPayload,
       'requestedAtMs': DateTime.now().millisecondsSinceEpoch,
     };
@@ -1874,7 +1890,10 @@ class BillingService {
       response = await client
           .post(
             endpoint,
-            headers: const {'content-type': 'application/json'},
+            headers: {
+              'content-type': 'application/json',
+              'idempotency-key': idempotencyKey,
+            },
             body: jsonEncode(body),
           )
           .timeout(const Duration(seconds: 10));
@@ -1901,10 +1920,13 @@ class BillingService {
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
       if (response.statusCode == 429) {
-        return const _VerificationSessionResult(
+        final cooldown = await _persistServerRateLimitCooldown(
+          headers: response.headers,
+          eventName: 'billing_session_server_rate_limited',
+        );
+        return _VerificationSessionResult(
           success: false,
-          message:
-              'Verification is temporarily rate limited. Please wait and try again.',
+          message: _serverRateLimitMessage(cooldown),
         );
       }
       return const _VerificationSessionResult(
@@ -2054,6 +2076,19 @@ class BillingService {
   _consumeVerificationAttemptBudget() async {
     final prefs = await SharedPreferences.getInstance();
     final nowMs = DateTime.now().millisecondsSinceEpoch;
+
+    final serverBackoffUntilMs =
+        prefs.getInt(_verificationServerBackoffUntilMsKey) ?? 0;
+    if (serverBackoffUntilMs > nowMs) {
+      final remainingMs = serverBackoffUntilMs - nowMs;
+      return _VerificationAttemptGate(
+        allowed: false,
+        message: _serverRateLimitMessage(
+          Duration(milliseconds: remainingMs),
+        ),
+      );
+    }
+
     final backoffUntilMs = prefs.getInt(_verificationBackoffUntilMsKey) ?? 0;
     if (backoffUntilMs > nowMs) {
       return const _VerificationAttemptGate(
@@ -2105,6 +2140,7 @@ class BillingService {
     );
     await prefs.setInt(_verificationAttemptCountKey, 0);
     await prefs.setInt(_verificationBackoffUntilMsKey, 0);
+    await prefs.setInt(_verificationServerBackoffUntilMsKey, 0);
   }
 
   static Future<_IntegrityPayload?> _requestPlayIntegrityPayload({
@@ -2267,7 +2303,7 @@ class BillingService {
     );
 
     final verifiedPurchase = prefs.getBool(_verifiedPurchaseKey) ?? false;
-    final storeAvailable = prefs.getBool(_storeAvailableKey) ?? false;
+    final storedStoreAvailable = prefs.getBool(_storeAvailableKey) ?? false;
     final priceLabel =
         prefs.getString(_priceLabelKey) ??
         _cachedProductDetails?.price ??
@@ -2283,10 +2319,16 @@ class BillingService {
         ? DateTime.fromMillisecondsSinceEpoch(lastCheckedAtMs)
         : null;
 
+    final now = DateTime.now();
+    final storeAvailabilityFresh =
+      lastCheckedAt != null &&
+      now.difference(lastCheckedAt) <= _storeAvailabilityFreshFor;
+    final storeAvailable = storedStoreAvailable && storeAvailabilityFresh;
+
     var offlineGraceActive = false;
     Duration? offlineGraceRemaining;
     if (!storeAvailable && verifiedPurchase && lastVerifiedAt != null) {
-      final elapsed = DateTime.now().difference(lastVerifiedAt);
+      final elapsed = now.difference(lastVerifiedAt);
       final remaining = _offlineGraceWindow - elapsed;
       if (remaining > Duration.zero) {
         offlineGraceActive = true;
@@ -2886,6 +2928,105 @@ class BillingService {
     return digest.bytes
         .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
         .join();
+  }
+
+  static Duration? _readRetryAfterDuration(Map<String, String> headers) {
+    String? headerValue;
+    for (final entry in headers.entries) {
+      if (entry.key.toLowerCase() == 'retry-after') {
+        headerValue = entry.value;
+        break;
+      }
+    }
+    if (headerValue == null) {
+      return null;
+    }
+
+    final trimmed = headerValue.trim();
+    if (trimmed.isEmpty) {
+      return null;
+    }
+
+    final seconds = int.tryParse(trimmed);
+    if (seconds != null && seconds > 0) {
+      return Duration(seconds: seconds);
+    }
+
+    try {
+      final retryAt = HttpDate.parse(trimmed);
+      final now = DateTime.now().toUtc();
+      if (retryAt.isAfter(now)) {
+        return retryAt.difference(now);
+      }
+    } catch (_) {
+      return null;
+    }
+
+    return null;
+  }
+
+  static Duration _sanitizeServerRateLimitBackoff(Duration? retryAfter) {
+    final fallback = _verificationBackoff;
+    if (retryAfter == null || retryAfter.inMilliseconds <= 0) {
+      return fallback;
+    }
+    if (
+        retryAfter.inMilliseconds >
+        _maxServerRateLimitBackoff.inMilliseconds) {
+      return _maxServerRateLimitBackoff;
+    }
+    return retryAfter;
+  }
+
+  static String _serverRateLimitMessage(Duration cooldown) {
+    final seconds = cooldown.inSeconds <= 0 ? 1 : cooldown.inSeconds;
+    return 'Verification is temporarily rate limited. Please wait $seconds seconds and try again.';
+  }
+
+  static Future<Duration> _persistServerRateLimitCooldown({
+    required Map<String, String> headers,
+    required String eventName,
+  }) async {
+    final cooldown = _sanitizeServerRateLimitBackoff(
+      _readRetryAfterDuration(headers),
+    );
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final cooldownUntilMs = nowMs + cooldown.inMilliseconds;
+
+    final prefs = await SharedPreferences.getInstance();
+    final existingUntilMs =
+        prefs.getInt(_verificationServerBackoffUntilMsKey) ?? 0;
+    if (cooldownUntilMs > existingUntilMs) {
+      await prefs.setInt(_verificationServerBackoffUntilMsKey, cooldownUntilMs);
+    }
+
+    await OperationalEventService.logEvent(
+      eventName,
+      fields: {'retry_after_ms': cooldown.inMilliseconds},
+    );
+
+    return cooldown;
+  }
+
+  static Future<String> _buildSessionIdempotencyKey({
+    required String purchaseToken,
+    required String reason,
+    required _BillingSecurityPosture securityPosture,
+  }) async {
+    final purchaseTokenHash = await _hashSha256Hex(purchaseToken);
+    final bucketSpanMs = _verificationSessionIdempotencyBucket.inMilliseconds;
+    final bucket = DateTime.now().millisecondsSinceEpoch ~/ bucketSpanMs;
+    final raw = [
+      purchaseTokenHash,
+      _androidPackageName,
+      _productId,
+      reason.trim(),
+      securityPosture.deviceBindingHash.trim().toLowerCase(),
+      '$bucket',
+    ].join('|');
+    final digest = await _hashSha256Hex(raw);
+    final suffix = digest.isEmpty ? '$bucket' : digest.substring(0, 24);
+    return 'billsess-$bucket-$suffix';
   }
 
   static List<String> _readStringListClaim(Object? raw) {

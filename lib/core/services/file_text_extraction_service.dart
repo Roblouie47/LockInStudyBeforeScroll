@@ -15,6 +15,23 @@ class FileTextExtractionService {
   static const int _maxExtractedChars = 200000;
   static const int _maxExtractedImages = 32;
 
+  static Map<String, Object?> _lastExtractionDiagnostics =
+      const <String, Object?>{};
+
+  static Map<String, Object?> get lastExtractionDiagnostics =>
+      Map<String, Object?>.from(_lastExtractionDiagnostics);
+
+  static const Set<String> _standaloneImageExtensions = {
+    'png',
+    'jpg',
+    'jpeg',
+    'webp',
+    'bmp',
+    'gif',
+    'tif',
+    'tiff',
+  };
+
   static const Set<String> _textLikeExtensions = {
     'txt',
     'md',
@@ -56,6 +73,7 @@ class FileTextExtractionService {
     String path, {
     String? fileNameHint,
   }) async {
+    _lastExtractionDiagnostics = const <String, Object?>{};
     final source = File(path);
     if (!await source.exists()) {
       return '';
@@ -64,8 +82,23 @@ class FileTextExtractionService {
       return '';
     }
 
+    final nativeDetailed = await _safeNativeExtractDetailed(
+      path,
+      fileNameHint: fileNameHint,
+    );
+    if (nativeDetailed != null && nativeDetailed.text.isNotEmpty) {
+      _setLastExtractionDiagnostics(nativeDetailed.diagnostics);
+      return nativeDetailed.text;
+    }
+
     final native = await _safeNativeExtract(path, fileNameHint: fileNameHint);
     if (native.isNotEmpty) {
+      if (_lastExtractionDiagnostics.isEmpty) {
+        _setLastExtractionDiagnostics(<String, Object?>{
+          'native_ocr_pipeline_used': true,
+          'native_diagnostics_available': false,
+        });
+      }
       return native;
     }
 
@@ -82,6 +115,10 @@ class FileTextExtractionService {
     if (ext == 'docx' || ext == 'docm') {
       final docx = await _extractFromDocx(path);
       if (docx.isNotEmpty) {
+        _setLastExtractionDiagnostics(<String, Object?>{
+          'native_ocr_pipeline_used': false,
+          'fallback_source': 'docx_xml',
+        });
         return docx;
       }
     }
@@ -89,6 +126,10 @@ class FileTextExtractionService {
     if (ext == 'pptx' || ext == 'pptm') {
       final pptx = await _extractFromPptx(path);
       if (pptx.isNotEmpty) {
+        _setLastExtractionDiagnostics(<String, Object?>{
+          'native_ocr_pipeline_used': false,
+          'fallback_source': 'pptx_xml',
+        });
         return pptx;
       }
     }
@@ -96,11 +137,22 @@ class FileTextExtractionService {
     if (_textLikeExtensions.contains(ext)) {
       final text = await _extractFromTextFile(path);
       if (text.isNotEmpty) {
+        _setLastExtractionDiagnostics(<String, Object?>{
+          'native_ocr_pipeline_used': false,
+          'fallback_source': 'text_decoder',
+        });
         return text;
       }
     }
 
-    return _extractGenericReadableText(path);
+    final generic = await _extractGenericReadableText(path);
+    if (generic.isNotEmpty) {
+      _setLastExtractionDiagnostics(<String, Object?>{
+        'native_ocr_pipeline_used': false,
+        'fallback_source': 'generic_readable_text',
+      });
+    }
+    return generic;
   }
 
   static Future<List<ExtractedImageModel>> extractImagesFromFile(
@@ -113,6 +165,22 @@ class FileTextExtractionService {
       return const <ExtractedImageModel>[];
     }
     if (await source.length() > _maxProcessableFileBytes) {
+      return const <ExtractedImageModel>[];
+    }
+
+    var ext = _resolveExtension(path, fileNameHint: fileNameHint);
+    if (ext.isEmpty ||
+        (!_isStructuredExtension(ext) &&
+            !_standaloneImageExtensions.contains(ext))) {
+      final sniffed = await _sniffStructuredExtension(path);
+      if (sniffed.isNotEmpty) {
+        ext = sniffed;
+      }
+    }
+
+    // For structured documents, embedded-image OCR text is merged into
+    // extractTextFromFile. Do not expose raw extracted image assets separately.
+    if (_isStructuredExtension(ext)) {
       return const <ExtractedImageModel>[];
     }
 
@@ -135,36 +203,18 @@ class FileTextExtractionService {
       );
     }
 
-    var ext = _resolveExtension(path, fileNameHint: fileNameHint);
-    if (ext.isEmpty || !_isStructuredExtension(ext)) {
-      final sniffed = await _sniffStructuredExtension(path);
-      if (sniffed.isNotEmpty) {
-        ext = sniffed;
+    if (_standaloneImageExtensions.contains(ext)) {
+      final file = File(path);
+      if (!await file.exists()) {
+        return const <ExtractedImageModel>[];
       }
-    }
-
-    if (ext == 'docx' || ext == 'docm') {
-      final images = await _extractOpenXmlImages(
-        path,
-        sourceFileName: normalizedSourceFileName,
-        include: (name) => name.startsWith('word/media/'),
-      );
-      return _normalizeExtractedImages(
-        images,
-        enforcedSourceFileName: normalizedSourceFileName,
-      );
-    }
-
-    if (ext == 'pptx' || ext == 'pptm') {
-      final images = await _extractOpenXmlImages(
-        path,
-        sourceFileName: normalizedSourceFileName,
-        include: (name) => name.startsWith('ppt/media/'),
-      );
-      return _normalizeExtractedImages(
-        images,
-        enforcedSourceFileName: normalizedSourceFileName,
-      );
+      return <ExtractedImageModel>[
+        ExtractedImageModel(
+          path: file.path,
+          sourceFileName: normalizedSourceFileName,
+          mimeType: _mimeTypeFromExtension(ext),
+        ),
+      ];
     }
 
     return const <ExtractedImageModel>[];
@@ -185,6 +235,42 @@ class FileTextExtractionService {
     } catch (_) {
       return '';
     }
+  }
+
+  static Future<_NativeTextExtractionResult?> _safeNativeExtractDetailed(
+    String path, {
+    String? fileNameHint,
+  }) async {
+    try {
+      final payload = await NativeChannelService.extractTextFromFileDetailed(
+        path,
+        fileNameHint: fileNameHint,
+      );
+
+      final text = _normalize('${payload['text'] ?? ''}');
+      final diagnosticsRaw = payload['ocr_diagnostics'];
+      final diagnostics = diagnosticsRaw is Map
+          ? Map<String, Object?>.from(diagnosticsRaw)
+          : const <String, Object?>{};
+
+      if (text.isEmpty && diagnostics.isEmpty) {
+        return null;
+      }
+
+      return _NativeTextExtractionResult(text: text, diagnostics: diagnostics);
+    } on PlatformException {
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static void _setLastExtractionDiagnostics(Map<String, Object?> diagnostics) {
+    if (diagnostics.isEmpty) {
+      _lastExtractionDiagnostics = const <String, Object?>{};
+      return;
+    }
+    _lastExtractionDiagnostics = Map<String, Object?>.from(diagnostics);
   }
 
   static Future<List<ExtractedImageModel>> _safeNativeExtractImages(
@@ -252,155 +338,6 @@ class FileTextExtractionService {
     }
 
     return out;
-  }
-
-  static Future<List<ExtractedImageModel>> _extractOpenXmlImages(
-    String path, {
-    required String sourceFileName,
-    required bool Function(String normalizedName) include,
-  }) async {
-    final parts = await _readZipBinaryParts(path, include);
-    if (parts.isEmpty) {
-      return const <ExtractedImageModel>[];
-    }
-
-    final outputDir = await _prepareFallbackImageOutputDirectory(
-      sourceFileName,
-      path,
-    );
-
-    final images = <ExtractedImageModel>[];
-    for (var index = 0; index < parts.length; index += 1) {
-      if (images.length >= _maxExtractedImages) {
-        break;
-      }
-
-      final part = parts[index];
-      if (!_looksLikeImage(part.bytes)) {
-        continue;
-      }
-
-      final ext =
-          _imageExtensionFromBytes(part.bytes) ??
-          _extension(part.name).trim().toLowerCase();
-      final suffix = ext.isEmpty ? '.png' : '.$ext';
-      final fileName =
-          'img_${(images.length + 1).toString().padLeft(3, '0')}$suffix';
-      final outputFile = File('${outputDir.path}/$fileName');
-      try {
-        await outputFile.writeAsBytes(part.bytes, flush: true);
-      } catch (_) {
-        continue;
-      }
-
-      images.add(
-        ExtractedImageModel(
-          path: outputFile.path,
-          sourceFileName: sourceFileName,
-          mimeType: _mimeTypeFromExtension(ext),
-        ),
-      );
-    }
-
-    return images;
-  }
-
-  static Future<Directory> _prepareFallbackImageOutputDirectory(
-    String sourceFileName,
-    String path,
-  ) async {
-    final normalizedToken = sourceFileName
-        .toLowerCase()
-        .replaceAll(RegExp(r'[^a-z0-9]+'), '_')
-        .replaceAll(RegExp(r'_+'), '_')
-        .replaceAll(RegExp(r'^_|_$'), '')
-        .trim();
-    final token = normalizedToken.isEmpty ? 'source' : normalizedToken;
-    final hash = (sourceFileName + path).hashCode.abs().toRadixString(16);
-    final directory = Directory(
-      '${Directory.systemTemp.path}/lockin_extracted_images/${token}_$hash',
-    );
-    if (await directory.exists()) {
-      await directory.delete(recursive: true);
-    }
-    await directory.create(recursive: true);
-    return directory;
-  }
-
-  static Future<List<_ZipBinaryPart>> _readZipBinaryParts(
-    String path,
-    bool Function(String normalizedName) include,
-  ) async {
-    final file = File(path);
-    if (!await file.exists()) {
-      return const <_ZipBinaryPart>[];
-    }
-
-    try {
-      final bytes = await file.readAsBytes();
-      final archive = ZipDecoder().decodeBytes(bytes, verify: false);
-      final out = <_ZipBinaryPart>[];
-
-      for (final entry in archive.files) {
-        if (!entry.isFile) {
-          continue;
-        }
-        final name = entry.name.replaceAll('\\', '/').toLowerCase();
-        if (!include(name)) {
-          continue;
-        }
-
-        final content = entry.content;
-        if (content is Uint8List) {
-          out.add(_ZipBinaryPart(name: name, bytes: content));
-        } else if (content is List<int>) {
-          out.add(_ZipBinaryPart(name: name, bytes: List<int>.from(content)));
-        }
-      }
-      return out;
-    } catch (_) {
-      return const <_ZipBinaryPart>[];
-    }
-  }
-
-  static bool _looksLikeImage(List<int> bytes) {
-    return _imageExtensionFromBytes(bytes) != null;
-  }
-
-  static String? _imageExtensionFromBytes(List<int> bytes) {
-    if (bytes.length < 12) {
-      return null;
-    }
-    if (bytes[0] == 0x89 &&
-        bytes[1] == 0x50 &&
-        bytes[2] == 0x4E &&
-        bytes[3] == 0x47) {
-      return 'png';
-    }
-    if (bytes[0] == 0xFF && bytes[1] == 0xD8) {
-      return 'jpg';
-    }
-    if (bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46) {
-      return 'gif';
-    }
-    if (bytes[0] == 0x42 && bytes[1] == 0x4D) {
-      return 'bmp';
-    }
-    if (bytes[0] == 0x52 &&
-        bytes[1] == 0x49 &&
-        bytes[2] == 0x46 &&
-        bytes[3] == 0x46 &&
-        bytes[8] == 0x57 &&
-        bytes[9] == 0x45 &&
-        bytes[10] == 0x42 &&
-        bytes[11] == 0x50) {
-      return 'webp';
-    }
-    if ((bytes[0] == 0x49 && bytes[1] == 0x49 && bytes[2] == 0x2A) ||
-        (bytes[0] == 0x4D && bytes[1] == 0x4D && bytes[3] == 0x2A)) {
-      return 'tif';
-    }
-    return null;
   }
 
   static String? _mimeTypeFromExtension(String ext) {
@@ -899,9 +836,12 @@ class _ZipXmlPart {
   final String xml;
 }
 
-class _ZipBinaryPart {
-  const _ZipBinaryPart({required this.name, required this.bytes});
+class _NativeTextExtractionResult {
+  const _NativeTextExtractionResult({
+    required this.text,
+    required this.diagnostics,
+  });
 
-  final String name;
-  final List<int> bytes;
+  final String text;
+  final Map<String, Object?> diagnostics;
 }

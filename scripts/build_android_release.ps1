@@ -125,6 +125,93 @@ function Test-ValidHttpsUrl {
     return $uri.Scheme -ieq 'https' -and -not [string]::IsNullOrWhiteSpace($uri.Host)
 }
 
+function Test-ValidBooleanString {
+    param([string]$Value)
+
+    if ([string]::IsNullOrWhiteSpace($Value)) {
+        return $false
+    }
+
+    $normalized = $Value.Trim().ToLowerInvariant()
+    return $normalized -eq 'true' -or $normalized -eq 'false'
+}
+
+function Test-ValidLoopbackHttpUrl {
+    param([string]$Value)
+
+    if ([string]::IsNullOrWhiteSpace($Value)) {
+        return $false
+    }
+
+    $uri = $null
+    if (-not [Uri]::TryCreate($Value.Trim(), [UriKind]::Absolute, [ref]$uri)) {
+        return $false
+    }
+
+    if ($uri.Scheme -ine 'http' -and $uri.Scheme -ine 'https') {
+        return $false
+    }
+
+    if ([string]::IsNullOrWhiteSpace($uri.Host)) {
+        return $false
+    }
+
+    $host = $uri.Host.Trim().ToLowerInvariant()
+    return $host -eq '127.0.0.1' -or $host -eq 'localhost' -or $host -eq '::1'
+}
+
+function Test-ValidHttpsUrlList {
+    param([string]$Value)
+
+    $tokens = @()
+    if (-not [string]::IsNullOrWhiteSpace($Value)) {
+        $tokens = $Value -split '[\s,;]+' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+    }
+
+    if ($tokens.Count -eq 0) {
+        return $false
+    }
+
+    foreach ($token in $tokens) {
+        if (-not (Test-ValidHttpsUrl -Value $token)) {
+            return $false
+        }
+    }
+
+    return $true
+}
+
+function Test-SameHttpsOrigin {
+    param(
+        [string]$Left,
+        [string]$Right
+    )
+
+    $leftRaw = if ($null -eq $Left) { '' } else { $Left }
+    $rightRaw = if ($null -eq $Right) { '' } else { $Right }
+
+    $leftUri = $null
+    $rightUri = $null
+    if (-not [Uri]::TryCreate($leftRaw.Trim(), [UriKind]::Absolute, [ref]$leftUri)) {
+        return $false
+    }
+    if (-not [Uri]::TryCreate($rightRaw.Trim(), [UriKind]::Absolute, [ref]$rightUri)) {
+        return $false
+    }
+
+    if ($leftUri.Scheme -ine 'https' -or $rightUri.Scheme -ine 'https') {
+        return $false
+    }
+
+    if (-not $leftUri.Host.Equals($rightUri.Host, [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $false
+    }
+
+    $leftPort = if ($leftUri.IsDefaultPort) { 443 } else { $leftUri.Port }
+    $rightPort = if ($rightUri.IsDefaultPort) { 443 } else { $rightUri.Port }
+    return $leftPort -eq $rightPort
+}
+
 function Test-ValidBase64 {
     param([string]$Value)
 
@@ -186,6 +273,50 @@ function Test-ValidPinSet {
     return $true
 }
 
+function Test-ValidAdmobAppId {
+    param([string]$Value)
+
+    if ([string]::IsNullOrWhiteSpace($Value)) {
+        return $false
+    }
+
+    return $Value.Trim() -match '^ca-app-pub-[0-9]{16}~[0-9]{10}$'
+}
+
+function Test-ValidAdmobAdUnitId {
+    param([string]$Value)
+
+    if ([string]::IsNullOrWhiteSpace($Value)) {
+        return $false
+    }
+
+    return $Value.Trim() -match '^ca-app-pub-[0-9]{16}/[0-9]{10}$'
+}
+
+function Test-IsGoogleSampleAdmobValue {
+    param([string]$Value)
+
+    if ([string]::IsNullOrWhiteSpace($Value)) {
+        return $false
+    }
+
+    $normalized = $Value.Trim()
+    $googleTestPublisher = 'ca-app-pub-3940256099942544'
+    $knownGoogleSampleValues = @(
+        'ca-app-pub-3940256099942544~3347511713',
+        'ca-app-pub-3940256099942544/6300978111',
+        'ca-app-pub-3940256099942544/5224354917',
+        'ca-app-pub-3940256099942544/9257395921'
+    )
+
+    if ($knownGoogleSampleValues -contains $normalized) {
+        return $true
+    }
+
+    return $normalized.StartsWith("$googleTestPublisher~", [System.StringComparison]::Ordinal) -or
+        $normalized.StartsWith("$googleTestPublisher/", [System.StringComparison]::Ordinal)
+}
+
 function Invoke-Flutter {
     param([string[]]$Arguments)
 
@@ -221,6 +352,7 @@ Write-Host "Resolved release versionName=$($pubspecVersion.VersionName), version
 
 $requiredReleaseKeys = @(
     'ADMOB_ANDROID_APP_ID',
+    'ADMOB_ANDROID_BANNER_AD_UNIT_ID',
     'ADMOB_ANDROID_REWARDED_AD_UNIT_ID',
     'ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID',
     'REMOVE_ADS_PRODUCT_ID',
@@ -229,6 +361,19 @@ $requiredReleaseKeys = @(
     'BILLING_BACKEND_TLS_PINS',
     'PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER',
     'EXPECTED_RELEASE_SIGNING_CERT_SHA256'
+)
+
+$optionalReleaseKeys = @(
+    'ISSUE_REPORT_ENDPOINT',
+    'ISSUE_REPORT_AUTH_SESSION_ENDPOINT',
+    'ISSUE_REPORT_TLS_PINS',
+    'SYNC_ENDPOINT',
+    'SYNC_AUTH_SESSION_ENDPOINT',
+    'SYNC_ALLOWED_ENDPOINTS',
+    'SYNC_TLS_PINS',
+    'LOCKIN_LOCAL_AI_ENDPOINT',
+    'LOCKIN_ALLOW_LOCAL_AI_LOOPBACK_IN_PROD',
+    'LOCKIN_LOCAL_AI_TRUST_TOKEN'
 )
 
 $resolvedReleaseConfig = @{}
@@ -241,8 +386,49 @@ foreach ($key in $requiredReleaseKeys) {
     $resolvedReleaseConfig[$key] = $value
 }
 
+foreach ($key in $optionalReleaseKeys) {
+    $resolvedReleaseConfig[$key] = Get-ConfiguredValue -Name $key -FallbackMap $releaseProperties
+}
+
 if ($missingReleaseConfig.Count -gt 0) {
     throw "Missing required release configuration values: $($missingReleaseConfig -join ', '). Set env vars or define android/release.properties."
+}
+
+$admobAppId = $resolvedReleaseConfig['ADMOB_ANDROID_APP_ID']
+$bannerAdUnitId = $resolvedReleaseConfig['ADMOB_ANDROID_BANNER_AD_UNIT_ID']
+$rewardedAdUnitId = $resolvedReleaseConfig['ADMOB_ANDROID_REWARDED_AD_UNIT_ID']
+$appOpenAdUnitId = $resolvedReleaseConfig['ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID']
+
+if (-not (Test-ValidAdmobAppId -Value $admobAppId)) {
+    throw 'ADMOB_ANDROID_APP_ID must match ca-app-pub-<publisherId>~<appId>.'
+}
+
+if (-not (Test-ValidAdmobAdUnitId -Value $bannerAdUnitId)) {
+    throw 'ADMOB_ANDROID_BANNER_AD_UNIT_ID must match ca-app-pub-<publisherId>/<adUnitId>.'
+}
+
+if (-not (Test-ValidAdmobAdUnitId -Value $rewardedAdUnitId)) {
+    throw 'ADMOB_ANDROID_REWARDED_AD_UNIT_ID must match ca-app-pub-<publisherId>/<adUnitId>.'
+}
+
+if (-not (Test-ValidAdmobAdUnitId -Value $appOpenAdUnitId)) {
+    throw 'ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID must match ca-app-pub-<publisherId>/<adUnitId>.'
+}
+
+$googleSampleAdKeys = @()
+foreach ($key in @(
+    'ADMOB_ANDROID_APP_ID',
+    'ADMOB_ANDROID_BANNER_AD_UNIT_ID',
+    'ADMOB_ANDROID_REWARDED_AD_UNIT_ID',
+    'ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID'
+)) {
+    if (Test-IsGoogleSampleAdmobValue -Value $resolvedReleaseConfig[$key]) {
+        $googleSampleAdKeys += $key
+    }
+}
+
+if ($googleSampleAdKeys.Count -gt 0) {
+    throw "Google sample AdMob values are not allowed for release builds: $($googleSampleAdKeys -join ', ')."
 }
 
 if (-not (Test-ValidHttpsUrl -Value $resolvedReleaseConfig['BILLING_BACKEND_BASE_URL'])) {
@@ -266,6 +452,116 @@ if (-not [long]::TryParse($projectNumberRaw, [ref]$projectNumber) -or $projectNu
 $normalizedSigningDigest = $resolvedReleaseConfig['EXPECTED_RELEASE_SIGNING_CERT_SHA256'].Replace(':', '').Trim().ToLowerInvariant()
 if ($normalizedSigningDigest -notmatch '^[0-9a-f]{64}$') {
     throw 'EXPECTED_RELEASE_SIGNING_CERT_SHA256 must be a 64-character SHA-256 hex digest.'
+}
+
+$issueReportEndpoint = $resolvedReleaseConfig['ISSUE_REPORT_ENDPOINT']
+$issueReportAuthSessionEndpoint = $resolvedReleaseConfig['ISSUE_REPORT_AUTH_SESSION_ENDPOINT']
+$issueReportTlsPins = $resolvedReleaseConfig['ISSUE_REPORT_TLS_PINS']
+
+if (-not [string]::IsNullOrWhiteSpace($issueReportEndpoint)) {
+    if (-not (Test-ValidHttpsUrl -Value $issueReportEndpoint)) {
+        throw 'ISSUE_REPORT_ENDPOINT must be a valid HTTPS URL when configured.'
+    }
+
+    if (-not (Test-ValidPinSet -Pins $issueReportTlsPins)) {
+        throw 'ISSUE_REPORT_TLS_PINS must contain valid SHA-256 pins when ISSUE_REPORT_ENDPOINT is configured.'
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($issueReportAuthSessionEndpoint)) {
+        if (-not (Test-ValidHttpsUrl -Value $issueReportAuthSessionEndpoint)) {
+            throw 'ISSUE_REPORT_AUTH_SESSION_ENDPOINT must be a valid HTTPS URL when configured.'
+        }
+
+        if (-not (Test-SameHttpsOrigin -Left $issueReportEndpoint -Right $issueReportAuthSessionEndpoint)) {
+            throw 'ISSUE_REPORT_AUTH_SESSION_ENDPOINT must use the same HTTPS host and port as ISSUE_REPORT_ENDPOINT.'
+        }
+    }
+} elseif (-not [string]::IsNullOrWhiteSpace($issueReportAuthSessionEndpoint) -or -not [string]::IsNullOrWhiteSpace($issueReportTlsPins)) {
+    throw 'ISSUE_REPORT_ENDPOINT must be set when ISSUE_REPORT_AUTH_SESSION_ENDPOINT or ISSUE_REPORT_TLS_PINS is provided.'
+}
+
+$syncEndpoint = $resolvedReleaseConfig['SYNC_ENDPOINT']
+$syncAuthSessionEndpoint = $resolvedReleaseConfig['SYNC_AUTH_SESSION_ENDPOINT']
+$syncAllowedEndpoints = $resolvedReleaseConfig['SYNC_ALLOWED_ENDPOINTS']
+$syncTlsPins = $resolvedReleaseConfig['SYNC_TLS_PINS']
+
+if (-not [string]::IsNullOrWhiteSpace($syncEndpoint)) {
+    if (-not (Test-ValidHttpsUrl -Value $syncEndpoint)) {
+        throw 'SYNC_ENDPOINT must be a valid HTTPS URL when configured.'
+    }
+
+    if (-not (Test-ValidPinSet -Pins $syncTlsPins)) {
+        throw 'SYNC_TLS_PINS must contain valid SHA-256 pins when SYNC_ENDPOINT is configured.'
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($syncAuthSessionEndpoint)) {
+        if (-not (Test-ValidHttpsUrl -Value $syncAuthSessionEndpoint)) {
+            throw 'SYNC_AUTH_SESSION_ENDPOINT must be a valid HTTPS URL when configured.'
+        }
+
+        if (-not (Test-SameHttpsOrigin -Left $syncEndpoint -Right $syncAuthSessionEndpoint)) {
+            throw 'SYNC_AUTH_SESSION_ENDPOINT must use the same HTTPS host and port as SYNC_ENDPOINT.'
+        }
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($syncAllowedEndpoints) -and -not (Test-ValidHttpsUrlList -Value $syncAllowedEndpoints)) {
+        throw 'SYNC_ALLOWED_ENDPOINTS must contain valid HTTPS URLs when configured.'
+    }
+} elseif (
+    -not [string]::IsNullOrWhiteSpace($syncAuthSessionEndpoint) -or
+    -not [string]::IsNullOrWhiteSpace($syncAllowedEndpoints) -or
+    -not [string]::IsNullOrWhiteSpace($syncTlsPins)
+) {
+    throw 'SYNC_ENDPOINT must be set when SYNC_AUTH_SESSION_ENDPOINT, SYNC_ALLOWED_ENDPOINTS, or SYNC_TLS_PINS is provided.'
+}
+
+$allowLocalAiLoopbackInProd = $resolvedReleaseConfig['LOCKIN_ALLOW_LOCAL_AI_LOOPBACK_IN_PROD']
+$localAiEndpoint = $resolvedReleaseConfig['LOCKIN_LOCAL_AI_ENDPOINT']
+$localAiTrustToken = $resolvedReleaseConfig['LOCKIN_LOCAL_AI_TRUST_TOKEN']
+
+if (-not [string]::IsNullOrWhiteSpace($allowLocalAiLoopbackInProd) -and -not (Test-ValidBooleanString -Value $allowLocalAiLoopbackInProd)) {
+    throw 'LOCKIN_ALLOW_LOCAL_AI_LOOPBACK_IN_PROD must be true or false when configured.'
+}
+
+$localAiLoopbackEnabled =
+    -not [string]::IsNullOrWhiteSpace($allowLocalAiLoopbackInProd) -and
+    $allowLocalAiLoopbackInProd.Trim().ToLowerInvariant() -eq 'true'
+
+if ($localAiLoopbackEnabled) {
+    if (-not (Test-ValidLoopbackHttpUrl -Value $localAiEndpoint)) {
+        throw 'LOCKIN_LOCAL_AI_ENDPOINT must be an absolute http/https loopback URL when LOCKIN_ALLOW_LOCAL_AI_LOOPBACK_IN_PROD is true.'
+    }
+
+    if ([string]::IsNullOrWhiteSpace($localAiTrustToken) -or $localAiTrustToken.Trim().Length -lt 20) {
+        throw 'LOCKIN_LOCAL_AI_TRUST_TOKEN must be at least 20 characters when LOCKIN_ALLOW_LOCAL_AI_LOOPBACK_IN_PROD is true.'
+    }
+}
+
+$dartDefineKeys = @(
+    'ISSUE_REPORT_ENDPOINT',
+    'ISSUE_REPORT_AUTH_SESSION_ENDPOINT',
+    'ISSUE_REPORT_TLS_PINS',
+    'SYNC_ENDPOINT',
+    'SYNC_AUTH_SESSION_ENDPOINT',
+    'SYNC_ALLOWED_ENDPOINTS',
+    'SYNC_TLS_PINS',
+    'LOCKIN_LOCAL_AI_ENDPOINT',
+    'LOCKIN_ALLOW_LOCAL_AI_LOOPBACK_IN_PROD',
+    'LOCKIN_LOCAL_AI_TRUST_TOKEN'
+)
+
+$dartDefineArgs = @()
+$appliedDartDefineKeys = @()
+foreach ($key in $dartDefineKeys) {
+    $value = $resolvedReleaseConfig[$key]
+    if (-not [string]::IsNullOrWhiteSpace($value)) {
+        $dartDefineArgs += "--dart-define=$key=$value"
+        $appliedDartDefineKeys += $key
+    }
+}
+
+if ($appliedDartDefineKeys.Count -gt 0) {
+    Write-Host "Applying release Dart defines for: $($appliedDartDefineKeys -join ', ')"
 }
 
 function Resolve-SigningValue {
@@ -336,7 +632,7 @@ if (-not $SkipAab -or -not $SkipApk) {
 
 if (-not $SkipAab) {
     $aabSplitPath = Join-Path $SplitDebugInfoRoot 'aab'
-    Invoke-Flutter -Arguments @(
+    $aabBuildArgs = @(
         'build',
         'appbundle',
         '--release',
@@ -344,7 +640,8 @@ if (-not $SkipAab) {
         "--split-debug-info=$aabSplitPath",
         "--build-name=$($pubspecVersion.VersionName)",
         "--build-number=$($pubspecVersion.VersionCode)"
-    )
+    ) + $dartDefineArgs
+    Invoke-Flutter -Arguments $aabBuildArgs
 
     $aabOutput = Join-Path $workspace 'build\app\outputs\bundle\release\app-release.aab'
     if (-not (Test-Path $aabOutput)) {
@@ -354,7 +651,7 @@ if (-not $SkipAab) {
 
 if (-not $SkipApk) {
     $apkSplitPath = Join-Path $SplitDebugInfoRoot 'apk'
-    Invoke-Flutter -Arguments @(
+    $apkBuildArgs = @(
         'build',
         'apk',
         '--release',
@@ -362,7 +659,8 @@ if (-not $SkipApk) {
         "--split-debug-info=$apkSplitPath",
         "--build-name=$($pubspecVersion.VersionName)",
         "--build-number=$($pubspecVersion.VersionCode)"
-    )
+    ) + $dartDefineArgs
+    Invoke-Flutter -Arguments $apkBuildArgs
 
     $apkOutput = Join-Path $workspace 'build\app\outputs\flutter-apk\app-release.apk'
     if (-not (Test-Path $apkOutput)) {

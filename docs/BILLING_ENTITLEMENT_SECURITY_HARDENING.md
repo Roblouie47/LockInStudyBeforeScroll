@@ -5,6 +5,13 @@ This document defines the production security contract for Remove Ads purchase v
 
 The client no longer uses a static embedded backend API key for billing verification.
 
+Reference backend implementation in this repository:
+- `scripts/support_issue_report_service_secure.js`
+
+Billing routes implemented in the reference service:
+- `POST /v1/billing/google-play/verification-session`
+- `POST /v1/billing/google-play/verify-remove-ads`
+
 ## Security Baseline
 - Trust source of truth: backend-verified Google Play purchase data.
 - Client role: submit purchase token and attestation data, then consume signed entitlement proof.
@@ -86,6 +93,12 @@ Recommended response behavior:
 - Return `429` for throttled attempts.
 - Avoid disclosing sensitive internals in error messages.
 - Emit security events for SIEM/alerting.
+
+Reference-service implementation details:
+- Session endpoint applies per-IP and per-purchase-token throttles before issuing a verify session.
+- Verify endpoint applies per-IP and per-purchase-token throttles before verification.
+- Session token (`Bearer`) is one-time and flow-bound.
+- Integrity nonce replay is rejected server-side.
 
 ## Signed Entitlement Proof Requirements
 Backend-issued proof should be signed (Ed25519) and include at least:

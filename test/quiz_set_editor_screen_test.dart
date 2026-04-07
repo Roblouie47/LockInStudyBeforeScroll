@@ -77,6 +77,7 @@ Effective communication includes planning, organization, listening, response, ac
   Future<void> pumpEditor(
     WidgetTester tester, {
     required StudyFileModel file,
+    Size surfaceSize = const Size(430, 5000),
     Future<QuizAdGateResult> Function(
       BuildContext context,
       QuizAdAction action,
@@ -84,7 +85,7 @@ Effective communication includes planning, organization, listening, response, ac
     adGateOverride,
     Future<void> Function(QuizGenerationConfig config)? onRegenerateQuizSet,
   }) async {
-    await tester.binding.setSurfaceSize(const Size(430, 5000));
+    await tester.binding.setSurfaceSize(surfaceSize);
     addTearDown(() async {
       await tester.binding.setSurfaceSize(null);
     });
@@ -200,8 +201,50 @@ Effective communication includes planning, organization, listening, response, ac
       );
       expect(counts['multiple_choice'], 1);
 
-      await tester.pump(const Duration(milliseconds: 3000));
-      await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 3000));
+    await tester.pumpAndSettle();
+  },
+  );
+
+  testWidgets(
+    'Quiz Set Manager stays overflow-free on compact widths',
+    (tester) async {
+      final file = buildFile(
+        fileName:
+            'Very long communication and source reviewer set for compact editor.txt',
+      );
+      final studyFiles = <Map<String, Object?>>[file.toMap()];
+      final currentQuestions = <Map<String, Object?>>[
+        buildQuestionRow(sourceFile: file.fileName),
+      ];
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'getQuestionsBySourceFile':
+                return List<Map<String, Object?>>.from(currentQuestions);
+              case 'getStudyFiles':
+                return studyFiles;
+              case 'updateStudyFileQuizSet':
+                return true;
+              default:
+                return null;
+            }
+          });
+
+      await pumpEditor(
+        tester,
+        file: file,
+        surfaceSize: const Size(320, 820),
+        adGateOverride: (_, __) async => const QuizAdGateResult(
+          granted: true,
+          usedFallback: false,
+          message: 'Generate Quiz unlocked after ad completion.',
+        ),
+      );
+
+      expect(tester.takeException(), isNull);
+      expect(find.byType(QuizSetEditorScreen), findsOneWidget);
     },
   );
 

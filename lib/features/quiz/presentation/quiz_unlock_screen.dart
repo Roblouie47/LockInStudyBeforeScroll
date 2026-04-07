@@ -70,10 +70,14 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
   static const double _matchingAutoScrollMinVelocity = 140;
   static const double _matchingAutoScrollMaxVelocity = 560;
   static const Duration _answerReactionFrameDuration = Duration(
-    milliseconds: 68,
+    milliseconds: 82,
   );
-  static const Duration _answerReactionHoldDuration = Duration(
-    milliseconds: 110,
+  static const Duration _answerReactionVisibleDuration = Duration(seconds: 4);
+  static const Duration _answerReactionFadeDuration = Duration(
+    milliseconds: 240,
+  );
+  static const Duration _answerReactionAdvanceDelay = Duration(
+    milliseconds: 420,
   );
   static const List<String> _happyReactionFrames = <String>[
     'Happy animation/happy_frame_1.png',
@@ -100,6 +104,7 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
   Timer? _matchingAutoScrollTimer;
   Timer? _answerReactionFrameTimer;
   Timer? _answerReactionHideTimer;
+  Timer? _answerReactionDismissTimer;
 
   List<QuestionModel> _questions = [];
   List<QuestionModel> _challengeQuestions = [];
@@ -128,8 +133,8 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
   final DateTime _sessionStartedAt = DateTime.now();
   final Map<int, Map<String, Object?>> _answerStatesByQuestionKey =
       <int, Map<String, Object?>>{};
-  final Map<int, PracticeQuizQuestionProgress> _practiceProgressByQuestionKey =
-      <int, PracticeQuizQuestionProgress>{};
+  final Map<String, PracticeQuizQuestionProgress>
+  _practiceProgressByQuestionKey = <String, PracticeQuizQuestionProgress>{};
   bool _attemptedSessionRestore = false;
   bool _quizSessionRecorded = false;
   bool _suspendSessionPersistence = false;
@@ -152,12 +157,15 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
       const <QuizType, int>{};
   List<String> _assignedSourceFiles = const <String>[];
   Map<QuizType, int> _assignedQuestionCountByType = const <QuizType, int>{};
+  bool _hasAssignedLockedQuizSet = false;
   int _requiredCorrectAnswersForSession = 3;
   bool _matchingDragActive = false;
   double _matchingAutoScrollVelocity = 0;
   Offset? _matchingDragGlobalPosition;
+  bool _lockedReviewWrongOnlyRound = false;
   _AnswerReactionKind? _answerReactionKind;
   int _answerReactionFrameIndex = 0;
+  bool _answerReactionVisible = false;
   bool _reactionAssetsPrimed = false;
 
   late final AnimationController _animationController;
@@ -210,6 +218,7 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     _matchingAutoScrollTimer?.cancel();
     _answerReactionFrameTimer?.cancel();
     _answerReactionHideTimer?.cancel();
+    _answerReactionDismissTimer?.cancel();
     GestureBinding.instance.pointerRouter.removeGlobalRoute(
       _handleGlobalPointerEvent,
     );
@@ -278,6 +287,13 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
             .toList(growable: false)
           ..sort();
     return requested;
+  }
+
+  Duration get _effectiveAnswerAdvanceDelay {
+    if (_hasStrictAssignedQuiz && !_isPracticeMode) {
+      return Duration.zero;
+    }
+    return _answerReactionAdvanceDelay;
   }
 
   bool get _hasScopedSourceSet =>
@@ -608,78 +624,72 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     setState(() => _emergencyCooldown = cooldown);
   }
 
-  Duration _answerReactionDuration(bool isCorrect) {
-    final frames = isCorrect ? _happyReactionFrames : _sadReactionFrames;
-    return (_answerReactionFrameDuration * frames.length) +
-        _answerReactionHoldDuration;
-  }
-
   void _resetAnswerReactionState() {
     _answerReactionFrameTimer?.cancel();
     _answerReactionFrameTimer = null;
     _answerReactionHideTimer?.cancel();
     _answerReactionHideTimer = null;
+    _answerReactionDismissTimer?.cancel();
+    _answerReactionDismissTimer = null;
     _answerReactionKind = null;
     _answerReactionFrameIndex = 0;
-  }
-
-  void _scheduleAnswerReactionHide() {
-    _answerReactionHideTimer?.cancel();
-    _answerReactionHideTimer = Timer(_answerReactionHoldDuration, () {
-      if (!mounted) {
-        _resetAnswerReactionState();
-        return;
-      }
-      setState(_resetAnswerReactionState);
-    });
+    _answerReactionVisible = false;
   }
 
   void _playAnswerReaction(bool isCorrect) {
     final nextKind = isCorrect
         ? _AnswerReactionKind.happy
         : _AnswerReactionKind.sad;
-    final frames = isCorrect ? _happyReactionFrames : _sadReactionFrames;
     _answerReactionFrameTimer?.cancel();
     _answerReactionHideTimer?.cancel();
+    _answerReactionDismissTimer?.cancel();
 
     if (mounted) {
       setState(() {
         _answerReactionKind = nextKind;
         _answerReactionFrameIndex = 0;
+        _answerReactionVisible = true;
       });
     } else {
       _answerReactionKind = nextKind;
       _answerReactionFrameIndex = 0;
+      _answerReactionVisible = true;
     }
 
-    if (frames.length <= 1) {
-      _scheduleAnswerReactionHide();
-      return;
-    }
+    _answerReactionFrameTimer = Timer.periodic(_answerReactionFrameDuration, (
+      timer,
+    ) {
+      final activeFrames = _activeAnswerReactionFrames;
+      if (activeFrames.isEmpty) {
+        timer.cancel();
+        _answerReactionFrameTimer = null;
+        return;
+      }
+      final nextFrameIndex =
+          (_answerReactionFrameIndex + 1) % activeFrames.length;
+      if (!mounted) {
+        _answerReactionFrameIndex = nextFrameIndex;
+        return;
+      }
+      setState(() => _answerReactionFrameIndex = nextFrameIndex);
+    });
 
-    _answerReactionFrameTimer = Timer.periodic(
-      _answerReactionFrameDuration,
-      (timer) {
-        final activeFrames = _activeAnswerReactionFrames;
-        if (activeFrames.isEmpty) {
-          timer.cancel();
-          _answerReactionFrameTimer = null;
-          return;
-        }
-        final nextFrameIndex = _answerReactionFrameIndex + 1;
-        if (nextFrameIndex >= activeFrames.length) {
-          timer.cancel();
-          _answerReactionFrameTimer = null;
-          _scheduleAnswerReactionHide();
-          return;
-        }
+    _answerReactionHideTimer = Timer(_answerReactionVisibleDuration, () {
+      _answerReactionFrameTimer?.cancel();
+      _answerReactionFrameTimer = null;
+      if (!mounted) {
+        _resetAnswerReactionState();
+        return;
+      }
+      setState(() => _answerReactionVisible = false);
+      _answerReactionDismissTimer = Timer(_answerReactionFadeDuration, () {
         if (!mounted) {
-          _answerReactionFrameIndex = nextFrameIndex;
+          _resetAnswerReactionState();
           return;
         }
-        setState(() => _answerReactionFrameIndex = nextFrameIndex);
-      },
-    );
+        setState(_resetAnswerReactionState);
+      });
+    });
   }
 
   Future<void> _loadConfigAndQuestions() async {
@@ -689,6 +699,9 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
         widget.packageName,
       );
       final allLockedConfigs = await LockedAppQuizService.loadConfigs();
+      _hasAssignedLockedQuizSet = allLockedConfigs.containsKey(
+        widget.packageName,
+      );
       final allLockedProgress = await LockedAppQuizService.loadAllProgress();
       final lockedProgress =
           allLockedProgress[widget.packageName] ?? LockedAppQuizProgress.empty;
@@ -713,6 +726,7 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
       _requiredCorrectAnswersForSession = lockedConfig.requiredCorrectAnswers;
       _unlockIntervalMinutes = lockedConfig.relockIntervalMinutes;
     } else {
+      _hasAssignedLockedQuizSet = false;
       _requiredCorrectAnswersForSession = widget.requiredCorrectAnswers;
     }
 
@@ -790,7 +804,7 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
       _selectedDifficulty =
           persistedDifficulty ??
           (widget.initialDifficulty ?? 'medium').toLowerCase();
-      _selectedSourceFile = sanitizedSourceFile;
+      _selectedSourceFile = _isPracticeMode ? sanitizedSourceFile : null;
       _selectedQuizTypes = initialRequestedQuizTypes.isNotEmpty
           ? Set<QuizType>.from(initialRequestedQuizTypes)
           : isFirstTimeUser
@@ -831,7 +845,9 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
   }
 
   Future<void> _refreshAdaptiveSignals() async {
-    final weakTopics = await QuizPersonalizationService.getWeakTopics();
+    final weakTopics = _isPracticeMode
+        ? await QuizPersonalizationService.getWeakTopics()
+        : const <WeakTopicPerformance>[];
     final suggestion =
         await QuizPersonalizationService.suggestDifficultyForWeakAreas(
           _selectedDifficulty,
@@ -966,7 +982,8 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
         final allLockedConfigs = await LockedAppQuizService.loadConfigs();
         final allLockedProgress = await LockedAppQuizService.loadAllProgress();
         final packageProgress =
-            allLockedProgress[widget.packageName] ?? _lockedQuizProgress;
+            allLockedProgress[widget.packageName] ??
+            LockedAppQuizProgress.empty;
         final sharedScopePackages =
             LockedAppQuizService.resolveSharedScopePackages(
               packageName: widget.packageName,
@@ -1136,14 +1153,14 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     } else {
       final rawQuestions = await _db.getQuestions(
         difficulty: effectiveDifficulty,
-        sourceFile: _selectedSourceFile,
+        sourceFile: _isPracticeMode ? _selectedSourceFile : null,
       );
       questions = rawQuestions
           .where((q) => selectedTypes.any((type) => matchesQuizType(q, type)))
           .toList();
     }
 
-    if (_weakTopicFocus) {
+    if (_isPracticeMode && _weakTopicFocus) {
       questions = QuizPersonalizationService.filterWeakTopicQuestions(
         questions,
         _weakTopics,
@@ -1163,10 +1180,13 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
         lockedSelection?.questions ??
         preselectedPracticeQuestions ??
         _prepareChallengeQuestions(questions);
+    final deduplicatedPicked = QuizSessionService.deduplicateSessionQuestions(
+      picked,
+    );
 
-    List<QuestionModel> nextChallengeQuestions = picked;
+    List<QuestionModel> nextChallengeQuestions = deduplicatedPicked;
     List<QuestionModel> nextPracticeSessionQuestions = _isPracticeMode
-        ? List<QuestionModel>.from(picked)
+        ? List<QuestionModel>.from(deduplicatedPicked)
         : const <QuestionModel>[];
     var nextQuestionIndex = 0;
     var nextCorrectCount = 0;
@@ -1178,7 +1198,7 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     var nextTypedAnswer = '';
     var nextAnswerStates = <int, Map<String, Object?>>{};
     var nextPracticeRetryWrongOnlyRound = false;
-    var nextPracticeProgress = <int, PracticeQuizQuestionProgress>{};
+    var nextPracticeProgress = <String, PracticeQuizQuestionProgress>{};
 
     if (!_attemptedSessionRestore) {
       _attemptedSessionRestore = true;
@@ -1202,10 +1222,8 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
         if (rawPracticeProgress is Map) {
           nextPracticeProgress = {
             for (final entry in rawPracticeProgress.entries)
-              if (int.tryParse('${entry.key}') != null && entry.value is Map)
-                int.parse(
-                  '${entry.key}',
-                ): PracticeQuizQuestionProgress.fromJson(
+              if ('${entry.key}'.trim().isNotEmpty && entry.value is Map)
+                '${entry.key}'.trim(): PracticeQuizQuestionProgress.fromJson(
                   Map<String, Object?>.from(entry.value as Map),
                 ),
           };
@@ -1226,7 +1244,8 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
             }
           }
           if (restoredPool.isNotEmpty) {
-            nextPracticeSessionQuestions = restoredPool;
+            nextPracticeSessionQuestions =
+                QuizSessionService.deduplicateSessionQuestions(restoredPool);
           }
         }
         final restored = <QuestionModel>[];
@@ -1237,7 +1256,8 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
           }
         }
         if (restored.isNotEmpty) {
-          nextChallengeQuestions = restored;
+          nextChallengeQuestions =
+              QuizSessionService.deduplicateSessionQuestions(restored);
           final savedIndex =
               (persisted?['question_index'] as num?)?.toInt() ?? 0;
           final savedCorrect =
@@ -1259,8 +1279,9 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
               (persisted?['typed_answer_text'] as String?) ?? '';
           final rawMatchingSelections = persisted?['matching_selections'];
 
-          nextQuestionIndex = savedIndex.clamp(0, restored.length - 1);
-          nextCorrectCount = savedCorrect.clamp(0, restored.length);
+          final restoredCount = nextChallengeQuestions.length;
+          nextQuestionIndex = savedIndex.clamp(0, restoredCount - 1);
+          nextCorrectCount = savedCorrect.clamp(0, restoredCount);
           nextSelectedOption =
               (savedSelected != null &&
                   savedSelected >= 0 &&
@@ -1333,6 +1354,7 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
         ..addAll(nextPracticeProgress);
       _practiceSessionQuestions = nextPracticeSessionQuestions;
       _practiceRetryWrongOnlyRound = nextPracticeRetryWrongOnlyRound;
+      _lockedReviewWrongOnlyRound = false;
       _lockedQuizSelection = lockedSelection;
       if (nextLockedProgress != null) {
         _lockedQuizProgress = nextLockedProgress;
@@ -1425,6 +1447,7 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
       _typedAnswerHasContent = false;
       _isSubmitting = false;
       _isCompletingUnlock = false;
+      _lockedReviewWrongOnlyRound = false;
       _answerStatesByQuestionKey.clear();
       _lockedSessionScore = LockedAppQuizScoreSummary.empty;
     });
@@ -1437,15 +1460,8 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     return question.id ?? (question.noteId * 100000 + index);
   }
 
-  int _overallQuestionKey(QuestionModel question) {
-    return question.id ??
-        Object.hash(
-          question.noteId,
-          question.question,
-          question.sourceFile ?? '',
-          question.questionTypeId ?? '',
-          question.correctIndex,
-        );
+  String _overallQuestionKey(QuestionModel question) {
+    return QuizSessionService.sessionQuestionKey(question);
   }
 
   PracticeQuizProgressSummary _practiceOverallSummary() {
@@ -1494,6 +1510,52 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     _typedAnswerController.clear();
     await _persistSessionState();
     _animationController.forward(from: 0);
+  }
+
+  List<QuestionModel> _wrongQuestionsForCurrentRound() {
+    final wrongQuestions = <QuestionModel>[];
+    for (var index = 0; index < _challengeQuestions.length; index++) {
+      final question = _challengeQuestions[index];
+      final state = _answerStateForQuestion(question, index);
+      if (state == null || _answerStateIsCorrect(state)) {
+        continue;
+      }
+      wrongQuestions.add(question);
+    }
+    return QuizSessionService.deduplicateSessionQuestions(wrongQuestions);
+  }
+
+  Future<bool> _startLockedWrongAnswerRetryRound() async {
+    if (!_hasStrictAssignedQuiz || _isPracticeMode) {
+      return false;
+    }
+
+    final wrongQuestions = _wrongQuestionsForCurrentRound();
+    if (wrongQuestions.isEmpty) {
+      return false;
+    }
+
+    setState(() {
+      _resetAnswerReactionState();
+      _lockedReviewWrongOnlyRound = true;
+      _challengeQuestions = wrongQuestions;
+      _correctCount = 0;
+      _questionIndex = 0;
+      _selectedOption = null;
+      _selectedMultipleOptions.clear();
+      _matchingSelections.clear();
+      _flashcardRevealed = false;
+      _flashcardRemembered = null;
+      _typedAnswerHasContent = false;
+      _isSubmitting = false;
+      _isCompletingUnlock = false;
+      _answerStatesByQuestionKey.clear();
+      _lockedSessionScore = LockedAppQuizScoreSummary.empty;
+    });
+    _typedAnswerController.clear();
+    await _persistSessionState();
+    _animationController.forward(from: 0);
+    return true;
   }
 
   LockedAppQuizScoreSummary _buildLockedSessionScoreSummary(
@@ -1565,25 +1627,163 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     return available;
   }
 
-  bool get _hasLockedContinuationOptions =>
-      _availableLockedContinuationCounts.isNotEmpty;
+  Map<QuizType, int> get _lockedCurrentTypeContinuationCounts {
+    final available = _availableLockedContinuationCounts;
+    final counts = <QuizType, int>{};
+    for (final type in _lockedQuizConfig.quizTypes) {
+      final remaining = available[type] ?? 0;
+      if (remaining <= 0) {
+        continue;
+      }
+      counts[type] = remaining;
+    }
+    return counts;
+  }
+
+  Map<QuizType, int> get _lockedOtherTypeContinuationCounts {
+    final configuredTypes = _lockedQuizConfig.quizTypes;
+    final counts = <QuizType, int>{};
+    for (final entry in _availableLockedContinuationCounts.entries) {
+      if (configuredTypes.contains(entry.key)) {
+        continue;
+      }
+      counts[entry.key] = entry.value;
+    }
+    return counts;
+  }
+
+  bool get _hasLockedOtherQuizTypeOptions =>
+      _lockedOtherTypeContinuationCounts.isNotEmpty;
+
+  bool get _hasExplicitLockedAssignment =>
+      _hasAssignedLockedQuizSet &&
+      _assignedQuestionCountByType.values.any((value) => value > 0);
+
+  bool get _lockedCurrentPoolExhausted =>
+      _hasStrictAssignedQuiz &&
+      !_isPracticeMode &&
+      (_lockedQuizSelection?.allConfiguredQuestionsExhausted ?? false);
+
+  bool get _lockedHasConfiguredTypesWithoutQuestions =>
+      _hasStrictAssignedQuiz &&
+      !_isPracticeMode &&
+      (_lockedQuizSelection?.configuredTypesUnavailable ?? false);
+
+  bool get _showLockedEmptyGuidanceCard =>
+      _hasStrictAssignedQuiz && !_isPracticeMode;
+
+  _LockedQuizEmptyStateKind get _lockedEmptyStateKind {
+    if (!_showLockedEmptyGuidanceCard) {
+      return _LockedQuizEmptyStateKind.generic;
+    }
+    if (!_hasExplicitLockedAssignment) {
+      return _LockedQuizEmptyStateKind.noAssignedQuizSet;
+    }
+    if (_lockedHasConfiguredTypesWithoutQuestions) {
+      return _LockedQuizEmptyStateKind.assignedTypesUnavailable;
+    }
+    if (_lockedCurrentPoolExhausted) {
+      final hasCurrentTypeContinuation =
+          _lockedCurrentTypeContinuationCounts.isNotEmpty;
+      if (!hasCurrentTypeContinuation && _hasLockedOtherQuizTypeOptions) {
+        return _LockedQuizEmptyStateKind.currentTypesExhaustedWithOtherTypes;
+      }
+      return _LockedQuizEmptyStateKind.currentTypesExhausted;
+    }
+    return _LockedQuizEmptyStateKind.generic;
+  }
+
+  bool get _isLockedExhaustedState =>
+      _lockedEmptyStateKind ==
+          _LockedQuizEmptyStateKind.currentTypesExhaustedWithOtherTypes ||
+      _lockedEmptyStateKind == _LockedQuizEmptyStateKind.currentTypesExhausted;
+
+  bool get _canResetLockedQuizProgress =>
+      _showLockedEmptyGuidanceCard &&
+      (_lockedQuizProgress.attemptedQuestionKeys.isNotEmpty ||
+          _lockedQuizProgress.masteredQuestionKeys.isNotEmpty ||
+          _lockedQuizProgress.overallScore.attempted > 0 ||
+          _lockedQuizAnsweredAcrossPool > 0);
+
+  bool get _showRequestNewLockedItemsAction =>
+      _isLockedExhaustedState &&
+      _lockedCurrentTypeContinuationCounts.isNotEmpty;
+
+  bool get _showAddOtherLockedTypesAction =>
+      _isLockedExhaustedState && _hasLockedOtherQuizTypeOptions;
+
+  bool get _showResetLockedProgressAction =>
+      _canResetLockedQuizProgress &&
+      (_isLockedExhaustedState ||
+          _lockedEmptyStateKind ==
+              _LockedQuizEmptyStateKind.assignedTypesUnavailable);
+
+  IconData get _lockedEmptyStateIcon {
+    switch (_lockedEmptyStateKind) {
+      case _LockedQuizEmptyStateKind.noAssignedQuizSet:
+        return Icons.assignment_late_rounded;
+      case _LockedQuizEmptyStateKind.assignedTypesUnavailable:
+        return Icons.rule_folder_rounded;
+      case _LockedQuizEmptyStateKind.currentTypesExhaustedWithOtherTypes:
+        return Icons.alt_route_rounded;
+      case _LockedQuizEmptyStateKind.currentTypesExhausted:
+        return Icons.emoji_events_rounded;
+      case _LockedQuizEmptyStateKind.generic:
+        return Icons.info_rounded;
+    }
+  }
+
+  String get _lockedEmptyStateTitle {
+    switch (_lockedEmptyStateKind) {
+      case _LockedQuizEmptyStateKind.noAssignedQuizSet:
+        return 'No Assigned Quiz Set';
+      case _LockedQuizEmptyStateKind.assignedTypesUnavailable:
+        return 'Assigned Quiz Set Has No Questions';
+      case _LockedQuizEmptyStateKind.currentTypesExhaustedWithOtherTypes:
+        return 'Current Quiz Types Exhausted';
+      case _LockedQuizEmptyStateKind.currentTypesExhausted:
+        return 'Quiz Completed';
+      case _LockedQuizEmptyStateKind.generic:
+        return 'No Questions Available';
+    }
+  }
+
+  String get _lockedEmptyStateDescription {
+    switch (_lockedEmptyStateKind) {
+      case _LockedQuizEmptyStateKind.noAssignedQuizSet:
+        return 'This locked app does not have an assigned quiz set yet. Assign a quiz set first, then return here to unlock.';
+      case _LockedQuizEmptyStateKind.assignedTypesUnavailable:
+        return 'The assigned quiz types do not have questions in this source scope yet. Add source questions or update the assigned types.';
+      case _LockedQuizEmptyStateKind.currentTypesExhaustedWithOtherTypes:
+        return 'Your current quiz types are exhausted. Add other quiz types with remaining items, or reset progress to start this assigned quiz set again.';
+      case _LockedQuizEmptyStateKind.currentTypesExhausted:
+        if (_showRequestNewLockedItemsAction &&
+            _showAddOtherLockedTypesAction) {
+          return 'Your current locked-app quiz pool is exhausted. You can load new items from current quiz types, add other quiz types with remaining items, or reset progress.';
+        }
+        if (_showRequestNewLockedItemsAction) {
+          return 'Your current locked-app quiz pool is exhausted. You can load new items from the current quiz types, or reset progress.';
+        }
+        if (_showAddOtherLockedTypesAction) {
+          return 'Your current locked-app quiz pool is exhausted. Add other quiz types with remaining items, or reset progress.';
+        }
+        return 'Your current locked-app quiz pool is exhausted, and there are no unused items left in this assigned scope right now. Reset progress to start again.';
+      case _LockedQuizEmptyStateKind.generic:
+        return 'No questions are available in the assigned quiz yet.';
+    }
+  }
 
   String get _emptyStateMessage {
     if (_isPracticeMode) {
       return 'This quiz set does not have any questions ready yet.';
     }
     if (_hasStrictAssignedQuiz) {
-      if ((_lockedQuizSelection?.allConfiguredQuestionsExhausted ?? false)) {
-        return _hasLockedContinuationOptions
-            ? 'Quiz Completed. This current locked-app quiz pool is exhausted. Choose Yes to load new quiz items from existing quiz sets, or finish this unlock session.'
-            : 'Quiz Completed. This current locked-app quiz pool is exhausted, and no unused quiz items are available right now.';
-      }
-      return 'No questions are available in the assigned quiz yet.';
+      return _lockedEmptyStateDescription;
     }
     if (_hasScopedSourceSet) {
       return 'No questions matched this quiz set. The app stayed inside the selected source set.';
     }
-    return 'No questions found for the selected source, difficulty, and quiz type.';
+    return 'No questions found for the selected difficulty and quiz type.';
   }
 
   String get _orderModeLabel =>
@@ -1604,6 +1804,40 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
               : _challengeQuestions.length),
     );
     return math.min(available, baseline);
+  }
+
+  Map<QuizType, int> _buildLockedContinuationCountsForTypes(
+    Iterable<QuizType> quizTypes,
+  ) {
+    final normalizedTypes = quizTypes.toSet();
+    if (normalizedTypes.isEmpty) {
+      return const <QuizType, int>{};
+    }
+    final available = _availableLockedContinuationCounts;
+    if (available.isEmpty) {
+      return const <QuizType, int>{};
+    }
+
+    final continuationCounts = <QuizType, int>{};
+    for (final type in studyQuizTypes()) {
+      if (!normalizedTypes.contains(type)) {
+        continue;
+      }
+      final remaining = available[type] ?? 0;
+      if (remaining <= 0) {
+        continue;
+      }
+      final configuredCount = _lockedQuizConfig.itemCountFor(type);
+      final suggested = configuredCount > 0
+          ? configuredCount
+          : _suggestedContinuationCount(type);
+      continuationCounts[type] = math.min(
+        remaining,
+        suggested > 0 ? suggested : 1,
+      );
+    }
+
+    return continuationCounts;
   }
 
   List<int> _normalizedIndices(Iterable<int> values, int optionCount) {
@@ -1989,48 +2223,26 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
       _lockedQuizProgress = updatedProgress;
     }
 
-    var available = _availableLockedContinuationCounts;
-    if (available.isEmpty) {
+    var continuationCounts = _buildLockedContinuationCountsForTypes(
+      _lockedQuizConfig.quizTypes,
+    );
+    if (continuationCounts.isEmpty) {
       await _loadQuestions();
-      available = _availableLockedContinuationCounts;
+      continuationCounts = _buildLockedContinuationCountsForTypes(
+        _lockedQuizConfig.quizTypes,
+      );
     }
-    if (available.isEmpty) {
+    if (continuationCounts.isEmpty) {
       if (!mounted) {
         return;
       }
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'No new quiz items are available yet in the existing quiz sets.',
-          ),
-        ),
-      );
+      final message = _hasLockedOtherQuizTypeOptions
+          ? 'No remaining items are available in the current quiz types. Use Add Other Quiz Types to continue.'
+          : 'No new quiz items are available yet in the current quiz types.';
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
       return;
-    }
-
-    final continuationCounts = <QuizType, int>{};
-    for (final type in _lockedQuizConfig.quizTypes) {
-      final remaining = available[type] ?? 0;
-      if (remaining <= 0) {
-        continue;
-      }
-      final configuredCount = _lockedQuizConfig.itemCountFor(type);
-      final suggested = configuredCount > 0
-          ? configuredCount
-          : _suggestedContinuationCount(type);
-      final normalizedSuggested = suggested > 0 ? suggested : 1;
-      continuationCounts[type] = math.min(remaining, normalizedSuggested);
-    }
-
-    if (continuationCounts.isEmpty) {
-      final fallback = available.entries.toList()
-        ..sort((left, right) => right.value.compareTo(left.value));
-      final selectedType = fallback.first.key;
-      final suggested = _suggestedContinuationCount(selectedType);
-      continuationCounts[selectedType] = math.min(
-        fallback.first.value,
-        suggested > 0 ? suggested : 1,
-      );
     }
 
     await _applyLockedContinuationConfig(
@@ -2038,6 +2250,215 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
       persistConfig: false,
       successMessage:
           'Loaded new quiz items from your existing quiz sets. Previous answers were kept and skipped.',
+    );
+  }
+
+  Future<void> _addOtherLockedQuizTypes() async {
+    if (!_hasStrictAssignedQuiz || _isPracticeMode) {
+      return;
+    }
+
+    var availableOtherTypes = _lockedOtherTypeContinuationCounts;
+    if (availableOtherTypes.isEmpty) {
+      await _loadQuestions();
+      availableOtherTypes = _lockedOtherTypeContinuationCounts;
+    }
+
+    if (availableOtherTypes.isEmpty) {
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'No other quiz types with remaining items are available right now.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    final initiallySelected = availableOtherTypes.keys.toSet();
+    final selectedTypes = await showModalBottomSheet<Set<QuizType>>(
+      context: context,
+      showDragHandle: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      builder: (context) {
+        final localSelection = <QuizType>{...initiallySelected};
+        final theme = Theme.of(context);
+        return StatefulBuilder(
+          builder: (context, setModalState) {
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      'Add Other Quiz Types',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Select other quiz types that still have remaining items in this assigned scope.',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: availableOtherTypes.entries
+                          .map((entry) {
+                            final selected = localSelection.contains(entry.key);
+                            return FilterChip(
+                              selected: selected,
+                              label: Text(
+                                '${entry.key.label} (${entry.value})',
+                              ),
+                              onSelected: (enabled) {
+                                setModalState(() {
+                                  if (enabled) {
+                                    localSelection.add(entry.key);
+                                  } else {
+                                    localSelection.remove(entry.key);
+                                  }
+                                });
+                              },
+                            );
+                          })
+                          .toList(growable: false),
+                    ),
+                    const SizedBox(height: 16),
+                    FilledButton.icon(
+                      onPressed: localSelection.isEmpty
+                          ? null
+                          : () => Navigator.of(
+                              context,
+                            ).pop(localSelection.toSet()),
+                      icon: const Icon(Icons.playlist_add_check_rounded),
+                      label: const Text('Add Selected Types'),
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size.fromHeight(
+                          AppLayoutTokens.buttonHeight,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    TextButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      child: const Text('Cancel'),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+
+    if (selectedTypes == null || selectedTypes.isEmpty) {
+      return;
+    }
+
+    final continuationCounts = _buildLockedContinuationCountsForTypes(
+      <QuizType>{..._lockedQuizConfig.quizTypes, ...selectedTypes},
+    );
+    if (continuationCounts.isEmpty) {
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Selected quiz types no longer have remaining items. Try reloading the quiz state.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    await _applyLockedContinuationConfig(
+      questionCountByType: continuationCounts,
+      persistConfig: false,
+      successMessage:
+          'Added other quiz types with remaining items. Previous answers were kept and skipped.',
+    );
+  }
+
+  Future<void> _resetLockedQuizProgress() async {
+    if (!_hasStrictAssignedQuiz || _isPracticeMode) {
+      return;
+    }
+
+    final allConfigs = await LockedAppQuizService.loadConfigs();
+    final sharedScopePackages = LockedAppQuizService.resolveSharedScopePackages(
+      packageName: widget.packageName,
+      configs: allConfigs,
+      sourceFileNames: _effectiveScopedSourceFiles(),
+    );
+    if (sharedScopePackages.isEmpty) {
+      return;
+    }
+
+    final touchesOtherLockedApps = sharedScopePackages.any(
+      (packageName) => packageName != widget.packageName,
+    );
+
+    if (!mounted) {
+      return;
+    }
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: const Text('Reset progress?'),
+          content: Text(
+            touchesOtherLockedApps
+                ? 'This will reset quiz progress for this shared assigned scope, including related locked apps that use the same sources or quiz set identity.'
+                : 'This will reset quiz progress for this assigned locked-app quiz set.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('Reset Progress'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (confirmed != true) {
+      return;
+    }
+
+    await LockedAppQuizService.resetProgressForPackages(sharedScopePackages);
+    await _clearSessionState();
+    _attemptedSessionRestore = false;
+    await _loadQuestions();
+
+    if (!mounted) {
+      return;
+    }
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          touchesOtherLockedApps
+              ? 'Progress reset for this shared locked-app quiz scope.'
+              : 'Progress reset for this locked-app quiz set.',
+        ),
+      ),
     );
   }
 
@@ -2225,8 +2646,11 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
   Future<void> _completeSuccessfulUnlock({
     bool showFullSetResultSheet = false,
   }) async {
+    final showTransientUnlockMessages =
+        !_hasStrictAssignedQuiz || _isPracticeMode;
+
     if (showFullSetResultSheet && _hasStrictAssignedQuiz && !_isPracticeMode) {
-      await _showLockedRoundResults(
+      final resultAction = await _showLockedRoundResults(
         passed: true,
         exhausted: true,
         roundSummaryOverride: _lockedQuizProgress.overallScore,
@@ -2241,16 +2665,29 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
         messageOverride:
             'You completed all configured questions. Review your final score before opening the app.',
         scoreLabelOverride: 'Final score',
+        showRetryWrongAnswersAction: true,
       );
       if (!mounted) {
         return;
       }
+      if (resultAction == _LockedQuizResultAction.retryWrongAnswers) {
+        final startedRetryRound = await _startLockedWrongAnswerRetryRound();
+        if (!mounted || startedRetryRound) {
+          return;
+        }
+      }
     }
 
+    final strictConfiguredPoolCompleted =
+        _hasStrictAssignedQuiz &&
+        !_isPracticeMode &&
+        _lockedQuizConfiguredTotal > 0 &&
+        _lockedQuizCompletedCount >= _lockedQuizConfiguredTotal;
     final canUseExhaustedUnlock =
         _hasStrictAssignedQuiz &&
         !_isPracticeMode &&
-        (_lockedQuizSelection?.allConfiguredQuestionsExhausted ?? false);
+        ((_lockedQuizSelection?.allConfiguredQuestionsExhausted ?? false) ||
+            strictConfiguredPoolCompleted);
     final providedCorrectAnswers =
         canUseExhaustedUnlock && _correctCount < _requiredCorrectAnswers
         ? _requiredCorrectAnswers
@@ -2278,13 +2715,20 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
       return;
     }
     widget.onUnlocked?.call();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('Unlocked for $_unlockIntervalMinutes minutes.')),
-    );
+    if (showTransientUnlockMessages) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Unlocked for $_unlockIntervalMinutes minutes.'),
+        ),
+      );
+    }
     await _recordQuizSessionIfNeeded();
     await _clearSessionState(suspendPersistence: true);
     final resumedTargetApp = await _launchUnlockedTargetAppIfNeeded();
-    if (!resumedTargetApp && _shouldAttemptTargetLaunch && mounted) {
+    if (showTransientUnlockMessages &&
+        !resumedTargetApp &&
+        _shouldAttemptTargetLaunch &&
+        mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -2296,7 +2740,7 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     Navigator.of(context).pop(true);
   }
 
-  Future<bool> _showLockedRoundResults({
+  Future<_LockedQuizResultAction> _showLockedRoundResults({
     required bool passed,
     required bool exhausted,
     LockedAppQuizScoreSummary? roundSummaryOverride,
@@ -2306,11 +2750,12 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     String? titleOverride,
     String? messageOverride,
     String? scoreLabelOverride,
+    bool showRetryWrongAnswersAction = false,
   }) async {
     final roundSummary = roundSummaryOverride ?? _lockedSessionScore;
     final overallSummary =
         overallSummaryOverride ?? _lockedQuizProgress.overallScore;
-    final action = await showModalBottomSheet<bool>(
+    final action = await showModalBottomSheet<_LockedQuizResultAction>(
       context: context,
       isDismissible: false,
       enableDrag: false,
@@ -2329,10 +2774,11 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
           titleOverride: titleOverride,
           messageOverride: messageOverride,
           scoreLabelOverride: scoreLabelOverride,
+          showRetryWrongAnswersAction: showRetryWrongAnswersAction,
         );
       },
     );
-    return action == true;
+    return action ?? _LockedQuizResultAction.close;
   }
 
   Future<void> _handleRoundCompleted({bool forceFullSetSummary = false}) async {
@@ -2345,13 +2791,18 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
             forceFullSetSummary);
 
     if (_hasStrictAssignedQuiz && !_isPracticeMode) {
+      if (_lockedReviewWrongOnlyRound) {
+        setState(() => _lockedReviewWrongOnlyRound = false);
+        await _completeSuccessfulUnlock(showFullSetResultSheet: false);
+        return;
+      }
       if (passed) {
         await _completeSuccessfulUnlock(
           showFullSetResultSheet: forceFullSetSummary,
         );
         return;
       }
-      final continueAction = await _showLockedRoundResults(
+      final resultAction = await _showLockedRoundResults(
         passed: false,
         exhausted: exhausted,
       );
@@ -2362,7 +2813,7 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
         await _loadQuestions();
         return;
       }
-      if (continueAction) {
+      if (resultAction == _LockedQuizResultAction.primary) {
         _startNewRound();
         return;
       }
@@ -2420,7 +2871,6 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
   }
 
   void _clearCurrentInteractionState() {
-    _resetAnswerReactionState();
     _selectedOption = null;
     _selectedMultipleOptions.clear();
     _matchingSelections.clear();
@@ -2488,10 +2938,14 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
       answerState: normalizedAnswerState,
     );
     await AchievementService.instance.recordAnswerAttempt(correct: isCorrect);
-    await AchievementUnlockFeedbackService.checkAndNotify(
-      context,
-      trigger: 'quiz_answer',
-    );
+    if (mounted && (!_hasStrictAssignedQuiz || _isPracticeMode)) {
+      unawaited(
+        AchievementUnlockFeedbackService.checkAndNotify(
+          context,
+          trigger: 'quiz_answer',
+        ),
+      );
+    }
     if (_hasStrictAssignedQuiz && !_isPracticeMode) {
       await LockedAppQuizService.recordAnswer(
         packageName: widget.packageName,
@@ -2532,18 +2986,25 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
       _lockedAnsweredByOtherAppsCount =
           progressMetrics.answeredByOtherAppsCount;
     }
-    await _sync.enqueueChange(
-      entityType: 'study_attempt',
-      action: 'create',
-      payload: {
-        'id': '${widget.packageName}_${DateTime.now().microsecondsSinceEpoch}',
-        'package_name': widget.packageName,
-        'correct': isCorrect,
-        'difficulty': current.difficulty,
-        'source_file': current.sourceFile,
-        'created_at': DateTime.now().toIso8601String(),
-      },
-    );
+    if (!_hasStrictAssignedQuiz || _isPracticeMode) {
+      unawaited(
+        _sync
+            .enqueueChange(
+              entityType: 'study_attempt',
+              action: 'create',
+              payload: {
+                'id':
+                    '${widget.packageName}_${DateTime.now().microsecondsSinceEpoch}',
+                'package_name': widget.packageName,
+                'correct': isCorrect,
+                'difficulty': current.difficulty,
+                'source_file': current.sourceFile,
+                'created_at': DateTime.now().toIso8601String(),
+              },
+            )
+            .catchError((_) => null),
+      );
+    }
     await _refreshAdaptiveSignals();
     final reachedEnd = _questionIndex + 1 >= _challengeQuestions.length;
     final nextCorrectCount = _correctCount + (isCorrect ? 1 : 0);
@@ -2556,22 +3017,28 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
         ? _nextUnmasteredQuestionIndex(_questionIndex + 1)
         : null;
     final reachedStrictFullCompletion =
-        _hasStrictAssignedQuiz && !_isPracticeMode && strictCumulativeCompleted;
-    final shouldUnlockNow =
-        reachedStrictFullCompletion ||
-        QuizSessionService.shouldUnlockImmediately(
-          practiceMode: _isPracticeMode,
-          nextCorrectCount: nextCorrectCount,
-          requiredCorrectAnswers: _requiredCorrectAnswers,
-        );
+        _hasStrictAssignedQuiz &&
+        !_isPracticeMode &&
+        !_lockedReviewWrongOnlyRound &&
+        strictCumulativeCompleted;
+    final shouldUnlockNow = _lockedReviewWrongOnlyRound
+        ? false
+        : reachedStrictFullCompletion ||
+              QuizSessionService.shouldUnlockImmediately(
+                practiceMode: _isPracticeMode,
+                nextCorrectCount: nextCorrectCount,
+                requiredCorrectAnswers: _requiredCorrectAnswers,
+              );
 
     if (!mounted) {
       return;
     }
 
-    final reactionDuration = _answerReactionDuration(isCorrect);
     if (shouldUnlockNow) {
-      await Future<void>.delayed(reactionDuration);
+      final advanceDelay = _effectiveAnswerAdvanceDelay;
+      if (advanceDelay > Duration.zero) {
+        await Future<void>.delayed(advanceDelay);
+      }
       if (!mounted) {
         return;
       }
@@ -2593,7 +3060,10 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
       return;
     }
 
-    await Future<void>.delayed(reactionDuration);
+    final advanceDelay = _effectiveAnswerAdvanceDelay;
+    if (advanceDelay > Duration.zero) {
+      await Future<void>.delayed(advanceDelay);
+    }
     if (!mounted) {
       return;
     }
@@ -2825,6 +3295,22 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
   void debugDeactivateMatchingDrag() {
     _onMatchingDragEnded();
   }
+
+  @visibleForTesting
+  int get debugCurrentQuestionIndex => _questionIndex;
+
+  @visibleForTesting
+  int get debugChallengeQuestionCount => _challengeQuestions.length;
+
+  @visibleForTesting
+  int get debugCorrectCount => _correctCount;
+
+  @visibleForTesting
+  bool get debugCurrentQuestionAwaitingNext => _currentQuestionAwaitingNext;
+
+  @visibleForTesting
+  Map<int, Map<String, Object?>> get debugAnswerStates =>
+      _answerStatesByQuestionKey;
 
   void _handleGlobalPointerEvent(PointerEvent event) {
     if (!_matchingDragActive) {
@@ -4056,29 +4542,135 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     );
   }
 
-  Widget _buildAnswerReactionBanner() {
+  Widget _buildQuizStatusPanel({
+    required String questionStatusLabel,
+    required String correctStatusLabel,
+    required String progressStatusLabel,
+    String? currentPoolStatusLabel,
+  }) {
+    final statusItems =
+        <({Key key, IconData icon, String text, bool emphasized})>[
+          (
+            key: const ValueKey<String>('quiz-unlock-status-question'),
+            icon: Icons.help_outline_rounded,
+            text: questionStatusLabel,
+            emphasized: true,
+          ),
+          (
+            key: const ValueKey<String>('quiz-unlock-status-correct'),
+            icon: Icons.check_circle_rounded,
+            text: correctStatusLabel,
+            emphasized: false,
+          ),
+          (
+            key: const ValueKey<String>('quiz-unlock-status-progress'),
+            icon: Icons.timeline_rounded,
+            text: progressStatusLabel,
+            emphasized: false,
+          ),
+          if (currentPoolStatusLabel != null)
+            (
+              key: const ValueKey<String>('quiz-unlock-status-pool'),
+              icon: Icons.layers_rounded,
+              text: currentPoolStatusLabel,
+              emphasized: false,
+            ),
+        ];
+
+    return Container(
+      key: const ValueKey<String>('quiz-unlock-status-panel'),
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: Colors.white24),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final compactGrid = constraints.maxWidth < 560;
+          final columns = compactGrid
+              ? 2
+              : (statusItems.length >= 4 ? 4 : statusItems.length);
+          final spacing = 8.0;
+          final tileWidth = math.max(
+            128.0,
+            (constraints.maxWidth - (spacing * (columns - 1))) / columns,
+          );
+
+          return Wrap(
+            spacing: spacing,
+            runSpacing: spacing,
+            children: [
+              for (final item in statusItems)
+                SizedBox(
+                  width: tileWidth,
+                  child: _QuizStatusMetricTile(
+                    metricKey: item.key,
+                    icon: item.icon,
+                    text: item.text,
+                    emphasized: item.emphasized,
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildAnswerReactionOverlay() {
     final reactionKind = _answerReactionKind;
     final currentAsset = _currentAnswerReactionAsset;
     if (reactionKind == null || currentAsset == null) {
       return const SizedBox.shrink();
     }
 
-    final screenWidth = MediaQuery.sizeOf(context).width;
-    final compact = screenWidth < 390;
-    final positive = reactionKind == _AnswerReactionKind.happy;
-
-    return Padding(
-      padding: const EdgeInsets.only(top: 10),
-      child: Align(
-        alignment: compact ? Alignment.center : Alignment.centerRight,
-        child: _QuizAnswerReactionCard(
-          key: const ValueKey<String>('quiz-answer-reaction-container'),
-          frameAsset: currentAsset,
-          frameKey:
-              'quiz-answer-reaction-${reactionKind.name}-${_answerReactionFrameIndex + 1}',
-          positive: positive,
-          label: positive ? 'Correct' : 'Incorrect',
-          caption: positive ? 'Nice work' : 'Keep going',
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: SafeArea(
+          minimum: const EdgeInsets.fromLTRB(16, 94, 16, 16),
+          child: Align(
+            alignment: Alignment.topRight,
+            child: AnimatedOpacity(
+              key: const ValueKey<String>('quiz-answer-reaction-overlay'),
+              opacity: _answerReactionVisible ? 1 : 0,
+              duration: _answerReactionFadeDuration,
+              curve: Curves.easeOutCubic,
+              child: AnimatedScale(
+                scale: _answerReactionVisible ? 1 : 0.9,
+                duration: _answerReactionFadeDuration,
+                curve: Curves.easeOutBack,
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final shortestSide = math.min(
+                      MediaQuery.sizeOf(context).width,
+                      MediaQuery.sizeOf(context).height,
+                    );
+                    final reactionSize = (shortestSide * 0.28).clamp(
+                      112.0,
+                      156.0,
+                    );
+                    return RepaintBoundary(
+                      child: SizedBox(
+                        width: reactionSize,
+                        height: reactionSize,
+                        child: Image.asset(
+                          currentAsset,
+                          key: ValueKey<String>(
+                            'quiz-answer-reaction-${reactionKind.name}-${_answerReactionFrameIndex + 1}',
+                          ),
+                          fit: BoxFit.contain,
+                          filterQuality: FilterQuality.low,
+                          gaplessPlayback: true,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -4094,10 +4686,6 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
 
-    final lockedQuestionsExhausted =
-        _hasStrictAssignedQuiz &&
-        !_isPracticeMode &&
-        (_lockedQuizSelection?.allConfiguredQuestionsExhausted ?? false);
     final screenWidth = MediaQuery.sizeOf(context).width;
     final pageHorizontalPadding = AppLayoutTokens.pageHorizontalPaddingForWidth(
       screenWidth,
@@ -4131,11 +4719,20 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
                             spacing: 8,
                             runSpacing: 8,
                             children: [
-                              Chip(label: Text('Set: $_sourceScopeLabel')),
-                              Chip(label: Text('Order: $_orderModeLabel')),
                               Chip(
-                                label: Text(
-                                  'Difficulty: ${_selectedDifficulty.toUpperCase()}',
+                                label: _AdaptiveChipLabel(
+                                  text: 'Set: $_sourceScopeLabel',
+                                ),
+                              ),
+                              Chip(
+                                label: _AdaptiveChipLabel(
+                                  text: 'Order: $_orderModeLabel',
+                                ),
+                              ),
+                              Chip(
+                                label: _AdaptiveChipLabel(
+                                  text:
+                                      'Difficulty: ${_selectedDifficulty.toUpperCase()}',
                                 ),
                               ),
                             ],
@@ -4151,6 +4748,8 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
                         spacedRepetitionMode: _spacedRepetitionMode,
                         weakTopicFocus: _weakTopicFocus,
                         weakTopics: _weakTopics,
+                        showWeakTopicFocusControls: _isPracticeMode,
+                        showSourceFileSelector: _isPracticeMode,
                         unlockMinutesController: _unlockMinutesController,
                         sourceSelectionEnabled:
                             !_hasStrictAssignedQuiz &&
@@ -4189,15 +4788,28 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
                         onUnlockMinutesSubmitted: _onUnlockMinutesSubmitted,
                       ),
                     const SizedBox(height: 16),
-                    if (lockedQuestionsExhausted)
+                    if (_showLockedEmptyGuidanceCard)
                       _LockedQuizExhaustedCard(
                         summary: _lockedQuizProgress.overallScore,
-                        availableTypes: _availableLockedContinuationCounts,
+                        icon: _lockedEmptyStateIcon,
+                        title: _lockedEmptyStateTitle,
+                        description: _lockedEmptyStateDescription,
+                        availableTypes: _isLockedExhaustedState
+                            ? _availableLockedContinuationCounts
+                            : const <QuizType, int>{},
+                        otherAvailableTypes: _isLockedExhaustedState
+                            ? _lockedOtherTypeContinuationCounts
+                            : const <QuizType, int>{},
                         answeredCount: _lockedQuizAnsweredAcrossPool,
                         totalCount: _lockedQuizTotalAcrossPool,
                         requestedNewItems:
                             _lockedQuizProgress.requestedNewQuizItems,
+                        showRequestNewItems: _showRequestNewLockedItemsAction,
+                        showAddOtherQuizTypes: _showAddOtherLockedTypesAction,
+                        showResetProgress: _showResetLockedProgressAction,
                         onRequestNewItems: _continueWithNewLockedQuizItems,
+                        onAddOtherQuizTypes: _addOtherLockedQuizTypes,
+                        onResetProgress: _resetLockedQuizProgress,
                         onFinish: _completeSuccessfulUnlock,
                       )
                     else ...[
@@ -4222,12 +4834,6 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     }
 
     final q = _challengeQuestions[_questionIndex];
-    final lockedCumulativeProgressLabel =
-        _hasStrictAssignedQuiz &&
-            !_isPracticeMode &&
-            _lockedQuizTotalAcrossPool > 0
-        ? 'Progress: $_lockedQuizAnsweredAcrossPool/$_lockedQuizTotalAcrossPool${_lockedQuizConfiguredTotal > 0 ? ' • Current pool: $_lockedQuizCompletedCount/$_lockedQuizConfiguredTotal' : ''}'
-        : null;
     final showSharedPoolQuestionPosition =
         _hasStrictAssignedQuiz &&
         !_isPracticeMode &&
@@ -4242,13 +4848,27 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     final displayedQuestionTotal = showSharedPoolQuestionPosition
         ? _lockedQuizTotalAcrossPool
         : _challengeQuestions.length;
+    final questionStatusLabel =
+        'Question $displayedQuestionNumber/$displayedQuestionTotal';
+    final progressStatusLabel =
+        _hasStrictAssignedQuiz &&
+            !_isPracticeMode &&
+            _lockedQuizTotalAcrossPool > 0
+        ? 'Progress: $_lockedQuizAnsweredAcrossPool/$_lockedQuizTotalAcrossPool'
+        : 'Progress: ${_answerStatesByQuestionKey.length.clamp(0, _challengeQuestions.length)}/${_challengeQuestions.length}';
+    final currentPoolStatusLabel =
+        _hasStrictAssignedQuiz &&
+            !_isPracticeMode &&
+            _lockedQuizConfiguredTotal > 0
+        ? 'Current pool: $_lockedQuizCompletedCount/$_lockedQuizConfiguredTotal'
+        : null;
     final progress = ((_questionIndex + 1) / _challengeQuestions.length).clamp(
       0.0,
       1.0,
     );
 
     return PopScope<bool>(
-      canPop: _isPracticeMode,
+      canPop: _isPracticeMode || _isCompletingUnlock,
       onPopInvokedWithResult: (didPop, result) {
         if (didPop || _isPracticeMode) {
           return;
@@ -4256,261 +4876,287 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
         unawaited(_handleQuizBackPressed());
       },
       child: Scaffold(
-        body: Container(
-          decoration: BoxDecoration(
-            color: AppTheme.primaryPanelColorFor(context),
-          ),
-          child: SafeArea(
-            child: ListView(
-              key: _quizScrollViewKey,
-              controller: _quizScrollController,
-              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-              physics: const BouncingScrollPhysics(
-                parent: AlwaysScrollableScrollPhysics(),
+        body: Stack(
+          children: [
+            Container(
+              decoration: BoxDecoration(
+                color: AppTheme.primaryPanelColorFor(context),
               ),
-              padding: EdgeInsets.zero,
-              children: [
-                AppPageFrame(
-                  padding: EdgeInsets.fromLTRB(
-                    pageHorizontalPadding,
-                    pageVerticalPadding,
-                    pageHorizontalPadding,
-                    pageVerticalPadding + 8,
+              child: SafeArea(
+                child: ListView(
+                  key: _quizScrollViewKey,
+                  controller: _quizScrollController,
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.onDrag,
+                  physics: const BouncingScrollPhysics(
+                    parent: AlwaysScrollableScrollPhysics(),
                   ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      LayoutBuilder(
-                        builder: (context, constraints) {
-                          final compactHeader = constraints.maxWidth < 430;
-                          final leadingButton = FilledButton.tonalIcon(
-                            onPressed: _handleQuizBackPressed,
-                            icon: const Icon(Icons.arrow_back_rounded),
-                            label: const Text('Back'),
-                            style: FilledButton.styleFrom(
-                              minimumSize: Size(
-                                compactHeader ? 88 : 94,
-                                compactHeader ? 40 : 44,
-                              ),
-                              padding: EdgeInsets.symmetric(
-                                horizontal: compactHeader ? 12 : 14,
-                              ),
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                              visualDensity: VisualDensity.compact,
-                            ),
-                          );
-                          final hasLinkedSourceText = _linkedReviewSourceFiles(
-                            q,
-                          ).isNotEmpty;
-                          final reviewButton = compactHeader
-                              ? IconButton.filledTonal(
-                                  onPressed: hasLinkedSourceText
-                                      ? () => _openExtractedTextReview(q)
-                                      : null,
-                                  icon: const Icon(Icons.menu_book_rounded),
-                                  tooltip: hasLinkedSourceText
-                                      ? 'Review extracted text'
-                                      : 'Extracted text unavailable',
-                                )
-                              : FilledButton.tonalIcon(
-                                  onPressed: hasLinkedSourceText
-                                      ? () => _openExtractedTextReview(q)
-                                      : null,
-                                  icon: const Icon(Icons.menu_book_rounded),
-                                  label: const Text('Review Text'),
-                                );
+                  padding: EdgeInsets.zero,
+                  children: [
+                    AppPageFrame(
+                      padding: EdgeInsets.fromLTRB(
+                        pageHorizontalPadding,
+                        pageVerticalPadding,
+                        pageHorizontalPadding,
+                        pageVerticalPadding + 8,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          LayoutBuilder(
+                            builder: (context, constraints) {
+                              final compactHeader = constraints.maxWidth < 430;
+                              final leadingButton = FilledButton.tonalIcon(
+                                onPressed: _handleQuizBackPressed,
+                                icon: const Icon(Icons.arrow_back_rounded),
+                                label: const Text('Back'),
+                                style: FilledButton.styleFrom(
+                                  minimumSize: Size(
+                                    compactHeader ? 88 : 94,
+                                    compactHeader ? 40 : 44,
+                                  ),
+                                  padding: EdgeInsets.symmetric(
+                                    horizontal: compactHeader ? 12 : 14,
+                                  ),
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                              );
+                              final hasLinkedSourceText =
+                                  _linkedReviewSourceFiles(q).isNotEmpty;
+                              final reviewButton = compactHeader
+                                  ? IconButton.filledTonal(
+                                      onPressed: hasLinkedSourceText
+                                          ? () => _openExtractedTextReview(q)
+                                          : null,
+                                      icon: const Icon(Icons.menu_book_rounded),
+                                      tooltip: hasLinkedSourceText
+                                          ? 'Review extracted text'
+                                          : 'Extracted text unavailable',
+                                    )
+                                  : FilledButton.tonalIcon(
+                                      onPressed: hasLinkedSourceText
+                                          ? () => _openExtractedTextReview(q)
+                                          : null,
+                                      icon: const Icon(Icons.menu_book_rounded),
+                                      label: const Text('Review Text'),
+                                    );
 
-                          return Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Row(
-                                crossAxisAlignment: CrossAxisAlignment.center,
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [
-                                  leadingButton,
-                                  Expanded(
-                                    child: Text(
-                                      _screenTitle,
-                                      textAlign: compactHeader
-                                          ? TextAlign.left
-                                          : TextAlign.center,
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 20,
-                                        fontWeight: FontWeight.w700,
+                                  Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.center,
+                                    children: [
+                                      leadingButton,
+                                      Expanded(
+                                        child: Text(
+                                          _screenTitle,
+                                          textAlign: compactHeader
+                                              ? TextAlign.left
+                                              : TextAlign.center,
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 20,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      ),
+                                      if (!compactHeader) reviewButton,
+                                    ],
+                                  ),
+                                  if (compactHeader) ...[
+                                    const SizedBox(height: 8),
+                                    Align(
+                                      alignment: Alignment.centerRight,
+                                      child: reviewButton,
+                                    ),
+                                  ],
+                                ],
+                              );
+                            },
+                          ),
+                          const SizedBox(height: 8),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(999),
+                            child: TweenAnimationBuilder<double>(
+                              tween: Tween<double>(begin: 0, end: progress),
+                              duration: const Duration(milliseconds: 360),
+                              curve: Curves.easeOutCubic,
+                              builder: (context, animatedProgress, _) {
+                                return LinearProgressIndicator(
+                                  value: animatedProgress,
+                                  minHeight: 8,
+                                  backgroundColor: Colors.white24,
+                                  valueColor: const AlwaysStoppedAnimation(
+                                    Colors.white,
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          _QuestionStepRail(
+                            total: _challengeQuestions.length,
+                            currentIndex: _questionIndex,
+                            answeredCount: _answerStatesByQuestionKey.length,
+                          ),
+                          const SizedBox(height: 6),
+                          _buildQuizStatusPanel(
+                            questionStatusLabel: questionStatusLabel,
+                            correctStatusLabel: 'Correct: $_correctCount',
+                            progressStatusLabel: progressStatusLabel,
+                            currentPoolStatusLabel: currentPoolStatusLabel,
+                          ),
+                          const SizedBox(height: 12),
+                          _buildSessionMoodBanner(q),
+                          const SizedBox(height: 16),
+                          if (_strictQuestionOnlyMode)
+                            Card(
+                              child: Padding(
+                                padding: const EdgeInsets.all(12),
+                                child: Wrap(
+                                  spacing: 8,
+                                  runSpacing: 8,
+                                  children: [
+                                    if (_isPracticeMode)
+                                      Chip(
+                                        label: _AdaptiveChipLabel(
+                                          text: 'Order: $_orderModeLabel',
+                                        ),
+                                      ),
+                                    Chip(
+                                      label: _AdaptiveChipLabel(
+                                        text: 'Source: $_sourceScopeLabel',
                                       ),
                                     ),
-                                  ),
-                                  if (!compactHeader) reviewButton,
-                                ],
-                              ),
-                              if (compactHeader) ...[
-                                const SizedBox(height: 8),
-                                Align(
-                                  alignment: Alignment.centerRight,
-                                  child: reviewButton,
+                                    if (!_isPracticeMode)
+                                      Chip(
+                                        label: _AdaptiveChipLabel(
+                                          text:
+                                              'Unlock: ${_unlockIntervalMinutes}m',
+                                        ),
+                                      ),
+                                    if (_lockedReviewWrongOnlyRound)
+                                      Chip(
+                                        label: _AdaptiveChipLabel(
+                                          text:
+                                              'Review mode: Wrong answers only',
+                                        ),
+                                      ),
+                                  ],
                                 ),
-                              ],
-                            ],
-                          );
-                        },
-                      ),
-                      const SizedBox(height: 8),
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(999),
-                        child: TweenAnimationBuilder<double>(
-                          tween: Tween<double>(begin: 0, end: progress),
-                          duration: const Duration(milliseconds: 360),
-                          curve: Curves.easeOutCubic,
-                          builder: (context, animatedProgress, _) {
-                            return LinearProgressIndicator(
-                              value: animatedProgress,
-                              minHeight: 8,
-                              backgroundColor: Colors.white24,
-                              valueColor: const AlwaysStoppedAnimation(
-                                Colors.white,
                               ),
-                            );
-                          },
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      _QuestionStepRail(
-                        total: _challengeQuestions.length,
-                        currentIndex: _questionIndex,
-                        answeredCount: _answerStatesByQuestionKey.length,
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        'Question $displayedQuestionNumber/$displayedQuestionTotal - Correct: $_correctCount${lockedCumulativeProgressLabel == null ? '' : ' - $lockedCumulativeProgressLabel'}',
-                        style: const TextStyle(color: Colors.white70),
-                        textAlign: TextAlign.right,
-                      ),
-                      const SizedBox(height: 10),
-                      _buildSessionMoodBanner(q),
-                      const SizedBox(height: 16),
-                      if (_strictQuestionOnlyMode)
-                        Card(
-                          child: Padding(
-                            padding: const EdgeInsets.all(12),
-                            child: Wrap(
-                              spacing: 8,
-                              runSpacing: 8,
-                              children: [
-                                if (_isPracticeMode)
-                                  Chip(label: Text('Order: $_orderModeLabel')),
-                                Chip(label: Text('Source: $_sourceScopeLabel')),
-                                if (!_isPracticeMode)
-                                  Chip(
-                                    label: Text(
-                                      'Unlock: ${_unlockIntervalMinutes}m',
-                                    ),
+                            )
+                          else
+                            _QuizConfigCard(
+                              selectedSourceFile: _selectedSourceFile,
+                              selectedQuizTypes: _selectedQuizTypes,
+                              availableFiles: _effectiveAvailableFiles,
+                              selectedUnlockMinutes: _unlockIntervalMinutes,
+                              spacedRepetitionMode: _spacedRepetitionMode,
+                              weakTopicFocus: _weakTopicFocus,
+                              weakTopics: _weakTopics,
+                              showWeakTopicFocusControls: _isPracticeMode,
+                              showSourceFileSelector: _isPracticeMode,
+                              unlockMinutesController: _unlockMinutesController,
+                              sourceSelectionEnabled:
+                                  !_hasStrictAssignedQuiz &&
+                                  _requestedSourceFiles.length != 1,
+                              quizTypeSelectionEnabled: !_hasStrictAssignedQuiz,
+                              onSourceFileChanged: (value) async {
+                                setState(() => _selectedSourceFile = value);
+                                await _loadQuestions();
+                              },
+                              onQuizTypeToggle: (type) async {
+                                setState(() {
+                                  if (_selectedQuizTypes.contains(type)) {
+                                    _selectedQuizTypes = {..._selectedQuizTypes}
+                                      ..remove(type);
+                                  } else {
+                                    _selectedQuizTypes = {
+                                      ..._selectedQuizTypes,
+                                      type,
+                                    };
+                                  }
+                                });
+                                await _loadQuestions();
+                              },
+                              onSpacedRepetitionChanged: (enabled) async {
+                                setState(() => _spacedRepetitionMode = enabled);
+                                await _loadQuestions();
+                              },
+                              onWeakTopicFocusChanged: (enabled) async {
+                                setState(() => _weakTopicFocus = enabled);
+                                await _loadQuestions();
+                              },
+                              onUnlockMinutesPresetTap: (value) async {
+                                _applyUnlockInterval(value);
+                                await LockFlowService.setUnlockIntervalMinutes(
+                                  value,
+                                );
+                              },
+                              onUnlockMinutesSubmitted:
+                                  _onUnlockMinutesSubmitted,
+                            ),
+                          const SizedBox(height: 12),
+                          AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 320),
+                            switchInCurve: Curves.easeOutCubic,
+                            switchOutCurve: Curves.easeInCubic,
+                            child: FadeTransition(
+                              key: ValueKey<int>(_questionIndex),
+                              opacity: _fadeIn,
+                              child: _QuestionCard(
+                                questionText: q.question,
+                                difficulty: q.difficulty,
+                                sourceFile: q.sourceFile,
+                                quizType: inferQuizType(q),
+                                showDifficultyChip: _isPracticeMode,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                          _buildQuestionInteraction(q),
+                          _buildIncorrectAnswerReviewPanel(q),
+                          if (_isSubmitting)
+                            const Padding(
+                              padding: EdgeInsets.only(top: 8),
+                              child: Center(
+                                child: SizedBox(
+                                  height: 20,
+                                  width: 20,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2.5,
+                                    color: Colors.white,
                                   ),
-                              ],
-                            ),
-                          ),
-                        )
-                      else
-                        _QuizConfigCard(
-                          selectedSourceFile: _selectedSourceFile,
-                          selectedQuizTypes: _selectedQuizTypes,
-                          availableFiles: _effectiveAvailableFiles,
-                          selectedUnlockMinutes: _unlockIntervalMinutes,
-                          spacedRepetitionMode: _spacedRepetitionMode,
-                          weakTopicFocus: _weakTopicFocus,
-                          weakTopics: _weakTopics,
-                          unlockMinutesController: _unlockMinutesController,
-                          sourceSelectionEnabled:
-                              !_hasStrictAssignedQuiz &&
-                              _requestedSourceFiles.length != 1,
-                          quizTypeSelectionEnabled: !_hasStrictAssignedQuiz,
-                          onSourceFileChanged: (value) async {
-                            setState(() => _selectedSourceFile = value);
-                            await _loadQuestions();
-                          },
-                          onQuizTypeToggle: (type) async {
-                            setState(() {
-                              if (_selectedQuizTypes.contains(type)) {
-                                _selectedQuizTypes = {..._selectedQuizTypes}
-                                  ..remove(type);
-                              } else {
-                                _selectedQuizTypes = {
-                                  ..._selectedQuizTypes,
-                                  type,
-                                };
-                              }
-                            });
-                            await _loadQuestions();
-                          },
-                          onSpacedRepetitionChanged: (enabled) async {
-                            setState(() => _spacedRepetitionMode = enabled);
-                            await _loadQuestions();
-                          },
-                          onWeakTopicFocusChanged: (enabled) async {
-                            setState(() => _weakTopicFocus = enabled);
-                            await _loadQuestions();
-                          },
-                          onUnlockMinutesPresetTap: (value) async {
-                            _applyUnlockInterval(value);
-                            await LockFlowService.setUnlockIntervalMinutes(
-                              value,
-                            );
-                          },
-                          onUnlockMinutesSubmitted: _onUnlockMinutesSubmitted,
-                        ),
-                      _buildAnswerReactionBanner(),
-                      const SizedBox(height: 12),
-                      AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 320),
-                        switchInCurve: Curves.easeOutCubic,
-                        switchOutCurve: Curves.easeInCubic,
-                        child: FadeTransition(
-                          key: ValueKey<int>(_questionIndex),
-                          opacity: _fadeIn,
-                          child: _QuestionCard(
-                            questionText: q.question,
-                            difficulty: q.difficulty,
-                            sourceFile: q.sourceFile,
-                            quizType: inferQuizType(q),
-                            showDifficultyChip: _isPracticeMode,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                      _buildQuestionInteraction(q),
-                      _buildIncorrectAnswerReviewPanel(q),
-                      if (_isSubmitting)
-                        const Padding(
-                          padding: EdgeInsets.only(top: 8),
-                          child: Center(
-                            child: SizedBox(
-                              height: 20,
-                              width: 20,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2.5,
-                                color: Colors.white,
+                                ),
                               ),
                             ),
+                          const SizedBox(height: 8),
+                          Text(
+                            _currentQuestionAwaitingNext
+                                ? 'Review the correct answer, then tap Next to continue.'
+                                : _isPracticeMode
+                                ? 'Finish all questions to view your score summary.'
+                                : (_strictQuestionOnlyMode
+                                      ? 'Strict lock active: answer the current question to continue.'
+                                      : emergencyStatus),
+                            style: const TextStyle(color: Colors.white70),
                           ),
-                        ),
-                      const SizedBox(height: 8),
-                      Text(
-                        _currentQuestionAwaitingNext
-                            ? 'Review the correct answer, then tap Next to continue.'
-                            : _isPracticeMode
-                            ? 'Finish all questions to view your score summary.'
-                            : (_strictQuestionOnlyMode
-                                  ? 'Strict lock active: answer the current question to continue.'
-                                  : emergencyStatus),
-                        style: const TextStyle(color: Colors.white70),
+                        ],
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
-          ),
+            _buildAnswerReactionOverlay(),
+          ],
         ),
       ),
     );
@@ -4560,10 +5206,12 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
         startedAt: _sessionStartedAt,
         endedAt: endedAt,
       );
-      if (mounted) {
-        await AchievementUnlockFeedbackService.checkAndNotify(
-          context,
-          trigger: 'quiz_session_completed',
+      if (mounted && (!_hasStrictAssignedQuiz || _isPracticeMode)) {
+        unawaited(
+          AchievementUnlockFeedbackService.checkAndNotify(
+            context,
+            trigger: 'quiz_session_completed',
+          ),
         );
       }
     } catch (_) {
@@ -4572,114 +5220,17 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
   }
 }
 
-enum _AnswerReactionKind { happy, sad }
-
-class _QuizAnswerReactionCard extends StatelessWidget {
-  const _QuizAnswerReactionCard({
-    super.key,
-    required this.frameAsset,
-    required this.frameKey,
-    required this.positive,
-    required this.label,
-    required this.caption,
-  });
-
-  final String frameAsset;
-  final String frameKey;
-  final bool positive;
-  final String label;
-  final String caption;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final color = positive ? AppTheme.successColor : AppTheme.errorColor;
-
-    return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 164),
-      child: Container(
-        padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: positive ? 0.24 : 0.2),
-          borderRadius: BorderRadius.circular(22),
-          border: Border.all(color: Colors.white24),
-          boxShadow: <BoxShadow>[
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.16),
-              blurRadius: 18,
-              offset: const Offset(0, 10),
-            ),
-          ],
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            ClipRRect(
-              borderRadius: BorderRadius.circular(18),
-              child: ColoredBox(
-                color: Colors.white.withValues(alpha: 0.08),
-                child: SizedBox(
-                  width: 72,
-                  height: 72,
-                  child: Image.asset(
-                    frameAsset,
-                    key: ValueKey<String>(frameKey),
-                    fit: BoxFit.contain,
-                    filterQuality: FilterQuality.low,
-                    gaplessPlayback: true,
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Flexible(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      Icon(
-                        positive
-                            ? Icons.sentiment_satisfied_alt_rounded
-                            : Icons.sentiment_dissatisfied_rounded,
-                        size: 16,
-                        color: Colors.white,
-                      ),
-                      const SizedBox(width: 6),
-                      Flexible(
-                        child: Text(
-                          label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.labelLarge?.copyWith(
-                            color: Colors.white,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    caption,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: Colors.white70,
-                      height: 1.3,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+enum _LockedQuizEmptyStateKind {
+  noAssignedQuizSet,
+  assignedTypesUnavailable,
+  currentTypesExhaustedWithOtherTypes,
+  currentTypesExhausted,
+  generic,
 }
+
+enum _LockedQuizResultAction { primary, close, retryWrongAnswers }
+
+enum _AnswerReactionKind { happy, sad }
 
 class _QuestionCard extends StatelessWidget {
   const _QuestionCard({
@@ -4847,6 +5398,83 @@ class _QuestionMetaChip extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _QuizStatusMetricTile extends StatelessWidget {
+  const _QuizStatusMetricTile({
+    required this.metricKey,
+    required this.icon,
+    required this.text,
+    required this.emphasized,
+  });
+
+  final Key metricKey;
+  final IconData icon;
+  final String text;
+  final bool emphasized;
+
+  @override
+  Widget build(BuildContext context) {
+    final emphasisColor = emphasized
+        ? AppTheme.highlightColor.withValues(alpha: 0.18)
+        : Colors.white.withValues(alpha: 0.1);
+    return Container(
+      key: metricKey,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: emphasisColor,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: emphasized
+              ? AppTheme.highlightColor.withValues(alpha: 0.45)
+              : Colors.white24,
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            icon,
+            size: 16,
+            color: emphasized ? AppTheme.highlightColor : Colors.white,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              text,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                color: Colors.white,
+                fontWeight: emphasized ? FontWeight.w700 : FontWeight.w600,
+                height: 1.25,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AdaptiveChipLabel extends StatelessWidget {
+  const _AdaptiveChipLabel({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxWidth: MediaQuery.sizeOf(context).width * 0.58,
+      ),
+      child: Text(
+        text,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        softWrap: true,
       ),
     );
   }
@@ -5538,6 +6166,8 @@ class _QuizConfigCard extends StatelessWidget {
     required this.spacedRepetitionMode,
     required this.weakTopicFocus,
     required this.weakTopics,
+    this.showWeakTopicFocusControls = true,
+    this.showSourceFileSelector = true,
     required this.unlockMinutesController,
     this.sourceSelectionEnabled = true,
     this.quizTypeSelectionEnabled = true,
@@ -5556,6 +6186,8 @@ class _QuizConfigCard extends StatelessWidget {
   final bool spacedRepetitionMode;
   final bool weakTopicFocus;
   final List<WeakTopicPerformance> weakTopics;
+  final bool showWeakTopicFocusControls;
+  final bool showSourceFileSelector;
   final TextEditingController unlockMinutesController;
   final bool sourceSelectionEnabled;
   final bool quizTypeSelectionEnabled;
@@ -5616,52 +6248,56 @@ class _QuizConfigCard extends StatelessWidget {
                   selected: spacedRepetitionMode,
                   onSelected: (value) => onSpacedRepetitionChanged(value),
                 ),
-                FilterChip(
-                  label: const Text('Weak-topic focus'),
-                  selected: weakTopicFocus,
-                  onSelected: (value) => onWeakTopicFocusChanged(value),
-                ),
+                if (showWeakTopicFocusControls)
+                  FilterChip(
+                    label: const Text('Weak-topic focus'),
+                    selected: weakTopicFocus,
+                    onSelected: (value) => onWeakTopicFocusChanged(value),
+                  ),
               ],
             ),
-            if (weakTopics.isNotEmpty) ...[
+            if (showWeakTopicFocusControls && weakTopics.isNotEmpty) ...[
               const SizedBox(height: 8),
               Text(
                 'Weak topics: ${weakTopics.map((e) => e.topic).join(', ')}',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ],
-            const SizedBox(height: 8),
-            DropdownButtonFormField<String?>(
-              key: sourceDropdownKey,
-              initialValue: safeSelectedSourceFile,
-              isExpanded: true,
-              decoration: const InputDecoration(
-                labelText: 'Source file',
-                border: OutlineInputBorder(),
-              ),
-              items: [
-                const DropdownMenuItem<String?>(
-                  value: null,
-                  child: Text('All sources'),
+            if (showSourceFileSelector) ...[
+              const SizedBox(height: 8),
+              DropdownButtonFormField<String?>(
+                key: sourceDropdownKey,
+                initialValue: safeSelectedSourceFile,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Source file',
+                  border: OutlineInputBorder(),
                 ),
-                ...sourceItems.map(
-                  (f) => DropdownMenuItem<String?>(
-                    value: f.fileName,
-                    child: Text(
-                      '${f.fileName} (${f.fileType})',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                items: [
+                  const DropdownMenuItem<String?>(
+                    value: null,
+                    child: Text('All sources'),
+                  ),
+                  ...sourceItems.map(
+                    (f) => DropdownMenuItem<String?>(
+                      value: f.fileName,
+                      child: Text(
+                        '${f.fileName} (${f.fileType})',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                   ),
-                ),
-              ],
-              onChanged: sourceSelectionEnabled
-                  ? (value) {
-                      onSourceFileChanged(value);
-                    }
-                  : null,
-            ),
-            const SizedBox(height: 10),
+                ],
+                onChanged: sourceSelectionEnabled
+                    ? (value) {
+                        onSourceFileChanged(value);
+                      }
+                    : null,
+              ),
+              const SizedBox(height: 10),
+            ] else
+              const SizedBox(height: 12),
             Text(
               'Re-lock interval (minutes)',
               style: Theme.of(context).textTheme.labelLarge,
@@ -6038,6 +6674,7 @@ class _LockedQuizResultSheet extends StatelessWidget {
     this.titleOverride,
     this.messageOverride,
     this.scoreLabelOverride,
+    this.showRetryWrongAnswersAction = false,
   });
 
   final String packageName;
@@ -6050,6 +6687,7 @@ class _LockedQuizResultSheet extends StatelessWidget {
   final String? titleOverride;
   final String? messageOverride;
   final String? scoreLabelOverride;
+  final bool showRetryWrongAnswersAction;
 
   @override
   Widget build(BuildContext context) {
@@ -6063,6 +6701,8 @@ class _LockedQuizResultSheet extends StatelessWidget {
             : exhausted
             ? 'You finished the current question pool. Review your score, then choose what to do next.'
             : 'Check your score, then continue with the remaining questions.');
+    final canRetryWrongAnswers =
+        showRetryWrongAnswersAction && roundSummary.wrong > 0;
     final roundScorePercent = roundSummary.attempted <= 0
         ? 0
         : roundSummary.accuracyPercent.round();
@@ -6214,7 +6854,9 @@ class _LockedQuizResultSheet extends StatelessWidget {
                 ),
                 const SizedBox(height: 20),
                 FilledButton.icon(
-                  onPressed: () => Navigator.of(context).pop(true),
+                  onPressed: () => Navigator.of(
+                    context,
+                  ).pop(_LockedQuizResultAction.primary),
                   icon: Icon(
                     passed
                         ? Icons.open_in_new_rounded
@@ -6235,9 +6877,25 @@ class _LockedQuizResultSheet extends StatelessWidget {
                     ),
                   ),
                 ),
+                if (canRetryWrongAnswers) ...[
+                  const SizedBox(height: 10),
+                  FilledButton.tonalIcon(
+                    onPressed: () => Navigator.of(
+                      context,
+                    ).pop(_LockedQuizResultAction.retryWrongAnswers),
+                    icon: const Icon(Icons.replay_rounded),
+                    label: const Text('Retry Wrong Answers'),
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size.fromHeight(
+                        AppLayoutTokens.buttonHeight,
+                      ),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 10),
                 OutlinedButton.icon(
-                  onPressed: () => Navigator.of(context).pop(false),
+                  onPressed: () =>
+                      Navigator.of(context).pop(_LockedQuizResultAction.close),
                   icon: const Icon(Icons.done_rounded),
                   label: const Text('Close'),
                   style: OutlinedButton.styleFrom(
@@ -6258,20 +6916,38 @@ class _LockedQuizResultSheet extends StatelessWidget {
 class _LockedQuizExhaustedCard extends StatelessWidget {
   const _LockedQuizExhaustedCard({
     required this.summary,
+    required this.icon,
+    required this.title,
+    required this.description,
     required this.availableTypes,
+    required this.otherAvailableTypes,
     required this.answeredCount,
     required this.totalCount,
     required this.requestedNewItems,
-    required this.onRequestNewItems,
+    required this.showRequestNewItems,
+    required this.showAddOtherQuizTypes,
+    required this.showResetProgress,
     required this.onFinish,
+    this.onRequestNewItems,
+    this.onAddOtherQuizTypes,
+    this.onResetProgress,
   });
 
   final LockedAppQuizScoreSummary summary;
+  final IconData icon;
+  final String title;
+  final String description;
   final Map<QuizType, int> availableTypes;
+  final Map<QuizType, int> otherAvailableTypes;
   final int answeredCount;
   final int totalCount;
   final bool requestedNewItems;
-  final Future<void> Function() onRequestNewItems;
+  final bool showRequestNewItems;
+  final bool showAddOtherQuizTypes;
+  final bool showResetProgress;
+  final Future<void> Function()? onRequestNewItems;
+  final Future<void> Function()? onAddOtherQuizTypes;
+  final Future<void> Function()? onResetProgress;
   final Future<void> Function() onFinish;
 
   @override
@@ -6280,6 +6956,11 @@ class _LockedQuizExhaustedCard extends StatelessWidget {
     final accuracyPercent = summary.attempted <= 0
         ? 0
         : summary.accuracyPercent.round();
+    final shouldShowActionDivider =
+        showRequestNewItems || showAddOtherQuizTypes || showResetProgress;
+    final finishLabel = shouldShowActionDivider ? 'No, Finish' : 'Finish';
+    final orderedAvailableTypes = availableTypes.entries.toList(growable: false)
+      ..sort((left, right) => left.key.label.compareTo(right.key.label));
 
     return Card(
       child: Padding(
@@ -6297,10 +6978,7 @@ class _LockedQuizExhaustedCard extends StatelessWidget {
                     borderRadius: BorderRadius.circular(16),
                   ),
                   alignment: Alignment.center,
-                  child: Icon(
-                    Icons.emoji_events_rounded,
-                    color: theme.colorScheme.primary,
-                  ),
+                  child: Icon(icon, color: theme.colorScheme.primary),
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -6308,16 +6986,14 @@ class _LockedQuizExhaustedCard extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Quiz Completed',
+                        title,
                         style: theme.textTheme.titleMedium?.copyWith(
                           fontWeight: FontWeight.w700,
                         ),
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        availableTypes.isNotEmpty
-                            ? 'Your current locked-app quiz pool is exhausted. Would you like to load new quiz items from existing quiz sets?'
-                            : 'Your current locked-app quiz pool is exhausted, and there are no unused quiz items available right now.',
+                        description,
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: theme.colorScheme.onSurfaceVariant,
                         ),
@@ -6332,7 +7008,8 @@ class _LockedQuizExhaustedCard extends StatelessWidget {
               spacing: 8,
               runSpacing: 8,
               children: [
-                Chip(label: Text('Answered: $answeredCount/$totalCount')),
+                if (totalCount > 0)
+                  Chip(label: Text('Answered: $answeredCount/$totalCount')),
                 Chip(label: Text('Total score: $accuracyPercent%')),
                 Chip(label: Text('Correct: ${summary.correct}')),
                 Chip(label: Text('Wrong: ${summary.wrong}')),
@@ -6358,7 +7035,7 @@ class _LockedQuizExhaustedCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Unused quiz items available',
+                      'Remaining quiz items by type',
                       style: theme.textTheme.titleSmall?.copyWith(
                         fontWeight: FontWeight.w700,
                       ),
@@ -6367,11 +7044,11 @@ class _LockedQuizExhaustedCard extends StatelessWidget {
                     Wrap(
                       spacing: 8,
                       runSpacing: 8,
-                      children: availableTypes.entries
+                      children: orderedAvailableTypes
                           .map(
                             (entry) => Chip(
                               label: Text(
-                                '${entry.key.label} (${entry.value})',
+                                '${entry.key.label} (${entry.value})${otherAvailableTypes.containsKey(entry.key) ? ' • Other type' : ''}',
                               ),
                             ),
                           )
@@ -6381,22 +7058,50 @@ class _LockedQuizExhaustedCard extends StatelessWidget {
                 ),
               ),
             ],
-            const SizedBox(height: 16),
-            FilledButton.icon(
-              onPressed: onRequestNewItems,
-              icon: const Icon(Icons.auto_awesome_rounded),
-              label: const Text('Yes, Get New Quiz Items'),
-              style: FilledButton.styleFrom(
-                minimumSize: const Size.fromHeight(
-                  AppLayoutTokens.buttonHeight,
+            if (shouldShowActionDivider) const SizedBox(height: 16),
+            if (showRequestNewItems) ...[
+              FilledButton.icon(
+                onPressed: onRequestNewItems,
+                icon: const Icon(Icons.auto_awesome_rounded),
+                label: const Text('Get New Quiz Items'),
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size.fromHeight(
+                    AppLayoutTokens.buttonHeight,
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(height: 10),
+              const SizedBox(height: 10),
+            ],
+            if (showAddOtherQuizTypes) ...[
+              FilledButton.tonalIcon(
+                onPressed: onAddOtherQuizTypes,
+                icon: const Icon(Icons.playlist_add_check_rounded),
+                label: const Text('Add Other Quiz Types'),
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size.fromHeight(
+                    AppLayoutTokens.buttonHeight,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
+            if (showResetProgress) ...[
+              OutlinedButton.icon(
+                onPressed: onResetProgress,
+                icon: const Icon(Icons.restart_alt_rounded),
+                label: const Text('Reset Progress'),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size.fromHeight(
+                    AppLayoutTokens.buttonHeight,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
             OutlinedButton.icon(
               onPressed: onFinish,
               icon: const Icon(Icons.open_in_new_rounded),
-              label: const Text('No, Finish'),
+              label: Text(finishLabel),
               style: OutlinedButton.styleFrom(
                 minimumSize: const Size.fromHeight(
                   AppLayoutTokens.buttonHeight,

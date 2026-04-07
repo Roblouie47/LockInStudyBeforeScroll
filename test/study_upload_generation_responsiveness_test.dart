@@ -5,8 +5,18 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:lockin_study_before_scroll/core/services/quiz_action_ad_service.dart';
 import 'package:lockin_study_before_scroll/core/services/quiz_generation_mode_service.dart';
-import 'package:lockin_study_before_scroll/features/upload/presentation/smart_quiz_preview_screen.dart';
 import 'package:lockin_study_before_scroll/features/upload/presentation/study_upload_screen.dart';
+
+const _generationOverlayKey = ValueKey<String>('create-quiz-generating-overlay');
+
+Future<void> _pumpUntilGenerationOverlayClears(WidgetTester tester) async {
+  for (var i = 0; i < 100; i++) {
+    await tester.pump(const Duration(milliseconds: 100));
+    if (find.byKey(_generationOverlayKey).evaluate().isEmpty) {
+      return;
+    }
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -54,6 +64,7 @@ void main() {
                 );
               return sorted;
             case 'insertStudyFile':
+              await Future<void>.delayed(const Duration(milliseconds: 180));
               final args = Map<Object?, Object?>.from(
                 call.arguments as Map<Object?, Object?>,
               );
@@ -151,15 +162,6 @@ Noise disrupts message delivery.
 ''');
     await tester.pumpAndSettle();
 
-    await tester.tap(find.widgetWithText(FilledButton, 'Review structure'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('Use these quiz items'), findsOneWidget);
-    final useItemsFinder = find.text('Use these quiz items').hitTestable();
-    expect(useItemsFinder, findsOneWidget);
-    await tester.tap(useItemsFinder);
-    await tester.pumpAndSettle();
-
     final generateFinder = find.widgetWithText(
       FilledButton,
       'Watch ad to generate',
@@ -169,7 +171,8 @@ Noise disrupts message delivery.
     expect(generateButton.onPressed, isNotNull);
     await tester.tap(generateFinder);
     await tester.pump();
-    await tester.pumpAndSettle();
+    await _pumpUntilGenerationOverlayClears(tester);
+    await tester.pump(const Duration(milliseconds: 200));
 
     final successTitleFinder = find.text('Quiz created successfully.');
     if (successTitleFinder.evaluate().isNotEmpty) {
@@ -195,6 +198,176 @@ Noise disrupts message delivery.
       ]),
     );
   });
+
+  testWidgets(
+    'Step 4 revalidates latest source text after rewarded access completes',
+    (tester) async {
+      var nextStudyFileId = 1;
+      var nextNoteId = 100;
+      final studyFiles = <Map<String, Object?>>[];
+      final insertedNoteContents = <String>[];
+      final requestedActions = <QuizAdAction>[];
+
+      Map<String, Object?> normalizeStudyFile(Map<Object?, Object?> raw) {
+        return {
+          'id': (raw['id'] as num?)?.toInt(),
+          'file_name': '${raw['file_name'] ?? ''}',
+          'file_type': '${raw['file_type'] ?? 'text'}',
+          'extracted_text': '${raw['extracted_text'] ?? ''}',
+          'extracted_images': raw['extracted_images'] ?? const <Object?>[],
+          'created_at':
+              '${raw['created_at'] ?? DateTime.now().toIso8601String()}',
+        };
+      }
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'getStudyFiles':
+                final sorted = List<Map<String, Object?>>.from(studyFiles)
+                  ..sort(
+                    (left, right) => ((right['id'] as int?) ?? 0).compareTo(
+                      (left['id'] as int?) ?? 0,
+                    ),
+                  );
+                return sorted;
+              case 'insertStudyFile':
+                final args = Map<Object?, Object?>.from(
+                  call.arguments as Map<Object?, Object?>,
+                );
+                final rawStudyFile = Map<Object?, Object?>.from(
+                  args['studyFile'] as Map<Object?, Object?>,
+                );
+                final normalized = normalizeStudyFile(rawStudyFile);
+                final fileName = (normalized['file_name'] as String)
+                    .trim()
+                    .toLowerCase();
+                final existingIndex = studyFiles.indexWhere(
+                  (entry) =>
+                      (entry['file_name'] as String).trim().toLowerCase() ==
+                      fileName,
+                );
+                if (existingIndex >= 0) {
+                  final existingId =
+                      (studyFiles[existingIndex]['id'] as int?) ?? 0;
+                  studyFiles[existingIndex] = {
+                    ...studyFiles[existingIndex],
+                    ...normalized,
+                    'id': existingId,
+                  };
+                  return existingId;
+                }
+                final assignedId = nextStudyFileId++;
+                studyFiles.add({...normalized, 'id': assignedId});
+                return assignedId;
+              case 'insertNote':
+                final args = Map<Object?, Object?>.from(
+                  call.arguments as Map<Object?, Object?>,
+                );
+                final note = Map<Object?, Object?>.from(
+                  args['note'] as Map<Object?, Object?>,
+                );
+                insertedNoteContents.add('${note['content'] ?? ''}');
+                return nextNoteId++;
+              case 'getNotes':
+                return <Map<String, Object?>>[];
+              case 'insertQuestions':
+                return null;
+              case 'getStudyStatsRange':
+                return <Map<String, Object?>>[];
+              case 'getLockedApps':
+                return <Map<String, Object?>>[];
+              case 'getQuestions':
+              case 'getQuestionsBySourceFile':
+                return <Map<String, Object?>>[];
+              default:
+                return null;
+            }
+          });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StudyUploadScreen(
+            internetCheckOverride: () async =>
+                const QuizInternetConnectionStatus(
+                  isOnline: true,
+                  checkFailed: false,
+                ),
+            quizActionAccessOverride: (action) async {
+              requestedActions.add(action);
+              if (action == QuizAdAction.generateQuiz) {
+                await Future<void>.delayed(const Duration(milliseconds: 180));
+              }
+              return true;
+            },
+          ),
+        ),
+      );
+
+      await tester.pumpAndSettle();
+
+      final createButtons = tester
+          .widgetList<FilledButton>(
+            find.widgetWithText(FilledButton, 'Watch Ad to Create Quiz'),
+          )
+          .where((button) => button.onPressed != null)
+          .toList(growable: false);
+      expect(createButtons, isNotEmpty);
+      createButtons.first.onPressed!.call();
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Study file title'),
+        'Live Step 4 Text',
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.widgetWithText(FilledButton, 'Next'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Next'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('True/False'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.widgetWithText(FilledButton, 'Next'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byType(TextField).last,
+        'OLD SOURCE: sender only.',
+      );
+      await tester.pumpAndSettle();
+
+      final generateFinder = find.widgetWithText(
+        FilledButton,
+        'Watch ad to generate',
+      );
+      expect(generateFinder, findsOneWidget);
+      final enabledGenerateButtons = tester
+          .widgetList<FilledButton>(generateFinder)
+          .where((button) => button.onPressed != null)
+          .toList(growable: false);
+      expect(enabledGenerateButtons, isNotEmpty);
+      enabledGenerateButtons.first.onPressed!.call();
+      await tester.pump(const Duration(milliseconds: 40));
+
+      // Invalidate Step 4 data while access is still pending to verify
+      // post-ad revalidation uses the latest source state.
+      await tester.enterText(find.byType(TextField).last, '');
+      await tester.pumpAndSettle();
+
+      expect(
+        requestedActions,
+        contains(QuizAdAction.generateQuiz),
+      );
+      expect(insertedNoteContents, isEmpty);
+      expect(
+        find.textContaining('Quiz setup changed while the ad was open'),
+        findsOneWidget,
+      );
+    },
+  );
 
   testWidgets(
     'generated quiz stays visible immediately even when study-file refresh is briefly stale',
@@ -329,17 +502,6 @@ Noise disrupts message delivery.
 ''');
       await tester.pumpAndSettle();
 
-      await tester.tap(find.widgetWithText(FilledButton, 'Review structure'));
-      await tester.pumpAndSettle();
-
-      expect(find.text('Use these quiz items'), findsOneWidget);
-      final staleUseItemsFinder = find.text(
-        'Use these quiz items',
-      ).hitTestable();
-      expect(staleUseItemsFinder, findsOneWidget);
-      await tester.tap(staleUseItemsFinder);
-      await tester.pumpAndSettle();
-
       final generateFinder = find.widgetWithText(
         FilledButton,
         'Watch ad to generate',
@@ -347,7 +509,8 @@ Noise disrupts message delivery.
       expect(generateFinder, findsOneWidget);
       await tester.tap(generateFinder);
       await tester.pump();
-      await tester.pumpAndSettle();
+      await _pumpUntilGenerationOverlayClears(tester);
+      await tester.pump(const Duration(milliseconds: 200));
 
       final successTitleFinder = find.text('Quiz created successfully.');
       if (successTitleFinder.evaluate().isNotEmpty) {
@@ -359,13 +522,103 @@ Noise disrupts message delivery.
     },
   );
 
-  testWidgets('edited Review Preview draft persists when reopened', (
+  testWidgets('step 4 directly enables generate CTA when source text is ready', (
+    tester,
+  ) async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          switch (call.method) {
+            case 'getStudyFiles':
+              return <Map<String, Object?>>[];
+            case 'getNotes':
+              return <Map<String, Object?>>[];
+            case 'getStudyStatsRange':
+              return <Map<String, Object?>>[];
+            case 'getLockedApps':
+              return <Map<String, Object?>>[];
+            case 'getQuestions':
+            case 'getQuestionsBySourceFile':
+              return <Map<String, Object?>>[];
+            default:
+              return null;
+          }
+        });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StudyUploadScreen(
+          internetCheckOverride: () async => const QuizInternetConnectionStatus(
+            isOnline: true,
+            checkFailed: false,
+          ),
+          quizActionAccessOverride: (action) async => true,
+        ),
+      ),
+    );
+
+    await tester.pumpAndSettle();
+
+    final createButtons = tester
+        .widgetList<FilledButton>(
+          find.widgetWithText(FilledButton, 'Watch Ad to Create Quiz'),
+        )
+        .where((button) => button.onPressed != null)
+        .toList(growable: false);
+    expect(createButtons, isNotEmpty);
+    createButtons.first.onPressed!.call();
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Study file title'),
+      'Direct Generate Quiz',
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.widgetWithText(FilledButton, 'Next'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Next'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Identification'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.widgetWithText(FilledButton, 'Next'));
+    await tester.pumpAndSettle();
+
+    final generateFinder = find.widgetWithText(
+      FilledButton,
+      'Watch ad to generate',
+    );
+    expect(generateFinder, findsOneWidget);
+    var generateButton = tester.widget<FilledButton>(generateFinder);
+    expect(generateButton.onPressed, isNull);
+
+    await tester.enterText(
+      find.byType(TextField).last,
+      'Sender - source of the message\nReceiver - person who gets the message',
+    );
+    await tester.pumpAndSettle();
+
+    generateButton = tester.widget<FilledButton>(generateFinder);
+    expect(generateButton.onPressed, isNotNull);
+
+    await tester.enterText(
+      find.byType(TextField).last,
+      'Sender - source\nReceiver - destination\nFeedback - response',
+    );
+    await tester.pumpAndSettle();
+
+    generateButton = tester.widget<FilledButton>(generateFinder);
+    expect(generateButton.onPressed, isNotNull);
+  });
+
+  testWidgets('step 4 blocks repeated generate taps while generating', (
     tester,
   ) async {
     var nextStudyFileId = 1;
     var nextNoteId = 100;
+    var generateAccessRequests = 0;
     final studyFiles = <Map<String, Object?>>[];
-    const editedQuestion = 'Who receives the message in communication?';
 
     Map<String, Object?> normalizeStudyFile(Map<Object?, Object?> raw) {
       return {
@@ -420,6 +673,7 @@ Noise disrupts message delivery.
               studyFiles.add({...normalized, 'id': assignedId});
               return assignedId;
             case 'insertNote':
+              await Future<void>.delayed(const Duration(milliseconds: 220));
               return nextNoteId++;
             case 'getNotes':
               return <Map<String, Object?>>[];
@@ -444,7 +698,13 @@ Noise disrupts message delivery.
             isOnline: true,
             checkFailed: false,
           ),
-          quizActionAccessOverride: (action) async => true,
+          quizActionAccessOverride: (action) async {
+            if (action == QuizAdAction.generateQuiz) {
+              generateAccessRequests += 1;
+              await Future<void>.delayed(const Duration(milliseconds: 120));
+            }
+            return true;
+          },
         ),
       ),
     );
@@ -463,7 +723,7 @@ Noise disrupts message delivery.
 
     await tester.enterText(
       find.widgetWithText(TextField, 'Study file title'),
-      'Edited Review Quiz',
+      'Loader Guard Quiz',
     );
     await tester.pumpAndSettle();
 
@@ -472,198 +732,17 @@ Noise disrupts message delivery.
     await tester.tap(find.widgetWithText(FilledButton, 'Next'));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Identification'));
+    await tester.tap(find.text('True/False'));
     await tester.pumpAndSettle();
 
     await tester.tap(find.widgetWithText(FilledButton, 'Next'));
     await tester.pumpAndSettle();
 
     await tester.enterText(find.byType(TextField).last, '''
-  Sender - source of the message
-  Receiver - person who gets the message
-  Feedback - response to the message
+Communication requires sender and receiver.
+Feedback confirms understanding.
+Noise can reduce clarity.
 ''');
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.widgetWithText(FilledButton, 'Review structure'));
-    await tester.pumpAndSettle();
-
-    final editButtons = tester
-        .widgetList<IconButton>(find.byType(IconButton))
-        .where(
-          (button) =>
-              button.tooltip == 'Edit quiz item' && button.onPressed != null,
-        )
-        .toList(growable: false);
-    expect(editButtons, isNotEmpty);
-    editButtons.first.onPressed!.call();
-    await tester.pumpAndSettle();
-
-    final editSheetFinder = find.byType(BottomSheet);
-    expect(editSheetFinder, findsOneWidget);
-
-    final questionField = find.descendant(
-      of: editSheetFinder,
-      matching: find.widgetWithText(TextField, 'Question'),
-    );
-    final statementField = find.descendant(
-      of: editSheetFinder,
-      matching: find.widgetWithText(TextField, 'Statement'),
-    );
-    if (questionField.evaluate().isNotEmpty) {
-      await tester.enterText(questionField, editedQuestion);
-    } else if (statementField.evaluate().isNotEmpty) {
-      await tester.enterText(statementField, editedQuestion);
-    }
-
-    final acceptedAnswersField = find.descendant(
-      of: editSheetFinder,
-      matching: find.widgetWithText(TextField, 'Accepted answers'),
-    );
-    if (acceptedAnswersField.evaluate().isNotEmpty) {
-      if (questionField.evaluate().isNotEmpty) {
-        await tester.enterText(questionField, '$editedQuestion _____');
-      }
-      await tester.enterText(acceptedAnswersField, 'receiver');
-    }
-
-    final referenceAnswerField = find.descendant(
-      of: editSheetFinder,
-      matching: find.widgetWithText(TextField, 'Reference answer'),
-    );
-    if (referenceAnswerField.evaluate().isNotEmpty) {
-      await tester.enterText(
-        referenceAnswerField,
-        'The receiver gets the message from the sender.',
-      );
-    }
-
-    final frontField = find.descendant(
-      of: editSheetFinder,
-      matching: find.widgetWithText(TextField, 'Front'),
-    );
-    if (frontField.evaluate().isNotEmpty) {
-      await tester.enterText(frontField, editedQuestion);
-    }
-
-    final backField = find.descendant(
-      of: editSheetFinder,
-      matching: find.widgetWithText(TextField, 'Back'),
-    );
-    if (backField.evaluate().isNotEmpty) {
-      await tester.enterText(backField, 'Receiver');
-    }
-
-    for (final entry in <String, String>{
-      'Choice A': 'Sender',
-      'Choice B': 'Receiver',
-      'Choice C': 'Message',
-      'Choice D': 'Feedback',
-    }.entries) {
-      final choiceField = find.descendant(
-        of: editSheetFinder,
-        matching: find.widgetWithText(TextField, entry.key),
-      );
-      if (choiceField.evaluate().isNotEmpty) {
-        await tester.enterText(choiceField, entry.value);
-      }
-    }
-
-    for (var pairIndex = 1; pairIndex <= 3; pairIndex++) {
-      final leftField = find.descendant(
-        of: editSheetFinder,
-        matching: find.widgetWithText(TextField, 'Left $pairIndex'),
-      );
-      final rightField = find.descendant(
-        of: editSheetFinder,
-        matching: find.widgetWithText(TextField, 'Right $pairIndex'),
-      );
-      if (leftField.evaluate().isNotEmpty) {
-        await tester.enterText(leftField, 'Left $pairIndex');
-      }
-      if (rightField.evaluate().isNotEmpty) {
-        await tester.enterText(rightField, 'Right $pairIndex');
-      }
-    }
-
-    final checkboxFinders = find.descendant(
-      of: editSheetFinder,
-      matching: find.byType(Checkbox),
-    );
-    if (checkboxFinders.evaluate().isNotEmpty) {
-      var selectedCount = 0;
-      final checkboxCount = checkboxFinders.evaluate().length;
-      for (var index = 0; index < checkboxCount; index++) {
-        final checkbox = tester.widget<Checkbox>(checkboxFinders.at(index));
-        if (checkbox.value == true) {
-          selectedCount += 1;
-        }
-      }
-      for (var index = 0; index < checkboxCount && selectedCount < 2; index++) {
-        final checkbox = tester.widget<Checkbox>(checkboxFinders.at(index));
-        if (checkbox.value == true) {
-          continue;
-        }
-        await tester.tap(checkboxFinders.at(index));
-        await tester.pumpAndSettle();
-        selectedCount += 1;
-      }
-    }
-
-    final dialogTextFields = find.descendant(
-      of: editSheetFinder,
-      matching: find.byType(TextField),
-    );
-    final dialogFieldCount = dialogTextFields.evaluate().length;
-    for (var index = 0; index < dialogFieldCount; index++) {
-      final fieldFinder = dialogTextFields.at(index);
-      final field = tester.widget<TextField>(fieldFinder);
-      final currentValue = field.controller?.text.trim() ?? '';
-      if (currentValue.isNotEmpty) {
-        continue;
-      }
-      await tester.enterText(fieldFinder, 'Edited value ${index + 1}');
-    }
-
-    await tester.testTextInput.receiveAction(TextInputAction.done);
-    await tester.pumpAndSettle();
-
-    final saveChangesFinder = find.descendant(
-      of: editSheetFinder,
-      matching: find.widgetWithText(FilledButton, 'Save changes'),
-    );
-    expect(saveChangesFinder, findsOneWidget);
-    await tester.ensureVisible(saveChangesFinder);
-    await tester.tap(saveChangesFinder);
-    await tester.pumpAndSettle();
-    expect(find.widgetWithText(FilledButton, 'Save changes'), findsNothing);
-
-    expect(find.byType(SmartQuizPreviewScreen), findsOneWidget);
-    final firstUseItemsIconFinder = find
-        .byIcon(Icons.check_circle_outline_rounded)
-        .hitTestable();
-    expect(firstUseItemsIconFinder, findsOneWidget);
-    await tester.tap(firstUseItemsIconFinder);
-    await tester.pumpAndSettle();
-
-    final reviewAgainFinder = find.widgetWithText(
-      OutlinedButton,
-      'Review structure again',
-    );
-    expect(reviewAgainFinder, findsOneWidget);
-    final reviewAgainButton = tester.widget<OutlinedButton>(reviewAgainFinder);
-    expect(reviewAgainButton.onPressed, isNotNull);
-    reviewAgainButton.onPressed!.call();
-    await tester.pumpAndSettle();
-
-    expect(find.textContaining('Who receives the message'), findsWidgets);
-
-    expect(find.byType(SmartQuizPreviewScreen), findsOneWidget);
-    final secondUseItemsIconFinder = find
-        .byIcon(Icons.check_circle_outline_rounded)
-        .hitTestable();
-    expect(secondUseItemsIconFinder, findsOneWidget);
-    await tester.tap(secondUseItemsIconFinder);
     await tester.pumpAndSettle();
 
     final generateFinder = find.widgetWithText(
@@ -671,8 +750,40 @@ Noise disrupts message delivery.
       'Watch ad to generate',
     );
     expect(generateFinder, findsOneWidget);
-    final generateButton = tester.widget<FilledButton>(generateFinder);
-    expect(generateButton.onPressed, isNotNull);
+
+    final generateActionFinder = find.widgetWithIcon(
+      FilledButton,
+      Icons.auto_awesome_rounded,
+    );
+    expect(generateActionFinder, findsOneWidget);
+
+    await tester.tap(generateActionFinder);
+    await tester.pump(const Duration(milliseconds: 20));
+
+    final stillEnabledGenerateButtons = tester
+        .widgetList<FilledButton>(generateActionFinder)
+        .where((button) => button.onPressed != null)
+        .toList(growable: false);
+    expect(stillEnabledGenerateButtons, isEmpty);
+
+    await tester.tap(generateActionFinder, warnIfMissed: false);
+    await tester.pump(const Duration(milliseconds: 180));
+
+    expect(generateAccessRequests, 1);
+
+    await _pumpUntilGenerationOverlayClears(tester);
+    await tester.pump(const Duration(milliseconds: 200));
+
+    final successTitleFinder = find.text('Quiz created successfully.');
+    if (successTitleFinder.evaluate().isNotEmpty) {
+      await tester.tap(find.widgetWithText(FilledButton, 'Continue'));
+      await tester.pumpAndSettle();
+    }
+
+    expect(
+      find.byKey(_generationOverlayKey),
+      findsNothing,
+    );
   });
 
   testWidgets(

@@ -1159,12 +1159,14 @@ extension StructuredRecordTypeX on StructuredRecordType {
           QuizType.flashcard,
           QuizType.fillInTheBlanks,
           QuizType.multipleChoice,
+          QuizType.trueFalse,
         ];
       case StructuredRecordType.conceptExplanation:
         return const <QuizType>[
           QuizType.identification,
           QuizType.flashcard,
           QuizType.evaluation,
+          QuizType.trueFalse,
         ];
       case StructuredRecordType.formulaExplanation:
         return const <QuizType>[
@@ -1189,6 +1191,7 @@ extension StructuredRecordTypeX on StructuredRecordType {
           QuizType.flashcard,
           QuizType.identification,
           QuizType.evaluation,
+          QuizType.trueFalse,
         ];
       case StructuredRecordType.statementFact:
         return const <QuizType>[
@@ -1203,24 +1206,28 @@ extension StructuredRecordTypeX on StructuredRecordType {
           QuizType.multipleResponse,
           QuizType.matching,
           QuizType.identification,
+          QuizType.trueFalse,
         ];
       case StructuredRecordType.processSteps:
         return const <QuizType>[
           QuizType.matching,
           QuizType.fillInTheBlanks,
           QuizType.evaluation,
+          QuizType.trueFalse,
         ];
       case StructuredRecordType.functionPurpose:
         return const <QuizType>[
           QuizType.identification,
           QuizType.multipleChoice,
           QuizType.flashcard,
+          QuizType.trueFalse,
         ];
       case StructuredRecordType.compareContrast:
         return const <QuizType>[
           QuizType.evaluation,
           QuizType.multipleChoice,
           QuizType.matching,
+          QuizType.trueFalse,
         ];
       case StructuredRecordType.causeEffect:
         return const <QuizType>[
@@ -1239,6 +1246,7 @@ extension StructuredRecordTypeX on StructuredRecordType {
           QuizType.matching,
           QuizType.multipleChoice,
           QuizType.identification,
+          QuizType.trueFalse,
         ];
       case StructuredRecordType.truthStatement:
         return const <QuizType>[QuizType.trueFalse];

@@ -1,21 +1,72 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:cryptography/cryptography.dart';
+
+import '../config/app_feature_config.dart';
 import '../models/models.dart';
 import '../models/quiz_type.dart';
 
 class LocalAiQuizService {
   const LocalAiQuizService({
-    this.endpoint = 'http://127.0.0.1:4891/v1/chat/completions',
+    this.endpoint = AppFeatureConfig.localAiEndpoint,
     this.model = 'gpt4all',
     this.timeout = const Duration(seconds: 35),
   });
+
+  static const bool _isProductionBuild = bool.fromEnvironment(
+    'dart.vm.product',
+  );
+  static const int _minimumTrustTokenLength = 20;
+  static const Set<String> _trustedLoopbackHosts = <String>{
+    '127.0.0.1',
+    'localhost',
+    '::1',
+  };
 
   final String endpoint;
   final String model;
   final Duration timeout;
 
+  bool get _requiresProductionTrustProbe =>
+      _isProductionBuild && AppFeatureConfig.allowLocalAiLoopbackInProduction;
+
+  bool get _hasSufficientTrustToken =>
+      AppFeatureConfig.localAiTrustToken.trim().length >=
+      _minimumTrustTokenLength;
+
+  String? policyBlockReason() {
+    final uri = Uri.tryParse(endpoint);
+    if (uri == null || uri.host.isEmpty) {
+      return 'AI endpoint configuration is invalid.';
+    }
+
+    final normalizedScheme = uri.scheme.toLowerCase();
+    if (normalizedScheme != 'http' && normalizedScheme != 'https') {
+      return 'AI endpoint must use http or https.';
+    }
+
+    if (!_trustedLoopbackHosts.contains(uri.host.toLowerCase())) {
+      return 'AI endpoint must stay on loopback hosts only.';
+    }
+
+    if (_isProductionBuild &&
+        !AppFeatureConfig.allowLocalAiLoopbackInProduction) {
+      return 'AI loopback is blocked by production security policy.';
+    }
+
+    if (_requiresProductionTrustProbe && !_hasSufficientTrustToken) {
+      return 'AI trust token is missing for production builds.';
+    }
+
+    return null;
+  }
+
   Future<bool> isAvailable() async {
+    if (policyBlockReason() != null) {
+      return false;
+    }
+
     final uri = Uri.tryParse(endpoint);
     if (uri == null || uri.host.isEmpty) {
       return false;
@@ -32,6 +83,9 @@ class LocalAiQuizService {
         timeout: const Duration(milliseconds: 900),
       );
       await socket.close();
+      if (_requiresProductionTrustProbe) {
+        return _verifyProductionTrustProbe(uri);
+      }
       return true;
     } catch (_) {
       return false;
@@ -48,14 +102,32 @@ class LocalAiQuizService {
     required Map<QuizType, int> questionCountByType,
     required String? sourceFile,
   }) async {
-    final normalizedInput = noteText.trim();
-    if (normalizedInput.isEmpty || targetCount <= 0) {
+    if (policyBlockReason() != null) {
+      return const <QuestionModel>[];
+    }
+
+    final normalizedInput = _truncate(
+      noteText.trim(),
+      AppFeatureConfig.maxQuizSourceTextChars,
+    );
+    final normalizedContext = _truncate(allNotesContext.trim(), 32000);
+    final normalizedTargetCount = targetCount
+        .clamp(1, AppFeatureConfig.maxQuizQuestionGenerationCount)
+        .toInt();
+    if (normalizedInput.isEmpty || normalizedTargetCount <= 0) {
       return const <QuestionModel>[];
     }
 
     final uri = Uri.tryParse(endpoint);
     if (uri == null || !(uri.isScheme('http') || uri.isScheme('https'))) {
       return const <QuestionModel>[];
+    }
+
+    if (_requiresProductionTrustProbe) {
+      final trusted = await _verifyProductionTrustProbe(uri);
+      if (!trusted) {
+        return const <QuestionModel>[];
+      }
     }
 
     try {
@@ -72,7 +144,7 @@ class LocalAiQuizService {
                       for (final type
                           in (quizTypes.isEmpty ? allQuizTypes() : quizTypes))
                         type.id:
-                            (targetCount /
+                          (normalizedTargetCount /
                                     (quizTypes.isEmpty
                                         ? allQuizTypes().length
                                         : quizTypes.length))
@@ -99,8 +171,8 @@ class LocalAiQuizService {
             'role': 'user',
             'content': _buildPrompt(
               noteText: normalizedInput,
-              allNotesContext: allNotesContext,
-              targetCount: targetCount,
+              allNotesContext: normalizedContext,
+              targetCount: normalizedTargetCount,
               difficulty: difficulty,
               quizTypeIds: requestedTypes,
               quizTypeCountSpec: requestedTypeCounts,
@@ -139,7 +211,7 @@ class LocalAiQuizService {
       final requestedTypeSet = (quizTypes.isEmpty ? allQuizTypes() : quizTypes)
           .map((e) => e.id)
           .toSet();
-      final sourceTokenSet = _tokenize('$normalizedInput\n$allNotesContext');
+      final sourceTokenSet = _tokenize('$normalizedInput\n$normalizedContext');
       for (final row in rows) {
         final question = (row['question'] as String? ?? '').trim();
         final options = (row['options'] as List<dynamic>? ?? const <dynamic>[])
@@ -199,7 +271,7 @@ class LocalAiQuizService {
           ),
         );
 
-        if (out.length >= targetCount) {
+        if (out.length >= normalizedTargetCount) {
           break;
         }
       }
@@ -208,6 +280,101 @@ class LocalAiQuizService {
     } catch (_) {
       return const <QuestionModel>[];
     }
+  }
+
+  Future<bool> _verifyProductionTrustProbe(Uri endpointUri) async {
+    if (!_requiresProductionTrustProbe) {
+      return true;
+    }
+
+    final trustToken = AppFeatureConfig.localAiTrustToken.trim();
+    if (trustToken.length < _minimumTrustTokenLength) {
+      return false;
+    }
+
+    final nonce = _buildTrustNonce();
+    final expectedProof = await _computeTrustProofHex(
+      nonce: nonce,
+      trustToken: trustToken,
+    );
+    final trustUri = _buildTrustProbeUri(endpointUri);
+
+    final client = HttpClient()..connectionTimeout = timeout;
+    try {
+      final request = await client.getUrl(trustUri).timeout(timeout);
+      request.headers.set('x-lockin-trust-nonce', nonce);
+      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      final response = await request.close().timeout(timeout);
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        return false;
+      }
+      await response.drain<void>();
+      final proof =
+          response.headers
+              .value('x-lockin-trust-proof')
+              ?.trim()
+              .toLowerCase() ??
+          '';
+      if (proof.isEmpty) {
+        return false;
+      }
+      return _constantTimeEquals(proof, expectedProof);
+    } catch (_) {
+      return false;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Uri _buildTrustProbeUri(Uri endpointUri) {
+    final segments = endpointUri.pathSegments;
+    final baseSegments = segments.length >= 2
+        ? segments.sublist(0, segments.length - 2)
+        : (segments.isEmpty ? <String>[] : <String>[segments.first]);
+    return endpointUri.replace(
+      pathSegments: <String>[...baseSegments, 'lockin', 'trust'],
+      queryParameters: <String, String>{},
+      fragment: '',
+    );
+  }
+
+  String _buildTrustNonce() {
+    final micros = DateTime.now().microsecondsSinceEpoch;
+    final entropy = endpoint.hashCode.abs();
+    return '$micros-$entropy';
+  }
+
+  Future<String> _computeTrustProofHex({
+    required String nonce,
+    required String trustToken,
+  }) async {
+    final mac = await Hmac.sha256().calculateMac(
+      utf8.encode(nonce),
+      secretKey: SecretKey(utf8.encode(trustToken)),
+    );
+    final buffer = StringBuffer();
+    for (final byte in mac.bytes) {
+      buffer.write(byte.toRadixString(16).padLeft(2, '0'));
+    }
+    return buffer.toString();
+  }
+
+  bool _constantTimeEquals(String left, String right) {
+    if (left.length != right.length) {
+      return false;
+    }
+    var diff = 0;
+    for (var i = 0; i < left.length; i++) {
+      diff |= left.codeUnitAt(i) ^ right.codeUnitAt(i);
+    }
+    return diff == 0;
+  }
+
+  String _truncate(String value, int maxChars) {
+    if (value.length <= maxChars) {
+      return value;
+    }
+    return value.substring(0, maxChars);
   }
 
   String _buildPrompt({

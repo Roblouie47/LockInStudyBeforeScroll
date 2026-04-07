@@ -10,6 +10,19 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const channel = MethodChannel('lockin/native');
 
+  Future<void> expectNoOverflow(WidgetTester tester) async {
+    await tester.pump();
+    final exception = tester.takeException();
+    if (exception == null) {
+      return;
+    }
+    expect(
+      exception.toString(),
+      isNot(contains('overflowed')),
+      reason: exception.toString(),
+    );
+  }
+
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     SyncQueueService.instance.setTestingHooks(
@@ -296,6 +309,8 @@ void main() {
 
       await tester.tap(find.text('Delete').last, warnIfMissed: false);
       await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pumpAndSettle();
 
       expect(deleteNoteCalls, 1);
       expect(deleteQuestionsBySourceFileCalls, 0);
@@ -305,4 +320,52 @@ void main() {
       expect(find.byKey(const ValueKey<int?>(12)), findsOneWidget);
     },
   );
+
+  testWidgets('Notes screen stays overflow-free on compact layouts', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final createdAt = DateTime(2026, 3, 20, 9, 30).toIso8601String();
+    final notes = <Map<String, Object?>>[
+      {
+        'id': 31,
+        'title':
+            'A very long imported note title for compact note layout verification',
+        'content':
+            'This imported note content checks that the card, chips, and form remain visible without clipping on compact devices.',
+        'source_type':
+            'Very long imported biology reviewer source file name for notes.txt',
+        'created_at': createdAt,
+      },
+    ];
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          switch (call.method) {
+            case 'getNotes':
+              return notes;
+            case 'insertNote':
+            case 'updateNote':
+            case 'deleteNote':
+              return true;
+            default:
+              return null;
+          }
+        });
+
+    await tester.pumpWidget(
+      const MaterialApp(home: Scaffold(body: NotesScreen())),
+    );
+    await tester.pumpAndSettle();
+    await expectNoOverflow(tester);
+
+    tester.view.physicalSize = const Size(640, 320);
+    await tester.pump();
+    await tester.pumpAndSettle();
+    await expectNoOverflow(tester);
+  });
 }

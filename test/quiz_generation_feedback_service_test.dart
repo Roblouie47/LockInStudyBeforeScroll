@@ -17,6 +17,44 @@ void main() {
     );
   });
 
+  test('keeps requested-type shortfall errors user-facing and non-generic', () {
+    final message = QuizGenerationFeedbackService.messageForError(
+      StateError(
+        'This source can safely support Matching (3/10) right now. Review the available limits for those quiz types, lower the requested counts, or add more structured source text.',
+      ),
+    );
+
+    expect(
+      message,
+      startsWith('This source can safely support Matching (3/10) right now.'),
+    );
+    expect(
+      QuizGenerationFeedbackService.statusForError(
+        StateError(message),
+      ),
+      QuizGenerationFeedbackService.weakContentStatus,
+    );
+  });
+
+  test('keeps AI-only policy state errors user-facing and non-generic', () {
+    final message = QuizGenerationFeedbackService.messageForError(
+      StateError(
+        'AI-only mode is blocked by security policy: loopback endpoint is not trusted. Turn AI-only off or update the trusted local AI configuration.',
+      ),
+    );
+
+    expect(
+      message,
+      startsWith('AI-only mode is blocked by security policy:'),
+    );
+    expect(
+      QuizGenerationFeedbackService.statusForError(
+        StateError(message),
+      ),
+      startsWith('AI-only mode is blocked by security policy:'),
+    );
+  });
+
   test('rejects weak previews before Step 4 generation', () {
     final preview = SmartQuizPreview(
       fingerprint: 'weak',

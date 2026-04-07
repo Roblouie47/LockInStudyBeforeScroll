@@ -4,6 +4,7 @@ import '../models/models.dart';
 import '../models/quiz_type.dart';
 
 enum QuizRoundCompletionAction { showPracticeResults, unlock, offerRetry }
+
 enum PracticeQuizRoundAction { retryWrongOnly, continueWithRemaining, finish }
 
 class PracticeQuizQuestionProgress {
@@ -152,17 +153,73 @@ class PracticeQuizProgressSummary {
 class QuizSessionService {
   const QuizSessionService._();
 
+  static String sessionQuestionKey(QuestionModel question) {
+    final quizTypeId = inferQuizType(question).id;
+    final trace = question.traceability;
+    final payload = question.answerPayload ?? const <String, Object?>{};
+
+    final traceRecordIdCandidates =
+        <String>[
+              '${payload['record_id'] ?? ''}',
+              '${payload['source_record_id'] ?? ''}',
+              '${payload['parsed_item_id'] ?? ''}',
+              '${payload['source_item_id'] ?? ''}',
+              '${trace?.parsedItemId ?? ''}',
+            ]
+            .map((value) => value.trim().toLowerCase())
+            .where((value) => value.isNotEmpty)
+            .toList(growable: false);
+
+    if (traceRecordIdCandidates.isNotEmpty) {
+      final sourceIndex = trace?.sourceIndex ?? -1;
+      final parserType = (trace?.parserType ?? '').trim().toLowerCase();
+      return [
+        'trace',
+        quizTypeId,
+        traceRecordIdCandidates.first,
+        sourceIndex,
+        parserType,
+        _answerSignature(question),
+      ].join('|');
+    }
+
+    return [
+      'content',
+      quizTypeId,
+      _normalizeText(question.question),
+      _answerSignature(question),
+    ].join('|');
+  }
+
+  static List<QuestionModel> deduplicateSessionQuestions(
+    Iterable<QuestionModel> questions,
+  ) {
+    final seen = <String>{};
+    final deduplicated = <QuestionModel>[];
+
+    for (final question in questions) {
+      final key = sessionQuestionKey(question);
+      if (!seen.add(key)) {
+        continue;
+      }
+      deduplicated.add(question);
+    }
+
+    return deduplicated;
+  }
+
   static List<QuestionModel> preparePracticeQuestionsForTypeCounts({
     required List<QuestionModel> questions,
     required Map<QuizType, int> questionCountByType,
     required bool shuffleQuestions,
     math.Random? random,
   }) {
+    final uniqueQuestions = deduplicateSessionQuestions(questions);
     final normalizedCounts = <QuizType, int>{
       for (final entry in questionCountByType.entries)
         if (entry.value > 0) entry.key: entry.value,
     };
-    if (normalizedCounts.isEmpty || questions.isEmpty) {
+    if (normalizedCounts.isEmpty || uniqueQuestions.isEmpty) {
       return const <QuestionModel>[];
     }
 
@@ -174,7 +231,7 @@ class QuizSessionService {
       if (requested <= 0) {
         continue;
       }
-      final candidates = questions
+      final candidates = uniqueQuestions
           .where((question) => matchesQuizType(question, type))
           .toList(growable: true);
       if (candidates.isEmpty) {
@@ -204,7 +261,11 @@ class QuizSessionService {
     int? maxQuestionCount,
     math.Random? random,
   }) {
-    final prepared = List<QuestionModel>.from(questions);
+    final prepared = deduplicateSessionQuestions(questions);
+
+    if (prepared.isEmpty) {
+      return const <QuestionModel>[];
+    }
 
     if (practiceMode && !shuffleQuestions) {
       prepared.sort(_compareQuestions);
@@ -265,20 +326,23 @@ class QuizSessionService {
 
   static List<QuestionModel> preparePracticeContinuationQuestions({
     required List<QuestionModel> sessionQuestions,
-    required Map<int, PracticeQuizQuestionProgress> progressByQuestionKey,
-    required int Function(QuestionModel question) questionKeyFor,
+    required Map<String, PracticeQuizQuestionProgress> progressByQuestionKey,
+    required String Function(QuestionModel question) questionKeyFor,
     required bool retryWrongOnly,
     required bool shuffleQuestions,
     int? maxQuestionCount,
     math.Random? random,
   }) {
-    final candidates = sessionQuestions.where((question) {
-      final progress = progressByQuestionKey[questionKeyFor(question)];
-      if (retryWrongOnly) {
-        return progress?.needsRetry == true;
-      }
-      return progress == null || !progress.hasAttempt;
-    }).toList(growable: false);
+    final deduplicatedSession = deduplicateSessionQuestions(sessionQuestions);
+    final candidates = deduplicatedSession
+        .where((question) {
+          final progress = progressByQuestionKey[questionKeyFor(question)];
+          if (retryWrongOnly) {
+            return progress?.needsRetry == true;
+          }
+          return progress == null || !progress.hasAttempt;
+        })
+        .toList(growable: false);
 
     if (candidates.isEmpty) {
       return const <QuestionModel>[];
@@ -295,11 +359,12 @@ class QuizSessionService {
 
   static PracticeQuizProgressSummary summarizePracticeProgress({
     required List<QuestionModel> sessionQuestions,
-    required Map<int, PracticeQuizQuestionProgress> progressByQuestionKey,
-    required int Function(QuestionModel question) questionKeyFor,
+    required Map<String, PracticeQuizQuestionProgress> progressByQuestionKey,
+    required String Function(QuestionModel question) questionKeyFor,
     required QuizType Function(QuestionModel question) quizTypeFor,
   }) {
-    if (sessionQuestions.isEmpty) {
+    final deduplicatedSession = deduplicateSessionQuestions(sessionQuestions);
+    if (deduplicatedSession.isEmpty) {
       return PracticeQuizProgressSummary.empty;
     }
 
@@ -310,17 +375,21 @@ class QuizSessionService {
     var pendingWrongItems = 0;
     final typeBreakdown = <QuizType, PracticeQuizTypeSummary>{};
 
-    for (final question in sessionQuestions) {
+    for (final question in deduplicatedSession) {
       final type = quizTypeFor(question);
-      final progress = progressByQuestionKey[questionKeyFor(question)] ??
+      final progress =
+          progressByQuestionKey[questionKeyFor(question)] ??
           PracticeQuizQuestionProgress.empty;
       final currentType = typeBreakdown[type] ?? PracticeQuizTypeSummary.empty;
       typeBreakdown[type] = currentType.copyWith(
         totalItems: currentType.totalItems + 1,
-        answeredItems: currentType.answeredItems + (progress.hasAttempt ? 1 : 0),
-        completedItems: currentType.completedItems + (progress.completed ? 1 : 0),
+        answeredItems:
+            currentType.answeredItems + (progress.hasAttempt ? 1 : 0),
+        completedItems:
+            currentType.completedItems + (progress.completed ? 1 : 0),
         firstTryCorrect:
-            currentType.firstTryCorrect + (progress.firstAttemptCorrect ? 1 : 0),
+            currentType.firstTryCorrect +
+            (progress.firstAttemptCorrect ? 1 : 0),
         wrongAttempts: currentType.wrongAttempts + progress.wrongAttempts,
       );
 
@@ -340,15 +409,84 @@ class QuizSessionService {
     }
 
     return PracticeQuizProgressSummary(
-      totalItems: sessionQuestions.length,
+      totalItems: deduplicatedSession.length,
       answeredItems: answeredItems,
       completedItems: completedItems,
       firstTryCorrect: firstTryCorrect,
       wrongAttempts: wrongAttempts,
       pendingWrongItems: pendingWrongItems,
-      remainingUnansweredItems: math.max(0, sessionQuestions.length - answeredItems),
+      remainingUnansweredItems: math.max(
+        0,
+        deduplicatedSession.length - answeredItems,
+      ),
       typeBreakdown: typeBreakdown,
     );
+  }
+
+  static String _normalizeText(String value) {
+    return value.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+  }
+
+  static String _answerSignature(QuestionModel question) {
+    switch (inferQuizType(question)) {
+      case QuizType.multipleResponse:
+        final indices = question.correctIndices.toList(growable: false)..sort();
+        final options = question.options
+            .map(_normalizeText)
+            .where((value) => value.isNotEmpty)
+            .toList(growable: false);
+        return ['multi', options.join('||'), indices.join(',')].join('|');
+      case QuizType.matching:
+        final pairs =
+            question.matchingPairs
+                .map(
+                  (pair) =>
+                      '${_normalizeText('${pair['left'] ?? ''}')}=>${_normalizeText('${pair['right'] ?? ''}')}',
+                )
+                .where(
+                  (value) => !value.startsWith('=>') && !value.endsWith('=>'),
+                )
+                .toList(growable: false)
+              ..sort();
+        return ['matching', pairs.join('|')].join('|');
+      case QuizType.fillInTheBlanks:
+        final answers =
+            question.acceptableAnswers
+                .map(_normalizeText)
+                .where((value) => value.isNotEmpty)
+                .toSet()
+                .toList(growable: false)
+              ..sort();
+        return ['blank', answers.join('|')].join('|');
+      case QuizType.flashcard:
+        return [
+          'flashcard',
+          _normalizeText(question.flashcardFront ?? question.question),
+          _normalizeText(question.flashcardBack ?? ''),
+        ].join('|');
+      case QuizType.evaluation:
+        final keywords =
+            question.evaluationKeywords
+                .map(_normalizeText)
+                .where((value) => value.isNotEmpty)
+                .toSet()
+                .toList(growable: false)
+              ..sort();
+        return [
+          'evaluation',
+          _normalizeText(question.evaluationReferenceAnswer ?? ''),
+          keywords.join(','),
+        ].join('|');
+      case QuizType.trueFalse:
+      case QuizType.identification:
+      case QuizType.multipleChoice:
+        final correct =
+            question.correctIndex >= 0 &&
+                question.correctIndex < question.options.length
+            ? question.options[question.correctIndex]
+            : '';
+        return ['single', _normalizeText(correct)].join('|');
+    }
   }
 
   static int _compareQuestions(QuestionModel left, QuestionModel right) {

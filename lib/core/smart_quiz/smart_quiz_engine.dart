@@ -378,15 +378,15 @@ double _recordStructuralRelationshipScore(StructuredQuizRecord record) {
       record.type == StructuredRecordType.matchingPairs) {
     final itemValues = record.fields['items'] is List
         ? (record.fields['items'] as List)
-            .map((value) => '$value'.trim())
-            .where((value) => value.isNotEmpty)
-            .toList(growable: false)
+              .map((value) => '$value'.trim())
+              .where((value) => value.isNotEmpty)
+              .toList(growable: false)
         : const <String>[];
     final stepValues = record.fields['steps'] is List
         ? (record.fields['steps'] as List)
-            .map((value) => '$value'.trim())
-            .where((value) => value.isNotEmpty)
-            .toList(growable: false)
+              .map((value) => '$value'.trim())
+              .where((value) => value.isNotEmpty)
+              .toList(growable: false)
         : const <String>[];
     final memberCount = record.type == StructuredRecordType.matchingPairs
         ? (record.fields['pairs'] is List
@@ -433,7 +433,8 @@ double _recordStructuralRelationshipScore(StructuredQuizRecord record) {
     score += 0.08;
   }
   final headingStrength = _safeNumericValue(
-    record.metadata['heading_strength'] ?? sourceTrace?.metadata['heading_strength'],
+    record.metadata['heading_strength'] ??
+        sourceTrace?.metadata['heading_strength'],
   );
   final ownerScore = _safeNumericValue(
     record.metadata['heading_owner_score'] ??
@@ -504,13 +505,14 @@ double _recordDefinitionEvidenceScore(StructuredQuizRecord record) {
     record.metadata['source_traceability_score'],
     fallback: _recordSourceTraceabilityScore(record),
   );
-  var score = (sentenceLogic * 0.46) +
+  var score =
+      (sentenceLogic * 0.46) +
       (structural * 0.32) +
       (traceability * 0.14) +
       (((record.topicId ?? '').trim().isNotEmpty &&
-                  (record.sectionId ?? '').trim().isNotEmpty)
-              ? 0.08
-              : 0.0);
+              (record.sectionId ?? '').trim().isNotEmpty)
+          ? 0.08
+          : 0.0);
   final relationshipKind =
       '${record.fields['relationship_kind'] ?? record.metadata['relationship_kind'] ?? ''}'
           .trim();
@@ -589,15 +591,15 @@ Map<String, Object?> _recordEvidenceMetadata(StructuredQuizRecord record) {
       : (trace.endLineIndex - trace.startLineIndex + 1).clamp(1, 9999);
   final effectiveScore = _recordNeedsDefinitionEvidence(record)
       ? ((definitionEvidence * 0.56) +
-              (traceability * 0.22) +
-              (structural * 0.14) +
-              (sentenceLogic * 0.08)) -
-          (ambiguityPenalty * 0.2)
+                (traceability * 0.22) +
+                (structural * 0.14) +
+                (sentenceLogic * 0.08)) -
+            (ambiguityPenalty * 0.2)
       : ((sentenceLogic * 0.28) +
-              (structural * 0.24) +
-              (traceability * 0.24) +
-              (record.confidence * 0.24)) -
-          (ambiguityPenalty * 0.15);
+                (structural * 0.24) +
+                (traceability * 0.24) +
+                (record.confidence * 0.24)) -
+            (ambiguityPenalty * 0.15);
   final normalizedScore = effectiveScore.clamp(0.0, 1.0);
   return <String, Object?>{
     'sentence_logic_score': sentenceLogic,
@@ -947,6 +949,7 @@ class SmartQuizEngine {
           items: orderedItems,
           groups: activeGroups,
           config: config,
+          targetCount: target,
           profile: profile,
           distractorBuilder: distractorBuilder,
         );
@@ -1026,7 +1029,12 @@ class SmartQuizEngine {
         );
       });
     final finalCandidates = config.perTypeTargetCounts.isEmpty
-        ? ranked.take(config.targetCount).toList(growable: false)
+        ? _selectTopCandidatesWithTrueFalseBalance(
+            ranked,
+            targetCount: config.targetCount,
+            quizTypes: config.quizTypes,
+            subjectMode: subjectMode,
+          )
         : _selectCandidatesForRequestedCounts(
             ranked,
             targets: typeTargets,
@@ -1324,25 +1332,52 @@ class SmartQuizEngine {
         if (!profile.allowTrueFalse) {
           return null;
         }
-        final safeFalse = distractorBuilder.safeFalseDefinition(
+        final trueStatement = '$term means $definition';
+        final falseVariant = distractorBuilder.safeFalseDefinitionVariant(
           source: item,
           group: group,
         );
-        if (safeFalse == null) {
-          return null;
+        var statement = trueStatement;
+        var answer = 'True';
+        final trueFalseMetadata = <String, Object?>{
+          'strategy': 'definition_true_false',
+          'true_false_polarity': 'true',
+        };
+        final canUseFalse =
+            falseVariant != null && _seedFrom('${item.id}:tf').isOdd;
+        if (canUseFalse) {
+          final falseStatement = '$term means ${falseVariant.statement}';
+          final assessment = _assessFalseStatementQuality(
+            source: item,
+            trueStatement: trueStatement,
+            falseStatement: falseStatement,
+            subjectSafe: falseVariant.subjectSafe,
+          );
+          if (assessment.isValid) {
+            statement = falseStatement;
+            answer = 'False';
+            trueFalseMetadata.addAll(<String, Object?>{
+              'true_false_polarity': 'false',
+              'false_transformation': falseVariant.transformation,
+              'false_quality_score': assessment.qualityScore,
+              'false_source_overlap_score': assessment.overlapScore,
+              'false_changed_token_count': assessment.changedTokenCount,
+              'false_ambiguous': assessment.isAmbiguous,
+              'false_natural': assessment.isNatural,
+              'false_subject_safe': assessment.subjectSafe,
+            });
+          }
         }
-        final useFalse = _seedFrom('${item.id}:tf').isOdd;
         return _candidate(
           item: item,
-          question:
-              'True or False: $term means ${useFalse ? safeFalse : definition}',
+          question: 'True or False: $statement',
           options: const ['True', 'False'],
-          answer: useFalse ? 'False' : 'True',
+          answer: answer,
           difficulty: config.difficulty,
           questionTypeId: questionType.id,
           confidence: (item.confidence - 0.04).clamp(0.0, 1.0),
           answerPayload: const {'response_mode': 'true_false'},
-          metadata: {'strategy': 'definition_true_false'},
+          metadata: trueFalseMetadata,
         );
       case QuizType.multipleResponse:
       case QuizType.matching:
@@ -1799,24 +1834,50 @@ class SmartQuizEngine {
         if (!profile.allowTrueFalse) {
           return null;
         }
-        final falseVariant = distractorBuilder.safeFalseStatement(
+        final falseVariant = distractorBuilder.safeFalseStatementVariant(
           source: item,
           group: group,
         );
-        if (falseVariant == null) {
-          return null;
+        var statementToAsk = statement;
+        var answer = 'True';
+        final trueFalseMetadata = <String, Object?>{
+          'strategy': 'fact_true_false',
+          'true_false_polarity': 'true',
+        };
+        final canUseFalse =
+            falseVariant != null && _seedFrom('${item.id}:fact:tf').isOdd;
+        if (canUseFalse) {
+          final assessment = _assessFalseStatementQuality(
+            source: item,
+            trueStatement: statement,
+            falseStatement: falseVariant.statement,
+            subjectSafe: falseVariant.subjectSafe,
+          );
+          if (assessment.isValid) {
+            statementToAsk = falseVariant.statement;
+            answer = 'False';
+            trueFalseMetadata.addAll(<String, Object?>{
+              'true_false_polarity': 'false',
+              'false_transformation': falseVariant.transformation,
+              'false_quality_score': assessment.qualityScore,
+              'false_source_overlap_score': assessment.overlapScore,
+              'false_changed_token_count': assessment.changedTokenCount,
+              'false_ambiguous': assessment.isAmbiguous,
+              'false_natural': assessment.isNatural,
+              'false_subject_safe': assessment.subjectSafe,
+            });
+          }
         }
-        final useFalse = _seedFrom('${item.id}:fact:tf').isOdd;
         return _candidate(
           item: item,
-          question: 'True or False: ${useFalse ? falseVariant : statement}',
+          question: 'True or False: $statementToAsk',
           options: const ['True', 'False'],
-          answer: useFalse ? 'False' : 'True',
+          answer: answer,
           difficulty: config.difficulty,
           questionTypeId: questionType.id,
           confidence: (item.confidence - 0.05).clamp(0.0, 1.0),
           answerPayload: const {'response_mode': 'true_false'},
-          metadata: {'strategy': 'fact_true_false'},
+          metadata: trueFalseMetadata,
         );
       case QuizType.flashcard:
         final flashcardBack = _buildFlashcardBack(
@@ -2076,6 +2137,7 @@ class SmartQuizEngine {
     required List<ParsedContentItem> items,
     required List<TopicGroup> groups,
     required SmartQuizGenerationConfig config,
+    required int targetCount,
     required _EngineProfile profile,
     required _DistractorBuilder distractorBuilder,
   }) {
@@ -2103,7 +2165,7 @@ class SmartQuizEngine {
         ),
       );
     }
-    return candidates;
+    return _balanceTrueFalseCandidates(candidates, targetCount: targetCount);
   }
 
   List<SmartQuizCandidate> _buildTrueFalseVariantsForItem({
@@ -2126,7 +2188,7 @@ class SmartQuizEngine {
           return const <SmartQuizCandidate>[];
         }
         final trueStatement = '$term means $definition';
-        final falseDefinition = distractorBuilder.safeFalseDefinition(
+        final falseVariant = distractorBuilder.safeFalseDefinitionVariant(
           source: item,
           group: group,
         );
@@ -2140,25 +2202,48 @@ class SmartQuizEngine {
           questionTypeId: QuizType.trueFalse.id,
           confidence: item.confidence.clamp(0.0, 1.0),
           answerPayload: const {'response_mode': 'true_false'},
-          metadata: {'strategy': 'definition_true_false_exact'},
+          metadata: {
+            'strategy': 'definition_true_false_exact',
+            'true_false_polarity': 'true',
+          },
         );
         if (trueCandidate != null) {
           candidates.add(trueCandidate);
         }
-        if (falseDefinition != null && falseDefinition.trim().isNotEmpty) {
-          final falseCandidate = _candidate(
-            item: item,
-            question: 'True or False: $term means $falseDefinition',
-            options: const ['True', 'False'],
-            answer: 'False',
-            difficulty: config.difficulty,
-            questionTypeId: QuizType.trueFalse.id,
-            confidence: (item.confidence - 0.03).clamp(0.0, 1.0),
-            answerPayload: const {'response_mode': 'true_false'},
-            metadata: {'strategy': 'definition_true_false_safe_false'},
+
+        if (falseVariant != null && falseVariant.statement.trim().isNotEmpty) {
+          final falseStatement = '$term means ${falseVariant.statement}';
+          final assessment = _assessFalseStatementQuality(
+            source: item,
+            trueStatement: trueStatement,
+            falseStatement: falseStatement,
+            subjectSafe: falseVariant.subjectSafe,
           );
-          if (falseCandidate != null) {
-            candidates.add(falseCandidate);
+          if (assessment.isValid) {
+            final falseCandidate = _candidate(
+              item: item,
+              question: 'True or False: $falseStatement',
+              options: const ['True', 'False'],
+              answer: 'False',
+              difficulty: config.difficulty,
+              questionTypeId: QuizType.trueFalse.id,
+              confidence: (item.confidence - 0.03).clamp(0.0, 1.0),
+              answerPayload: const {'response_mode': 'true_false'},
+              metadata: {
+                'strategy': 'definition_true_false_safe_false',
+                'true_false_polarity': 'false',
+                'false_transformation': falseVariant.transformation,
+                'false_quality_score': assessment.qualityScore,
+                'false_source_overlap_score': assessment.overlapScore,
+                'false_changed_token_count': assessment.changedTokenCount,
+                'false_ambiguous': assessment.isAmbiguous,
+                'false_natural': assessment.isNatural,
+                'false_subject_safe': assessment.subjectSafe,
+              },
+            );
+            if (falseCandidate != null) {
+              candidates.add(falseCandidate);
+            }
           }
         }
         return candidates;
@@ -2169,7 +2254,7 @@ class SmartQuizEngine {
         if (statement.length < 10) {
           return const <SmartQuizCandidate>[];
         }
-        final falseVariant = distractorBuilder.safeFalseStatement(
+        final falseVariant = distractorBuilder.safeFalseStatementVariant(
           source: item,
           group: group,
         );
@@ -2183,27 +2268,49 @@ class SmartQuizEngine {
           questionTypeId: QuizType.trueFalse.id,
           confidence: item.confidence.clamp(0.0, 1.0),
           answerPayload: const {'response_mode': 'true_false'},
-          metadata: {'strategy': 'fact_true_false_exact'},
+          metadata: {
+            'strategy': 'fact_true_false_exact',
+            'true_false_polarity': truthValue ? 'true' : 'false',
+            if (!truthValue) 'false_transformation': 'source_truth_metadata',
+          },
         );
         if (trueCandidate != null) {
           candidates.add(trueCandidate);
         }
         if (truthValue &&
             falseVariant != null &&
-            falseVariant.trim().isNotEmpty) {
-          final falseCandidate = _candidate(
-            item: item,
-            question: 'True or False: $falseVariant',
-            options: const ['True', 'False'],
-            answer: 'False',
-            difficulty: config.difficulty,
-            questionTypeId: QuizType.trueFalse.id,
-            confidence: (item.confidence - 0.04).clamp(0.0, 1.0),
-            answerPayload: const {'response_mode': 'true_false'},
-            metadata: {'strategy': 'fact_true_false_safe_false'},
+            falseVariant.statement.trim().isNotEmpty) {
+          final assessment = _assessFalseStatementQuality(
+            source: item,
+            trueStatement: statement,
+            falseStatement: falseVariant.statement,
+            subjectSafe: falseVariant.subjectSafe,
           );
-          if (falseCandidate != null) {
-            candidates.add(falseCandidate);
+          if (assessment.isValid) {
+            final falseCandidate = _candidate(
+              item: item,
+              question: 'True or False: ${falseVariant.statement}',
+              options: const ['True', 'False'],
+              answer: 'False',
+              difficulty: config.difficulty,
+              questionTypeId: QuizType.trueFalse.id,
+              confidence: (item.confidence - 0.04).clamp(0.0, 1.0),
+              answerPayload: const {'response_mode': 'true_false'},
+              metadata: {
+                'strategy': 'fact_true_false_safe_false',
+                'true_false_polarity': 'false',
+                'false_transformation': falseVariant.transformation,
+                'false_quality_score': assessment.qualityScore,
+                'false_source_overlap_score': assessment.overlapScore,
+                'false_changed_token_count': assessment.changedTokenCount,
+                'false_ambiguous': assessment.isAmbiguous,
+                'false_natural': assessment.isNatural,
+                'false_subject_safe': assessment.subjectSafe,
+              },
+            );
+            if (falseCandidate != null) {
+              candidates.add(falseCandidate);
+            }
           }
         }
         return candidates;
@@ -2215,41 +2322,64 @@ class SmartQuizEngine {
         if (concept.isEmpty || example.isEmpty) {
           return const <SmartQuizCandidate>[];
         }
-        final alternativeConcept = distractorBuilder.safeFalseConcept(
+        final alternativeConcept = distractorBuilder.safeFalseConceptVariant(
           source: item,
           group: group,
         );
+        final trueStatement = '$example is an example of $concept.';
         final candidates = <SmartQuizCandidate>[];
         final trueCandidate = _candidate(
           item: item,
-          question: 'True or False: $example is an example of $concept.',
+          question: 'True or False: $trueStatement',
           options: const ['True', 'False'],
           answer: 'True',
           difficulty: config.difficulty,
           questionTypeId: QuizType.trueFalse.id,
           confidence: item.confidence.clamp(0.0, 1.0),
           answerPayload: const {'response_mode': 'true_false'},
-          metadata: {'strategy': 'example_true_false_exact'},
+          metadata: {
+            'strategy': 'example_true_false_exact',
+            'true_false_polarity': 'true',
+          },
         );
         if (trueCandidate != null) {
           candidates.add(trueCandidate);
         }
         if (alternativeConcept != null &&
-            alternativeConcept.trim().isNotEmpty) {
-          final falseCandidate = _candidate(
-            item: item,
-            question:
-                'True or False: $example is an example of $alternativeConcept.',
-            options: const ['True', 'False'],
-            answer: 'False',
-            difficulty: config.difficulty,
-            questionTypeId: QuizType.trueFalse.id,
-            confidence: (item.confidence - 0.04).clamp(0.0, 1.0),
-            answerPayload: const {'response_mode': 'true_false'},
-            metadata: {'strategy': 'example_true_false_safe_false'},
+            alternativeConcept.statement.trim().isNotEmpty) {
+          final falseStatement =
+              '$example is an example of ${alternativeConcept.statement}.';
+          final assessment = _assessFalseStatementQuality(
+            source: item,
+            trueStatement: trueStatement,
+            falseStatement: falseStatement,
+            subjectSafe: alternativeConcept.subjectSafe,
           );
-          if (falseCandidate != null) {
-            candidates.add(falseCandidate);
+          if (assessment.isValid) {
+            final falseCandidate = _candidate(
+              item: item,
+              question: 'True or False: $falseStatement',
+              options: const ['True', 'False'],
+              answer: 'False',
+              difficulty: config.difficulty,
+              questionTypeId: QuizType.trueFalse.id,
+              confidence: (item.confidence - 0.04).clamp(0.0, 1.0),
+              answerPayload: const {'response_mode': 'true_false'},
+              metadata: {
+                'strategy': 'example_true_false_safe_false',
+                'true_false_polarity': 'false',
+                'false_transformation': alternativeConcept.transformation,
+                'false_quality_score': assessment.qualityScore,
+                'false_source_overlap_score': assessment.overlapScore,
+                'false_changed_token_count': assessment.changedTokenCount,
+                'false_ambiguous': assessment.isAmbiguous,
+                'false_natural': assessment.isNatural,
+                'false_subject_safe': assessment.subjectSafe,
+              },
+            );
+            if (falseCandidate != null) {
+              candidates.add(falseCandidate);
+            }
           }
         }
         return candidates;
@@ -2261,39 +2391,64 @@ class SmartQuizEngine {
         if (member.isEmpty || groupTitle.isEmpty) {
           return const <SmartQuizCandidate>[];
         }
-        final falseGroupTitle = distractorBuilder.safeFalseGroupTitle(
+        final falseGroupTitle = distractorBuilder.safeFalseGroupTitleVariant(
           source: item,
           group: group,
         );
+        final trueStatement = '$member belongs to "$groupTitle".';
         final candidates = <SmartQuizCandidate>[];
         final trueCandidate = _candidate(
           item: item,
-          question: 'True or False: $member belongs to "$groupTitle".',
+          question: 'True or False: $trueStatement',
           options: const ['True', 'False'],
           answer: 'True',
           difficulty: config.difficulty,
           questionTypeId: QuizType.trueFalse.id,
           confidence: item.confidence.clamp(0.0, 1.0),
           answerPayload: const {'response_mode': 'true_false'},
-          metadata: {'strategy': 'group_true_false_exact'},
+          metadata: {
+            'strategy': 'group_true_false_exact',
+            'true_false_polarity': 'true',
+          },
         );
         if (trueCandidate != null) {
           candidates.add(trueCandidate);
         }
-        if (falseGroupTitle != null && falseGroupTitle.trim().isNotEmpty) {
-          final falseCandidate = _candidate(
-            item: item,
-            question: 'True or False: $member belongs to "$falseGroupTitle".',
-            options: const ['True', 'False'],
-            answer: 'False',
-            difficulty: config.difficulty,
-            questionTypeId: QuizType.trueFalse.id,
-            confidence: (item.confidence - 0.05).clamp(0.0, 1.0),
-            answerPayload: const {'response_mode': 'true_false'},
-            metadata: {'strategy': 'group_true_false_safe_false'},
+        if (falseGroupTitle != null &&
+            falseGroupTitle.statement.trim().isNotEmpty) {
+          final falseStatement =
+              '$member belongs to "${falseGroupTitle.statement}".';
+          final assessment = _assessFalseStatementQuality(
+            source: item,
+            trueStatement: trueStatement,
+            falseStatement: falseStatement,
+            subjectSafe: falseGroupTitle.subjectSafe,
           );
-          if (falseCandidate != null) {
-            candidates.add(falseCandidate);
+          if (assessment.isValid) {
+            final falseCandidate = _candidate(
+              item: item,
+              question: 'True or False: $falseStatement',
+              options: const ['True', 'False'],
+              answer: 'False',
+              difficulty: config.difficulty,
+              questionTypeId: QuizType.trueFalse.id,
+              confidence: (item.confidence - 0.05).clamp(0.0, 1.0),
+              answerPayload: const {'response_mode': 'true_false'},
+              metadata: {
+                'strategy': 'group_true_false_safe_false',
+                'true_false_polarity': 'false',
+                'false_transformation': falseGroupTitle.transformation,
+                'false_quality_score': assessment.qualityScore,
+                'false_source_overlap_score': assessment.overlapScore,
+                'false_changed_token_count': assessment.changedTokenCount,
+                'false_ambiguous': assessment.isAmbiguous,
+                'false_natural': assessment.isNatural,
+                'false_subject_safe': assessment.subjectSafe,
+              },
+            );
+            if (falseCandidate != null) {
+              candidates.add(falseCandidate);
+            }
           }
         }
         return candidates;
@@ -2302,7 +2457,8 @@ class SmartQuizEngine {
         if (statement.isEmpty) {
           return const <SmartQuizCandidate>[];
         }
-        final candidate = _candidate(
+        final candidates = <SmartQuizCandidate>[];
+        final trueCandidate = _candidate(
           item: item,
           question: 'True or False: $statement',
           options: const ['True', 'False'],
@@ -2311,15 +2467,380 @@ class SmartQuizEngine {
           questionTypeId: QuizType.trueFalse.id,
           confidence: item.confidence.clamp(0.0, 1.0),
           answerPayload: const {'response_mode': 'true_false'},
-          metadata: {'strategy': 'compare_true_false_exact'},
+          metadata: {
+            'strategy': 'compare_true_false_exact',
+            'true_false_polarity': 'true',
+          },
         );
-        return candidate == null
-            ? const <SmartQuizCandidate>[]
-            : <SmartQuizCandidate>[candidate];
+        if (trueCandidate != null) {
+          candidates.add(trueCandidate);
+        }
+        final falseVariant = distractorBuilder.safeFalseStatementVariant(
+          source: item,
+          group: group,
+        );
+        if (falseVariant != null && falseVariant.statement.trim().isNotEmpty) {
+          final assessment = _assessFalseStatementQuality(
+            source: item,
+            trueStatement: statement,
+            falseStatement: falseVariant.statement,
+            subjectSafe: falseVariant.subjectSafe,
+          );
+          if (assessment.isValid) {
+            final falseCandidate = _candidate(
+              item: item,
+              question: 'True or False: ${falseVariant.statement}',
+              options: const ['True', 'False'],
+              answer: 'False',
+              difficulty: config.difficulty,
+              questionTypeId: QuizType.trueFalse.id,
+              confidence: (item.confidence - 0.05).clamp(0.0, 1.0),
+              answerPayload: const {'response_mode': 'true_false'},
+              metadata: {
+                'strategy': 'compare_true_false_safe_false',
+                'true_false_polarity': 'false',
+                'false_transformation': falseVariant.transformation,
+                'false_quality_score': assessment.qualityScore,
+                'false_source_overlap_score': assessment.overlapScore,
+                'false_changed_token_count': assessment.changedTokenCount,
+                'false_ambiguous': assessment.isAmbiguous,
+                'false_natural': assessment.isNatural,
+                'false_subject_safe': assessment.subjectSafe,
+              },
+            );
+            if (falseCandidate != null) {
+              candidates.add(falseCandidate);
+            }
+          }
+        }
+        return candidates;
       case ParsedContentType.groupedHeading:
       case ParsedContentType.unknown:
         return const <SmartQuizCandidate>[];
     }
+  }
+
+  List<SmartQuizCandidate> _balanceTrueFalseCandidates(
+    List<SmartQuizCandidate> input, {
+    required int targetCount,
+  }) {
+    if (input.length < 2 || targetCount <= 1) {
+      return input;
+    }
+
+    final indexed = input.asMap().entries.toList(growable: false);
+    final trueEntries = indexed
+        .where((entry) => _trueFalseAnswerLabel(entry.value) == 'true')
+        .toList(growable: true);
+    final falseEntries = indexed
+        .where((entry) => _trueFalseAnswerLabel(entry.value) == 'false')
+        .toList(growable: true);
+
+    if (trueEntries.isEmpty || falseEntries.isEmpty) {
+      return input;
+    }
+
+    final primaryCount = math.min(targetCount, input.length);
+    final desiredFalse = _desiredFalseCountForTarget(
+      targetCount: primaryCount,
+      availableTrue: trueEntries.length,
+      availableFalse: falseEntries.length,
+      seed: 'tf-balance:${input.length}:$targetCount',
+    );
+    final desiredTrue = primaryCount - desiredFalse;
+
+    var pickedFalse = 0;
+    var pickedTrue = 0;
+    final usedIndexes = <int>{};
+    final prioritized = <SmartQuizCandidate>[];
+
+    var pickFalseFirst = _seedFrom(
+      'tf-start:${input.length}:$targetCount',
+    ).isOdd;
+    while (prioritized.length < primaryCount &&
+        (trueEntries.isNotEmpty || falseEntries.isNotEmpty)) {
+      final needFalse = desiredFalse - pickedFalse;
+      final needTrue = desiredTrue - pickedTrue;
+
+      var chooseFalse = pickFalseFirst;
+      if (needFalse <= 0) {
+        chooseFalse = false;
+      } else if (needTrue <= 0) {
+        chooseFalse = true;
+      } else {
+        chooseFalse =
+            (pickedFalse / math.max(1, desiredFalse)) <=
+            (pickedTrue / math.max(1, desiredTrue));
+      }
+
+      final pool = chooseFalse ? falseEntries : trueEntries;
+      final fallback = chooseFalse ? trueEntries : falseEntries;
+      if (pool.isEmpty && fallback.isEmpty) {
+        break;
+      }
+      final next = pool.isNotEmpty ? pool.removeAt(0) : fallback.removeAt(0);
+      if (!usedIndexes.add(next.key)) {
+        continue;
+      }
+      final label = _trueFalseAnswerLabel(next.value);
+      if (label == 'false') {
+        pickedFalse += 1;
+      } else if (label == 'true') {
+        pickedTrue += 1;
+      }
+      prioritized.add(next.value);
+      pickFalseFirst = !pickFalseFirst;
+    }
+
+    final output = <SmartQuizCandidate>[...prioritized];
+    for (final entry in indexed) {
+      if (usedIndexes.contains(entry.key)) {
+        continue;
+      }
+      output.add(entry.value);
+    }
+    return output;
+  }
+
+  int _desiredFalseCountForTarget({
+    required int targetCount,
+    required int availableTrue,
+    required int availableFalse,
+    required String seed,
+  }) {
+    if (targetCount <= 0 || availableFalse <= 0) {
+      return 0;
+    }
+    if (availableTrue <= 0) {
+      return math.min(targetCount, availableFalse);
+    }
+
+    var desiredFalse = targetCount ~/ 2;
+    if (targetCount.isOdd) {
+      final useExtraFalse = _seedFrom(seed).isOdd;
+      if (useExtraFalse) {
+        desiredFalse += 1;
+      }
+    }
+    desiredFalse = desiredFalse.clamp(1, targetCount);
+
+    if (desiredFalse > availableFalse) {
+      desiredFalse = availableFalse;
+    }
+
+    var desiredTrue = targetCount - desiredFalse;
+    if (desiredTrue > availableTrue) {
+      desiredTrue = availableTrue;
+      desiredFalse = math.min(targetCount - desiredTrue, availableFalse);
+    }
+
+    if (targetCount > 1 && desiredFalse == 0 && availableFalse > 0) {
+      desiredFalse = 1;
+    }
+    return desiredFalse.clamp(0, targetCount);
+  }
+
+  _FalseStatementAssessment _assessFalseStatementQuality({
+    required ParsedContentItem source,
+    required String trueStatement,
+    required String falseStatement,
+    required bool subjectSafe,
+  }) {
+    final normalizedTrue = _normalizeFalseAssessmentText(trueStatement);
+    final normalizedFalse = _normalizeFalseAssessmentText(falseStatement);
+    if (normalizedTrue.isEmpty || normalizedFalse.isEmpty) {
+      return const _FalseStatementAssessment(
+        isValid: false,
+        qualityScore: 0.0,
+        overlapScore: 0.0,
+        changedTokenCount: 0,
+        isNatural: false,
+        isAmbiguous: true,
+        subjectSafe: false,
+        rejectionReason: 'empty_statement',
+      );
+    }
+    if (normalizedTrue == normalizedFalse) {
+      return const _FalseStatementAssessment(
+        isValid: false,
+        qualityScore: 0.0,
+        overlapScore: 1.0,
+        changedTokenCount: 0,
+        isNatural: true,
+        isAmbiguous: false,
+        subjectSafe: false,
+        rejectionReason: 'unchanged_statement',
+      );
+    }
+
+    final trueTokens = _tokenizeFalseAssessment(normalizedTrue);
+    final falseTokens = _tokenizeFalseAssessment(normalizedFalse);
+    if (trueTokens.isEmpty || falseTokens.isEmpty) {
+      return const _FalseStatementAssessment(
+        isValid: false,
+        qualityScore: 0.0,
+        overlapScore: 0.0,
+        changedTokenCount: 0,
+        isNatural: false,
+        isAmbiguous: true,
+        subjectSafe: false,
+        rejectionReason: 'insufficient_tokens',
+      );
+    }
+
+    final sharedTokens = trueTokens.intersection(falseTokens);
+    final unionTokens = trueTokens.union(falseTokens);
+    final overlapScore = sharedTokens.length / math.max(1, trueTokens.length);
+    final jaccard = sharedTokens.length / math.max(1, unionTokens.length);
+    final changedTokenCount =
+        trueTokens.difference(falseTokens).length +
+        falseTokens.difference(trueTokens).length;
+
+    final words = falseStatement
+        .split(RegExp(r'\s+'))
+        .where((value) => value.trim().isNotEmpty)
+        .length;
+    final hasAcademicVerbShape = RegExp(
+      r'^.{2,120}\s+(?:is|are|means|refers to|is defined as|belongs to|causes|results in|leads to|helps|allows|produces|includes|contains|serves as|functions as)\b',
+      caseSensitive: false,
+    ).hasMatch(falseStatement.trim());
+    final isNatural =
+        words >= 4 &&
+        words <= 40 &&
+        (_looksLikeExplanatoryTextShape(falseStatement) ||
+            hasAcademicVerbShape);
+    final isAmbiguous = RegExp(
+      r'\b(?:maybe|might|could|possibly|often|usually|sometimes|generally|approximately)\b',
+      caseSensitive: false,
+    ).hasMatch(falseStatement);
+
+    final anchor =
+        ((source.metadata['primary_term'] as String?) ??
+                (source.metadata['term'] as String?) ??
+                source.title)
+            .trim()
+            .toLowerCase();
+    final anchorKept =
+        anchor.isEmpty ||
+        RegExp(
+          '\\b${RegExp.escape(anchor)}\\b',
+          caseSensitive: false,
+        ).hasMatch(falseStatement);
+
+    final subjectSensitive = _isSubjectSensitiveItem(source);
+    final formulaSensitive =
+        _looksLikeCanonicalFormulaShape(trueStatement) ||
+        _looksLikeCanonicalFormulaShape(falseStatement);
+    final subjectSafeResolved =
+        subjectSafe && (!formulaSensitive || !subjectSensitive);
+
+    var qualityScore =
+        (overlapScore * 0.42) +
+        ((1.0 - jaccard).clamp(0.0, 1.0) * 0.22) +
+        ((math.min(8, changedTokenCount) / 8) * 0.18) +
+        (isNatural ? 0.18 : 0.0) -
+        (isAmbiguous ? 0.22 : 0.0);
+    qualityScore = qualityScore.clamp(0.0, 1.0);
+
+    final minimumOverlap = subjectSensitive ? 0.48 : 0.34;
+    final minimumQuality = subjectSensitive ? 0.66 : 0.58;
+    final valid =
+        changedTokenCount >= 1 &&
+        overlapScore >= minimumOverlap &&
+        jaccard <= 0.92 &&
+        isNatural &&
+        !isAmbiguous &&
+        anchorKept &&
+        (!subjectSensitive || subjectSafeResolved) &&
+        qualityScore >= minimumQuality;
+
+    var reason = 'ok';
+    if (!valid) {
+      if (!anchorKept) {
+        reason = 'lost_anchor_term';
+      } else if (changedTokenCount < 1) {
+        reason = 'no_meaningful_change';
+      } else if (overlapScore < minimumOverlap) {
+        reason = 'topic_drift';
+      } else if (jaccard > 0.92) {
+        reason = 'too_similar_to_true_statement';
+      } else if (!isNatural) {
+        reason = 'unnatural_false_statement';
+      } else if (isAmbiguous) {
+        reason = 'ambiguous_false_statement';
+      } else if (subjectSensitive && !subjectSafeResolved) {
+        reason = 'subject_safety_guard';
+      } else if (qualityScore < minimumQuality) {
+        reason = 'low_false_quality_score';
+      }
+    }
+
+    return _FalseStatementAssessment(
+      isValid: valid,
+      qualityScore: qualityScore,
+      overlapScore: overlapScore,
+      changedTokenCount: changedTokenCount,
+      isNatural: isNatural,
+      isAmbiguous: isAmbiguous,
+      subjectSafe: subjectSafeResolved,
+      rejectionReason: reason,
+    );
+  }
+
+  Set<String> _tokenizeFalseAssessment(String text) {
+    return text
+        .toLowerCase()
+        .split(RegExp(r'[^a-z0-9]+'))
+        .map((value) => value.trim())
+        .where((value) => value.length >= 3)
+        .where((value) => !_falseAssessmentStopTokens.contains(value))
+        .toSet();
+  }
+
+  String _normalizeFalseAssessmentText(String input) {
+    return input
+        .toLowerCase()
+        .replaceAll('−', '-')
+        .replaceAll('–', '-')
+        .replaceAll('—', '-')
+        .replaceAll('÷', '/')
+        .replaceAll('×', 'x')
+        .replaceAll(RegExp(r'[^a-z0-9=+\-*/^ ]'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
+  static const Set<String> _falseAssessmentStopTokens = {
+    'about',
+    'after',
+    'also',
+    'because',
+    'being',
+    'between',
+    'from',
+    'into',
+    'that',
+    'their',
+    'there',
+    'these',
+    'those',
+    'under',
+    'what',
+    'when',
+    'which',
+    'with',
+    'your',
+  };
+
+  String _trueFalseAnswerLabel(SmartQuizCandidate candidate) {
+    if (candidate.correctIndex < 0 ||
+        candidate.correctIndex >= candidate.options.length) {
+      return '';
+    }
+    final answer = candidate.options[candidate.correctIndex]
+        .trim()
+        .toLowerCase();
+    return answer == 'true' || answer == 'false' ? answer : '';
   }
 
   String _matchingPromptVariant({
@@ -2958,11 +3479,9 @@ class SmartQuizEngine {
         'structural_relationship_score':
             item.metadata['structural_relationship_score'],
       if (item.metadata['source_traceability_score'] != null)
-        'source_traceability_score':
-            item.metadata['source_traceability_score'],
+        'source_traceability_score': item.metadata['source_traceability_score'],
       if (item.metadata['definition_evidence_score'] != null)
-        'definition_evidence_score':
-            item.metadata['definition_evidence_score'],
+        'definition_evidence_score': item.metadata['definition_evidence_score'],
       if (item.metadata['ambiguity_penalty'] != null)
         'ambiguity_penalty': item.metadata['ambiguity_penalty'],
       if (item.metadata['record_quality_bucket'] != null)
@@ -3639,10 +4158,83 @@ class SmartQuizEngine {
     }
     final recordParserCounts = _recordParserCountSummary(finalRecords);
     final sectionCoverage = _sectionCoverageSummary(coverage);
+    final topicCoverageSummary = <String, Object?>{
+      for (final topic in coverage.topics)
+        topic.id: <String, Object?>{
+          'label': topic.label,
+          'parsed_lines': topic.parsedLines,
+          'grouped_lines': topic.groupedLines,
+          'skipped_lines': topic.skippedLines,
+          'low_confidence_lines': topic.lowConfidenceLines,
+          'total_lines': topic.totalLines,
+          'coverage_ratio': topic.totalLines <= 0
+              ? 0.0
+              : (topic.parsedLines + topic.groupedLines) / topic.totalLines,
+        },
+    };
+    final skippedTopicDiagnostics = <Map<String, Object?>>[];
+    var fullyUncoveredTopicCount = 0;
+    var heavilySkippedTopicCount = 0;
+    for (final topic in coverage.topics) {
+      final coveredLines = topic.parsedLines + topic.groupedLines;
+      final uncoveredLines = topic.skippedLines + topic.lowConfidenceLines;
+      final coverageRatio = topic.totalLines <= 0
+          ? 0.0
+          : coveredLines / topic.totalLines;
+      if (uncoveredLines <= 0 && coverageRatio >= 0.96) {
+        continue;
+      }
+      if (topic.totalLines > 0 && coveredLines <= 0) {
+        fullyUncoveredTopicCount += 1;
+      }
+      if (topic.totalLines > 0 && coverageRatio < 0.45) {
+        heavilySkippedTopicCount += 1;
+      }
+      skippedTopicDiagnostics.add(<String, Object?>{
+        'topic_id': topic.id,
+        'label': topic.label,
+        'covered_lines': coveredLines,
+        'parsed_lines': topic.parsedLines,
+        'grouped_lines': topic.groupedLines,
+        'skipped_lines': topic.skippedLines,
+        'low_confidence_lines': topic.lowConfidenceLines,
+        'uncovered_lines': uncoveredLines,
+        'total_lines': topic.totalLines,
+        'coverage_ratio': coverageRatio,
+      });
+    }
+    skippedTopicDiagnostics.sort((left, right) {
+      final rightUncovered =
+          (right['uncovered_lines'] as num?)?.toInt() ?? 0;
+      final leftUncovered = (left['uncovered_lines'] as num?)?.toInt() ?? 0;
+      final byUncovered = rightUncovered.compareTo(leftUncovered);
+      if (byUncovered != 0) {
+        return byUncovered;
+      }
+      final rightCoverage =
+          (right['coverage_ratio'] as num?)?.toDouble() ?? 0.0;
+      final leftCoverage = (left['coverage_ratio'] as num?)?.toDouble() ?? 0.0;
+      return leftCoverage.compareTo(rightCoverage);
+    });
+    final recordTopicCounts = <String, int>{};
+    final recordTopicTypeCounts = <String, Map<String, int>>{};
     final qualityBucketCounts = <String, int>{};
     var traceableRecordCount = 0;
     var definitionReadyRecordCount = 0;
     for (final record in finalRecords) {
+      final topicKey = ((record.topicId ?? record.sectionId ?? 'ungrouped')
+              .trim()
+              .isEmpty)
+          ? 'ungrouped'
+          : (record.topicId ?? record.sectionId ?? 'ungrouped').trim();
+      recordTopicCounts[topicKey] = (recordTopicCounts[topicKey] ?? 0) + 1;
+      final topicTypeCounts = recordTopicTypeCounts.putIfAbsent(
+        topicKey,
+        () => <String, int>{},
+      );
+      topicTypeCounts[record.type.id] =
+          (topicTypeCounts[record.type.id] ?? 0) + 1;
+
       final bucket =
           '${record.metadata['record_quality_bucket'] ?? _recordQualityBucket(_safeNumericValue(record.metadata['generation_safety_score'], fallback: record.confidence))}'
               .trim();
@@ -3665,6 +4257,19 @@ class SmartQuizEngine {
         definitionReadyRecordCount += 1;
       }
     }
+
+    var dominantTopicId = '';
+    var dominantTopicCount = 0;
+    for (final entry in recordTopicCounts.entries) {
+      if (entry.value > dominantTopicCount) {
+        dominantTopicCount = entry.value;
+        dominantTopicId = entry.key;
+      }
+    }
+    final dominantTopicShare = finalRecords.isEmpty
+        ? 0.0
+        : dominantTopicCount / finalRecords.length;
+
     final weakAreas = <String>{
       ...initialRefinement.weakAreas,
       ...recoveryDiagnostics.weakAreas,
@@ -3672,6 +4277,12 @@ class SmartQuizEngine {
         'Some source lines remain low-confidence and are intentionally excluded from generation.',
       if (coverage.uncoveredUsefulCandidateCount > 0)
         'Some potentially useful lines remain uncovered after the safe recovery pass.',
+      if (fullyUncoveredTopicCount > 0)
+        'Some detected topics still have no covered lines and remain underrepresented in generated quiz content.',
+      if (heavilySkippedTopicCount > 0)
+        'Some topics are only partially covered; review skipped-topic diagnostics before final generation.',
+      if (dominantTopicShare >= 0.68 && recordTopicCounts.length >= 2)
+        'Validated records are concentrated in one topic; later sections may still be underrepresented.',
       if (finalRecords.isEmpty)
         'No validated records survived the deterministic safety gates for this source.',
     }.toList(growable: false);
@@ -3705,6 +4316,22 @@ class SmartQuizEngine {
         'quality_bucket_counts': qualityBucketCounts,
         'traceable_record_count': traceableRecordCount,
         'definition_ready_record_count': definitionReadyRecordCount,
+        'topic_coverage_summary': topicCoverageSummary,
+        'record_topic_distribution': {
+          for (final entry in recordTopicCounts.entries) entry.key: entry.value,
+        },
+        'record_topic_distribution_by_type': {
+          for (final entry in recordTopicTypeCounts.entries)
+            entry.key: {
+              for (final typeCount in entry.value.entries)
+                typeCount.key: typeCount.value,
+            },
+        },
+        'dominant_record_topic_id': dominantTopicId,
+        'dominant_record_topic_share': dominantTopicShare,
+        'skipped_topic_diagnostics': skippedTopicDiagnostics,
+        'fully_uncovered_topic_count': fullyUncoveredTopicCount,
+        'heavily_skipped_topic_count': heavilySkippedTopicCount,
         'coverage_totals': <String, Object?>{
           'total_lines': coverage.totalLineCount,
           'parsed_lines': coverage.parsedLineCount,
@@ -3713,6 +4340,20 @@ class SmartQuizEngine {
           'low_confidence_lines': coverage.lowConfidenceLineCount,
           'uncovered_useful_candidate_count':
               coverage.uncoveredUsefulCandidateCount,
+        },
+        'second_pass_recovery': <String, Object?>{
+          'candidate_line_count': recoveryDiagnostics.candidateLineCount,
+          'recovered_item_count': recoveryDiagnostics.recoveredItemCount,
+          'recovered_record_count': recoveryDiagnostics.recoveredRecordCount,
+          'reason_counts': {
+            for (final entry in recoveryDiagnostics.recoveryReasonCounts.entries)
+              entry.key: entry.value,
+          },
+          'candidate_topic_counts': {
+            for (final entry
+                in recoveryDiagnostics.recoveryCandidateTopicCounts.entries)
+              entry.key: entry.value,
+          },
         },
       },
     );
@@ -3771,41 +4412,182 @@ class SmartQuizEngine {
     if (coverage.uncoveredUsefulCandidates.isEmpty) {
       return const _SecondPassRecoveryResult();
     }
+
     final candidateLineIndexes = <int>{};
-    for (final entry in coverage.uncoveredUsefulCandidates) {
-      if (!_isRecoveryCandidateLine(entry.text)) {
-        continue;
+    final recoveryReasonCounts = <String, int>{};
+    final recoveryCandidateTopicCounts = <String, int>{};
+    final linePositionByIndex = <int, int>{
+      for (var index = 0; index < normalized.lines.length; index++)
+        normalized.lines[index].index: index,
+    };
+
+    String normalizeTopicKey(String? topicId, String? sectionId) {
+      final raw = (topicId ?? sectionId ?? 'ungrouped').trim();
+      return raw.isEmpty ? 'ungrouped' : raw;
+    }
+
+    void includeRecoveryLine({
+      required int lineIndex,
+      required String recoveryReason,
+      required String topicKey,
+    }) {
+      final wasNew = candidateLineIndexes.add(lineIndex);
+      if (wasNew) {
+        recoveryReasonCounts[recoveryReason] =
+            (recoveryReasonCounts[recoveryReason] ?? 0) + 1;
+        recoveryCandidateTopicCounts[topicKey] =
+            (recoveryCandidateTopicCounts[topicKey] ?? 0) + 1;
       }
-      candidateLineIndexes.add(entry.lineIndex);
-      final currentLine = normalized.lines.firstWhereOrNull(
-        (line) => line.index == entry.lineIndex,
-      );
-      if (currentLine == null) {
-        continue;
+
+      final currentPosition = linePositionByIndex[lineIndex];
+      if (currentPosition == null) {
+        return;
       }
-      for (final nearby in normalized.lines) {
-        if (nearby.blockIndex == currentLine.blockIndex &&
-            (nearby.index - currentLine.index).abs() <= 1 &&
-            !nearby.isBlank) {
+
+      for (var delta = -1; delta <= 1; delta++) {
+        final nearbyPosition = currentPosition + delta;
+        if (nearbyPosition < 0 || nearbyPosition >= normalized.lines.length) {
+          continue;
+        }
+        final nearby = normalized.lines[nearbyPosition];
+        if (!nearby.isBlank) {
           candidateLineIndexes.add(nearby.index);
         }
       }
+
+      for (var lookBack = 1; lookBack <= 3; lookBack++) {
+        final headingPosition = currentPosition - lookBack;
+        if (headingPosition < 0) {
+          break;
+        }
+        final headingCandidate = normalized.lines[headingPosition];
+        if (headingCandidate.isBlank) {
+          continue;
+        }
+        final nextMeaningful = _parser._nextMeaningfulLine(
+          normalized.lines,
+          headingPosition + 1,
+        );
+        if (_parser._isHeadingCandidate(headingCandidate.text, nextMeaningful)) {
+          candidateLineIndexes.add(headingCandidate.index);
+          break;
+        }
+      }
     }
+
+    for (final entry in coverage.uncoveredUsefulCandidates) {
+      final recoveryReason = _recoveryReasonForLine(entry.text);
+      if (recoveryReason == null) {
+        continue;
+      }
+
+      includeRecoveryLine(
+        lineIndex: entry.lineIndex,
+        recoveryReason: recoveryReason,
+        topicKey: normalizeTopicKey(entry.topicId, entry.sectionId),
+      );
+    }
+
+    final uncoveredEntriesByTopic = <String, List<StructuredCoverageEntry>>{};
+    for (final entry in coverage.entries) {
+      if (entry.status != StructuredCoverageStatus.skipped &&
+          entry.status != StructuredCoverageStatus.lowConfidence) {
+        continue;
+      }
+      final topicKey = normalizeTopicKey(entry.topicId, entry.sectionId);
+      uncoveredEntriesByTopic
+          .putIfAbsent(topicKey, () => <StructuredCoverageEntry>[])
+          .add(entry);
+    }
+
+    for (final topic in coverage.topics) {
+      if (topic.totalLines <= 0) {
+        continue;
+      }
+      final coveredLines = topic.parsedLines + topic.groupedLines;
+      final uncoveredLines = topic.skippedLines + topic.lowConfidenceLines;
+      final coverageRatio = coveredLines / topic.totalLines;
+      if (uncoveredLines <= 0) {
+        continue;
+      }
+      // Target weak topics even when lines do not match strict keyword triggers.
+      if (coverageRatio >= 0.72 && uncoveredLines <= 2) {
+        continue;
+      }
+
+      final weakEntries =
+          uncoveredEntriesByTopic[normalizeTopicKey(topic.id, topic.id)] ??
+          const <StructuredCoverageEntry>[];
+      if (weakEntries.isEmpty) {
+        continue;
+      }
+
+      final sortedWeakEntries = weakEntries.toList(growable: false)
+        ..sort((left, right) => left.lineIndex.compareTo(right.lineIndex));
+      var addedForTopic = 0;
+      for (final entry in sortedWeakEntries) {
+        String? reason = _recoveryReasonForLine(entry.text);
+        if (reason == null) {
+          final cleaned = entry.text.trim();
+          if (cleaned.length >= 20 &&
+              !_looksLikeWeakKeywordBag(cleaned) &&
+              _looksLikeExplanatoryTextShape(cleaned)) {
+            reason = 'topic_gap_explanatory';
+          } else if (_looksLikeCanonicalFormulaShape(cleaned)) {
+            reason = 'topic_gap_formula';
+          }
+        }
+        if (reason == null) {
+          continue;
+        }
+        includeRecoveryLine(
+          lineIndex: entry.lineIndex,
+          recoveryReason: reason,
+          topicKey: normalizeTopicKey(entry.topicId, entry.sectionId),
+        );
+        addedForTopic += 1;
+        if (addedForTopic >= 8) {
+          break;
+        }
+      }
+    }
+
     if (candidateLineIndexes.isEmpty) {
-      return const _SecondPassRecoveryResult();
+      return _SecondPassRecoveryResult(
+        recoveryReasonCounts: recoveryReasonCounts,
+        recoveryCandidateTopicCounts: recoveryCandidateTopicCounts,
+        candidateLineCount: 0,
+        weakAreas: const <String>[
+          'Potentially useful uncovered lines were detected, but none met strict safe-recovery constraints.',
+        ],
+      );
     }
+
     final recoveryLines =
         normalized.lines
             .where((line) => candidateLineIndexes.contains(line.index))
             .toList(growable: false)
           ..sort((left, right) => left.index.compareTo(right.index));
     if (recoveryLines.isEmpty) {
-      return const _SecondPassRecoveryResult();
+      return _SecondPassRecoveryResult(
+        recoveryReasonCounts: recoveryReasonCounts,
+        recoveryCandidateTopicCounts: recoveryCandidateTopicCounts,
+        candidateLineCount: 0,
+      );
     }
+
     final reparsed = _parser.parse(recoveryLines);
     if (reparsed.isEmpty) {
-      return const _SecondPassRecoveryResult();
+      return _SecondPassRecoveryResult(
+        recoveryReasonCounts: recoveryReasonCounts,
+        recoveryCandidateTopicCounts: recoveryCandidateTopicCounts,
+        candidateLineCount: recoveryLines.length,
+        weakAreas: const <String>[
+          'Recovery lines were reparsed, but no additional safe structures were extracted.',
+        ],
+      );
     }
+
     final resolved = _ownershipResolver.resolve(
       lines: normalized.lines,
       items: reparsed,
@@ -3820,8 +4602,16 @@ class SmartQuizEngine {
       ...recovered,
     ]);
     if (mergedItems.length == items.length) {
-      return const _SecondPassRecoveryResult();
+      return _SecondPassRecoveryResult(
+        recoveryReasonCounts: recoveryReasonCounts,
+        recoveryCandidateTopicCounts: recoveryCandidateTopicCounts,
+        candidateLineCount: recoveryLines.length,
+        weakAreas: const <String>[
+          'Recovery pass found additional candidates, but no new unique parsed items survived deduplication.',
+        ],
+      );
     }
+
     final regrouped = _grouper.group(
       items: mergedItems,
       lines: normalized.lines,
@@ -3848,6 +4638,9 @@ class SmartQuizEngine {
       conflictResolvedCount: rebuiltRecords.conflictResolvedCount,
       unresolvedConflictCount: rebuiltRecords.unresolvedConflictCount,
       weakAreas: rebuiltRecords.weakAreas,
+      recoveryReasonCounts: recoveryReasonCounts,
+      recoveryCandidateTopicCounts: recoveryCandidateTopicCounts,
+      candidateLineCount: recoveryLines.length,
     );
   }
 
@@ -3890,19 +4683,36 @@ class SmartQuizEngine {
     return summary;
   }
 
-  bool _isRecoveryCandidateLine(String text) {
+  String? _recoveryReasonForLine(String text) {
     final cleaned = text.trim();
     if (cleaned.isEmpty) {
-      return false;
+      return null;
     }
-    return RegExp(
-          r'\b(?:where\s+[A-Za-z]\s+is|for example|for instance|such as|including|steps in|stages of|process of|first|second|next|then|finally|because|therefore|thus|as a result|differs from|whereas|unlike|formula for|equation|expression|means|refers to|is defined as|is called|is known as)\b',
-          caseSensitive: false,
-        ).hasMatch(cleaned) ||
-        (cleaned.length >= 18 &&
-            !_looksLikeWeakKeywordBag(cleaned) &&
-            (_looksLikeExplanatoryTextShape(cleaned) ||
-                _looksLikeCanonicalFormulaShape(cleaned)));
+    if (RegExp(
+      r'\b(?:formula for|equation|expression|where\s+[A-Za-z]\s+is|step\s*\d+|phase\s*\d+|stage\s*\d+)\b',
+      caseSensitive: false,
+    ).hasMatch(cleaned)) {
+      return 'formula_or_variable_signal';
+    }
+    if (RegExp(
+      r'\b(?:means|refers to|is defined as|is defined by|is called|is known as|is described as|is described in terms of|is explained as|can be explained as|is characterized by|can be identified by|is determined by|is based on|occurs when|happens when|involves|requires)\b',
+      caseSensitive: false,
+    ).hasMatch(cleaned)) {
+      return 'definition_signal';
+    }
+    if (RegExp(
+      r'\b(?:for example|for instance|such as|including|steps in|stages of|process of|first|second|next|then|finally|because|therefore|thus|as a result|used to|serves to|functions to|in order to|depends on|associated with|differs from|whereas|unlike)\b',
+      caseSensitive: false,
+    ).hasMatch(cleaned)) {
+      return 'relationship_signal';
+    }
+    if (cleaned.length >= 18 &&
+        !_looksLikeWeakKeywordBag(cleaned) &&
+        (_looksLikeExplanatoryTextShape(cleaned) ||
+            _looksLikeCanonicalFormulaShape(cleaned))) {
+      return 'explanatory_sentence';
+    }
+    return null;
   }
 
   bool _recordPassesStrictValidation(StructuredQuizRecord record) {
@@ -4084,35 +4894,22 @@ class SmartQuizEngine {
       if (target <= 0) {
         continue;
       }
-      final typeCandidates =
-          ranked
-              .where((candidate) => candidate.questionTypeId == type.id)
-              .toList(growable: false)
-            ..sort((left, right) {
-              final selectionScore =
-                  _candidateSelectionScore(
-                    right,
-                    subjectMode: subjectMode,
-                  ).compareTo(
-                    _candidateSelectionScore(left, subjectMode: subjectMode),
-                  );
-              if (selectionScore != 0) {
-                return selectionScore;
-              }
-              final priority =
-                  _candidateRankingPriority(
-                    right,
-                    subjectMode: subjectMode,
-                  ).compareTo(
-                    _candidateRankingPriority(left, subjectMode: subjectMode),
-                  );
-              if (priority != 0) {
-                return priority;
-              }
-              return left.traceability.sourceIndex.compareTo(
-                right.traceability.sourceIndex,
-              );
-            });
+      final typeCandidates = _sortedCandidatesForSelection(
+        ranked
+            .where((candidate) => candidate.questionTypeId == type.id)
+            .toList(growable: false),
+        subjectMode: subjectMode,
+      );
+      if (type == QuizType.trueFalse) {
+        selected.addAll(
+          _selectTrueFalseCandidatesForTarget(
+            typeCandidates,
+            target: target,
+            usedKeys: usedKeys,
+          ),
+        );
+        continue;
+      }
       final usedRecordIdsForType = <String>{};
       for (final candidate in typeCandidates) {
         if (_countByType(selected, type.id) >= target) {
@@ -4158,6 +4955,166 @@ class SmartQuizEngine {
       }
       selected.add(candidate);
     }
+    return selected;
+  }
+
+  List<SmartQuizCandidate> _selectTopCandidatesWithTrueFalseBalance(
+    List<SmartQuizCandidate> ranked, {
+    required int targetCount,
+    required Set<QuizType> quizTypes,
+    required SmartQuizSubjectMode subjectMode,
+  }) {
+    final requested = quizTypes.isEmpty ? allQuizTypes() : quizTypes;
+    if (!(requested.length == 1 && requested.contains(QuizType.trueFalse))) {
+      return ranked.take(targetCount).toList(growable: false);
+    }
+    final typeCandidates = _sortedCandidatesForSelection(
+      ranked
+          .where(
+            (candidate) => candidate.questionTypeId == QuizType.trueFalse.id,
+          )
+          .toList(growable: false),
+      subjectMode: subjectMode,
+    );
+    return _selectTrueFalseCandidatesForTarget(
+      typeCandidates,
+      target: targetCount,
+      usedKeys: <String>{},
+    );
+  }
+
+  List<SmartQuizCandidate> _sortedCandidatesForSelection(
+    List<SmartQuizCandidate> candidates, {
+    required SmartQuizSubjectMode subjectMode,
+  }) {
+    return candidates.toList(growable: false)..sort((left, right) {
+      final selectionScore = _candidateSelectionScore(
+        right,
+        subjectMode: subjectMode,
+      ).compareTo(_candidateSelectionScore(left, subjectMode: subjectMode));
+      if (selectionScore != 0) {
+        return selectionScore;
+      }
+      final priority = _candidateRankingPriority(
+        right,
+        subjectMode: subjectMode,
+      ).compareTo(_candidateRankingPriority(left, subjectMode: subjectMode));
+      if (priority != 0) {
+        return priority;
+      }
+      return left.traceability.sourceIndex.compareTo(
+        right.traceability.sourceIndex,
+      );
+    });
+  }
+
+  List<SmartQuizCandidate> _selectTrueFalseCandidatesForTarget(
+    List<SmartQuizCandidate> typeCandidates, {
+    required int target,
+    required Set<String> usedKeys,
+  }) {
+    if (target <= 0 || typeCandidates.isEmpty) {
+      return const <SmartQuizCandidate>[];
+    }
+
+    final truePool = typeCandidates
+        .where((candidate) => _trueFalseAnswerLabel(candidate) == 'true')
+        .toList(growable: true);
+    final falsePool = typeCandidates
+        .where((candidate) => _trueFalseAnswerLabel(candidate) == 'false')
+        .toList(growable: true);
+
+    final desiredFalse = _desiredFalseCountForTarget(
+      targetCount: target,
+      availableTrue: truePool.length,
+      availableFalse: falsePool.length,
+      seed: 'tf-target:$target:${typeCandidates.length}',
+    );
+    final desiredTrue = target - desiredFalse;
+
+    final selected = <SmartQuizCandidate>[];
+    final usedRecordIdsForType = <String>{};
+    var selectedFalse = 0;
+    var selectedTrue = 0;
+
+    void pickFrom(
+      List<SmartQuizCandidate> pool, {
+      required bool allowRepeatedRecord,
+      required bool isFalsePool,
+      required int desiredCount,
+    }) {
+      if (desiredCount <= 0) {
+        return;
+      }
+      var index = 0;
+      while (index < pool.length && selected.length < target) {
+        if (isFalsePool && selectedFalse >= desiredCount) {
+          break;
+        }
+        if (!isFalsePool && selectedTrue >= desiredCount) {
+          break;
+        }
+        final candidate = pool[index];
+        final key = _smartQuizCandidateUniquenessKey(candidate);
+        final recordId = _candidateRecordId(candidate);
+        final canUseRecord =
+            allowRepeatedRecord ||
+            recordId.isEmpty ||
+            !usedRecordIdsForType.contains(recordId);
+        if (usedKeys.contains(key) || !canUseRecord) {
+          index += 1;
+          continue;
+        }
+        usedKeys.add(key);
+        selected.add(candidate);
+        if (recordId.isNotEmpty) {
+          usedRecordIdsForType.add(recordId);
+        }
+        if (isFalsePool) {
+          selectedFalse += 1;
+        } else {
+          selectedTrue += 1;
+        }
+        pool.removeAt(index);
+      }
+    }
+
+    pickFrom(
+      falsePool,
+      allowRepeatedRecord: false,
+      isFalsePool: true,
+      desiredCount: desiredFalse,
+    );
+    pickFrom(
+      truePool,
+      allowRepeatedRecord: false,
+      isFalsePool: false,
+      desiredCount: desiredTrue,
+    );
+    pickFrom(
+      falsePool,
+      allowRepeatedRecord: true,
+      isFalsePool: true,
+      desiredCount: desiredFalse,
+    );
+    pickFrom(
+      truePool,
+      allowRepeatedRecord: true,
+      isFalsePool: false,
+      desiredCount: desiredTrue,
+    );
+
+    for (final candidate in typeCandidates) {
+      if (selected.length >= target) {
+        break;
+      }
+      final key = _smartQuizCandidateUniquenessKey(candidate);
+      if (!usedKeys.add(key)) {
+        continue;
+      }
+      selected.add(candidate);
+    }
+
     return selected;
   }
 
@@ -4357,8 +5314,19 @@ class SmartQuizEngine {
         .replaceAll(RegExp(r'[^a-z0-9=+\-*/^ ]+'), ' ')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
+      final groupId = (item.groupId ?? '').trim().toLowerCase();
+      final topicId =
+        '${item.metadata['record_topic_id'] ?? item.metadata['topic_id'] ?? ''}'
+          .trim()
+          .toLowerCase();
+      final sectionId =
+        '${item.metadata['record_section_id'] ?? item.metadata['section_id'] ?? ''}'
+          .trim()
+          .toLowerCase();
+      final parentHeading =
+        '${item.metadata['parent_heading'] ?? ''}'.trim().toLowerCase();
     final heading = '${item.metadata['heading'] ?? ''}'.trim().toLowerCase();
-    return '${item.type.id}|${item.sourceIndex}|$heading|$normalizedTitle|$normalizedContent';
+      return '${item.type.id}|${item.sourceIndex}|$groupId|$sectionId|$topicId|$parentHeading|$heading|$normalizedTitle|$normalizedContent';
   }
 
   List<ParsedContentItem> _prioritizeItemsForGeneration(
@@ -4764,6 +5732,9 @@ class _SecondPassRecoveryResult {
     this.conflictResolvedCount = 0,
     this.unresolvedConflictCount = 0,
     this.weakAreas = const <String>[],
+    this.recoveryReasonCounts = const <String, int>{},
+    this.recoveryCandidateTopicCounts = const <String, int>{},
+    this.candidateLineCount = 0,
   });
 
   final List<ParsedContentItem> items;
@@ -4776,6 +5747,9 @@ class _SecondPassRecoveryResult {
   final int conflictResolvedCount;
   final int unresolvedConflictCount;
   final List<String> weakAreas;
+  final Map<String, int> recoveryReasonCounts;
+  final Map<String, int> recoveryCandidateTopicCounts;
+  final int candidateLineCount;
 }
 
 class _SubjectModeDetector {
@@ -5905,10 +6879,7 @@ class _StructuredRecordBuilder {
     final evidenceMetadata = _recordEvidenceMetadata(annotated);
     final sourceTrace = annotated.sourceTrace;
     return annotated.copyWith(
-      metadata: <String, Object?>{
-        ...annotated.metadata,
-        ...evidenceMetadata,
-      },
+      metadata: <String, Object?>{...annotated.metadata, ...evidenceMetadata},
       sourceTrace: sourceTrace?.copyWith(
         metadata: <String, Object?>{
           ...sourceTrace.metadata,
@@ -5916,8 +6887,10 @@ class _StructuredRecordBuilder {
           'source_line_span':
               '${sourceTrace.startLineIndex}-${sourceTrace.endLineIndex}',
           'source_line_count':
-              (sourceTrace.endLineIndex - sourceTrace.startLineIndex + 1)
-                  .clamp(1, 9999),
+              (sourceTrace.endLineIndex - sourceTrace.startLineIndex + 1).clamp(
+                1,
+                9999,
+              ),
           if (sourceTrace.blockIndex != null)
             'source_block_index': sourceTrace.blockIndex,
           if ((annotated.topicId ?? '').trim().isNotEmpty)
@@ -6609,7 +7582,8 @@ class _StructuredRecordBuilder {
           'definition_pattern': item.metadata['definition_pattern'],
         if (item.metadata['relationship_kind'] != null)
           'relationship_kind': item.metadata['relationship_kind'],
-        if (item.metadata['heading'] != null) 'heading': item.metadata['heading'],
+        if (item.metadata['heading'] != null)
+          'heading': item.metadata['heading'],
         if (item.metadata['parent_heading'] != null)
           'parent_heading': item.metadata['parent_heading'],
         if (item.metadata['heading_strength'] != null)
@@ -6617,8 +7591,7 @@ class _StructuredRecordBuilder {
         if (item.metadata['heading_owner_score'] != null)
           'heading_owner_score': item.metadata['heading_owner_score'],
         if (item.metadata['section_continuity_score'] != null)
-          'section_continuity_score':
-              item.metadata['section_continuity_score'],
+          'section_continuity_score': item.metadata['section_continuity_score'],
         if (item.metadata['multi_line'] != null)
           'multi_line': item.metadata['multi_line'],
         'source_line_span': '${item.sourceIndex}-$sourceEndIndex',
@@ -6652,7 +7625,8 @@ class _StructuredRecordBuilder {
       metadata: <String, Object?>{
         if (group.metadata['group_kind'] != null)
           'group_kind': group.metadata['group_kind'],
-        if (group.metadata['heading'] != null) 'heading': group.metadata['heading'],
+        if (group.metadata['heading'] != null)
+          'heading': group.metadata['heading'],
         if (group.metadata['parent_heading'] != null)
           'parent_heading': group.metadata['parent_heading'],
         'source_line_span': '$sourceIndex-$sourceEndIndex',
@@ -7745,9 +8719,11 @@ class _CoverageAnalyzer {
       return false;
     }
     return RegExp(
-          r'\b(is|are|means|refers to|is defined as|can be defined as|is called|stands for|the meaning of|the definition of|causes|because|therefore|thus|as a result|is used for|used for|function of|purpose of|role of|for example|for instance|such as|including|steps in|stages of|process of|formula|equation|theorem|law|principle|property)\b',
+          r'\b(is|are|means|refers to|is defined as|can be defined as|is defined by|is called|stands for|the meaning of|the definition of|is characterized by|can be identified by|is determined by|is based on|causes|because|therefore|thus|as a result|is used for|used to|used for|serves to|functions to|function of|purpose of|role of|for example|for instance|such as|including|steps in|stages of|process of|formula|equation|theorem|law|principle|property)\b',
           caseSensitive: false,
         ).hasMatch(cleaned) ||
+        (_looksLikeExplanatoryTextShape(cleaned) &&
+            !_looksLikeWeakKeywordBag(cleaned)) ||
         RegExp(r'[A-Za-z]\s*=\s*[A-Za-z0-9(]').hasMatch(cleaned) ||
         RegExp(
           r'^(?:where\s+)?[A-Za-z][A-Za-z0-9_^]{0,10}\s+(?:is|represents|means|refers to|denotes|stands for)\b',
@@ -8321,7 +9297,7 @@ class _TextNormalizer {
       return false;
     }
     return RegExp(
-          r'^(?:it\s+)?(?:is|are|means|refers to|is defined as|known as|called|consists of|includes|contains|uses|definition of|the definition of|meaning of|the meaning of|formula for|the formula for|equation for|the equation for|expression for|the expression for|process of|the process of|act of|the act of|study of|the study of|movement of|the movement of|response to|the response to|use of|the use of|function of|the function of|purpose of|the purpose of|role of|the role of|an example of|example of|a type of|type of|for example|such as|including|like|helps|allows|enables|used for|is used for|responsible for|is responsible for)\b',
+          r'^(?:it\s+)?(?:is|are|means|refers to|is defined as|can be defined as|known as|called|consists of|includes|contains|uses|involves|requires|occurs when|happens when|is characterized by|is determined by|is based on|works by|depends on|serves to|functions to|definition of|the definition of|meaning of|the meaning of|formula for|the formula for|equation for|the equation for|expression for|the expression for|process of|the process of|act of|the act of|study of|the study of|movement of|the movement of|response to|the response to|use of|the use of|function of|the function of|purpose of|the purpose of|role of|the role of|an example of|example of|a type of|type of|for example|such as|including|like|helps|allows|enables|used for|is used for|responsible for|is responsible for)\b',
           caseSensitive: false,
         ).hasMatch(cleaned) ||
         _looksLikeExplanatoryTextShape(cleaned);
@@ -8496,6 +9472,11 @@ class _ContentParser {
     'can be defined as',
     'can be described as',
     'can be understood as',
+    'is described as',
+    'is explained as',
+    'can be explained as',
+    'is best described as',
+    'is often described as',
     'is known as',
     'is called',
     'defines',
@@ -9151,10 +10132,11 @@ class _ContentParser {
       return false;
     }
     return RegExp(
-          r'^(?:where|because|therefore|thus|as a result|to determine|to calculate|substitute|simplify|evaluate|derive|prove|first|second|next|then|finally|it|they|this|these|those|the)\b',
+          r'^(?:where|because|therefore|thus|as a result|in order to|used to|serves to|functions to|which|that|to determine|to calculate|substitute|simplify|evaluate|derive|prove|first|second|next|then|finally|it|they|this|these|those|the)\b',
           caseSensitive: false,
         ).hasMatch(cleaned) ||
-        _looksLikeDefinitionBody(cleaned);
+        _looksLikeDefinitionBody(cleaned) ||
+        _looksLikeExplanatoryTextShape(cleaned);
   }
 
   _FormulaPatternMatch? _extractFormulaPattern(
@@ -10052,6 +11034,26 @@ class _ContentParser {
       }
     }
 
+    final essentiallyIs = RegExp(
+      r'^(.{2,80}?)\s+(?:is|are)\s+(?:essentially|basically|simply)\s+(.+)$',
+      caseSensitive: false,
+    ).firstMatch(stripped);
+    if (essentiallyIs != null) {
+      final term = essentiallyIs.group(1)?.trim() ?? '';
+      final definition = essentiallyIs.group(2)?.trim() ?? '';
+      final relationshipKind = _relationshipKind(stripped);
+      if (_isSafeDefinitionPair(term, definition) &&
+          relationshipKind == 'general_fact' &&
+          _looksLikeDefinitionBody(definition)) {
+        return _DefinitionPatternMatch(
+          term: term,
+          definition: definition,
+          pattern: 'is_essentially',
+          baseConfidence: 0.79,
+        );
+      }
+    }
+
     final reverse = RegExp(
       r'^(?:the\s+)?(?:meaning|definition)\s+of\s+(.{2,80}?)\s+is\s+(.+)$',
       caseSensitive: false,
@@ -10159,6 +11161,43 @@ class _ContentParser {
       }
     }
 
+    final introductory = RegExp(
+      r'^(?:in simple terms|simply put|in other words)\s*,?\s*(.{2,80}?)\s+(means|refers to|is|is defined as|can be defined as|can be described as)\s+(.+)$',
+      caseSensitive: false,
+    ).firstMatch(stripped);
+    if (introductory != null) {
+      final term = introductory.group(1)?.trim() ?? '';
+      final definition = introductory.group(3)?.trim() ?? '';
+      if (_isSafeDefinitionPair(term, definition) &&
+          _looksLikeDefinitionBody(definition)) {
+        return _DefinitionPatternMatch(
+          term: term,
+          definition: definition,
+          pattern: 'intro_phrase',
+          baseConfidence: 0.87,
+          metadata: {'trigger_phrase': introductory.group(2)?.trim()},
+        );
+      }
+    }
+
+    final conceptOf = RegExp(
+      r'^(?:the\s+)?(?:concept|idea|principle|process|method|mechanism|phenomenon)\s+of\s+(.{2,80}?)\s+(?:is|means|refers to|can be defined as|can be described as)\s+(.+)$',
+      caseSensitive: false,
+    ).firstMatch(stripped);
+    if (conceptOf != null) {
+      final term = conceptOf.group(1)?.trim() ?? '';
+      final definition = conceptOf.group(2)?.trim() ?? '';
+      if (_isSafeDefinitionPair(term, definition) &&
+          _looksLikeDefinitionBody(definition)) {
+        return _DefinitionPatternMatch(
+          term: term,
+          definition: definition,
+          pattern: 'concept_of',
+          baseConfidence: 0.88,
+        );
+      }
+    }
+
     final reverseFunction = RegExp(
       r'^(?:the\s+)?(?:function|purpose|role)\s+of\s+(.{2,80}?)\s+is\s+(.+)$',
       caseSensitive: false,
@@ -10191,6 +11230,28 @@ class _ContentParser {
           definition: definition,
           pattern: 'is_phrase',
           baseConfidence: 0.85,
+        );
+      }
+    }
+
+    final isWhenWhere = RegExp(
+      r'^(.{2,80}?)\s+(?:is|are)\s+(when|where)\s+(.+)$',
+      caseSensitive: false,
+    ).firstMatch(stripped);
+    if (isWhenWhere != null) {
+      final term = isWhenWhere.group(1)?.trim() ?? '';
+      final definition =
+          '${isWhenWhere.group(2)?.trim() ?? ''} ${isWhenWhere.group(3)?.trim() ?? ''}'
+              .trim();
+      final relationshipKind = _relationshipKind(stripped);
+      if (_isSafeDefinitionPair(term, definition) &&
+          relationshipKind == 'general_fact' &&
+          _looksLikeDefinitionBody(definition)) {
+        return _DefinitionPatternMatch(
+          term: term,
+          definition: definition,
+          pattern: 'is_when_where',
+          baseConfidence: 0.82,
         );
       }
     }
@@ -10238,7 +11299,7 @@ class _ContentParser {
     }
 
     final genericPhrase = RegExp(
-      r'^(.{2,80}?)\s+(?:has|have|includes|contains|consists of|features|uses)\s+(.+)$',
+      r'^(.{2,80}?)\s+(?:has|have|includes|contains|consists of|features|uses|involves|requires|occurs when|happens when)\s+(.+)$',
       caseSensitive: false,
     ).firstMatch(stripped);
     if (genericPhrase != null) {
@@ -10395,7 +11456,7 @@ class _ContentParser {
       return false;
     }
     final hasSignal = RegExp(
-      r'\b(is|are|has|have|includes|contains|consists of|uses|causes|affects|results in|leads to|is used for|used for|is responsible for|responsible for|functions as|serves as|helps|allows|enables|prevents|improves|connects|stores|carries|transmits|supports|organizes|represents|describes|explains|is characterized by|characterized by|means|refers to|is defined as|can be defined as|can be described as|can be understood as|is known as|is called|stands for|the function of|the purpose of|the role of|the process of|the act of|a type of|a kind of|an example of|first|second|next|then|finally|because|therefore|thus|as a result|due to|to determine|to calculate|substitute|simplify|evaluate|derive|prove|influences|contributes to|produces|creates|focuses on)\b',
+      r'\b(is|are|has|have|includes|contains|consists of|uses|involves|requires|occurs when|happens when|causes|affects|results in|leads to|is used for|used for|is responsible for|responsible for|functions as|serves as|helps|allows|enables|prevents|improves|connects|stores|carries|transmits|supports|organizes|represents|describes|explains|indicates|signifies|is characterized by|characterized by|means|refers to|is defined as|can be defined as|can be described as|can be understood as|is known as|is called|stands for|the function of|the purpose of|the role of|the process of|the act of|a type of|a kind of|an example of|first|second|next|then|finally|because|therefore|thus|as a result|due to|to determine|to calculate|substitute|simplify|evaluate|derive|prove|influences|contributes to|produces|creates|focuses on)\b',
       caseSensitive: false,
     ).hasMatch(text);
     if (!hasSignal) {
@@ -10481,7 +11542,7 @@ class _ContentParser {
       return false;
     }
     if (RegExp(
-      r'\b(is|are|was|were|means|refers to|contains|includes|uses|defined as|causes|results in|leads to|because)\b',
+      r'\b(is|are|was|were|means|refers to|contains|includes|uses|involves|requires|defined as|causes|results in|leads to|because)\b',
       caseSensitive: false,
     ).hasMatch(term)) {
       return false;
@@ -10554,7 +11615,7 @@ class _ContentParser {
       return false;
     }
     return RegExp(
-          r'^(?:it\s+)?(?:is|are|means|refers to|is defined as|can be defined as|known as|called|can be described as|can be understood as|consists of|includes|contains|uses|definition of|the definition of|meaning of|the meaning of|formula for|the formula for|equation for|the equation for|expression for|the expression for|process of|the process of|act of|the act of|study of|the study of|movement of|the movement of|response to|the response to|use of|the use of|function of|the function of|purpose of|the purpose of|role of|the role of|an example of|example of|a type of|type of|a kind of|kind of|characterized by|is characterized by|is composed of|is made up of|used for|is used for|responsible for|is responsible for|serves as|functions as|helps|allows|enables)\b',
+          r'^(?:it\s+)?(?:is|are|means|refers to|is defined as|can be defined as|known as|called|can be described as|can be understood as|consists of|includes|contains|uses|involves|requires|occurs when|happens when|represents|indicates|signifies|is characterized by|is determined by|is based on|works by|depends on|serves to|functions to|definition of|the definition of|meaning of|the meaning of|formula for|the formula for|equation for|the equation for|expression for|the expression for|process of|the process of|act of|the act of|study of|the study of|movement of|the movement of|response to|the response to|use of|the use of|function of|the function of|purpose of|the purpose of|role of|the role of|an example of|example of|a type of|type of|a kind of|kind of|characterized by|is composed of|is made up of|used for|is used for|responsible for|is responsible for|serves as|functions as|helps|allows|enables)\b',
           caseSensitive: false,
         ).hasMatch(cleaned) ||
         _looksLikeExplanatoryTextShape(cleaned);
@@ -10588,7 +11649,7 @@ class _ContentParser {
 
   bool _looksLikeDefinitionLeadOnly(String text) {
     return RegExp(
-      r'^(?:it\s+)?(?:is|are|means|refers to|is defined as|can be defined as|known as|called|can be described as|can be understood as|the function of|the purpose of|the role of)\b',
+      r'^(?:it\s+)?(?:is|are|means|refers to|is defined as|can be defined as|known as|called|can be described as|can be understood as|involves|requires|occurs when|happens when|the function of|the purpose of|the role of)\b',
       caseSensitive: false,
     ).hasMatch(text.trim());
   }
@@ -10690,7 +11751,7 @@ class _ContentParser {
 
   bool _isSequenceLead(String text) {
     return RegExp(
-      r'^(?:first|second|third|next|then|finally|lastly)\b',
+      r'^(?:step\s*\d+|phase\s*\d+|stage\s*\d+|first|second|third|next|then|finally|lastly)\b',
       caseSensitive: false,
     ).hasMatch(text.trim());
   }
@@ -10743,7 +11804,7 @@ class _ContentParser {
   String _leadingConceptPhrase(String text) {
     final normalized = text.trim();
     final triggerMatch = RegExp(
-      r'^(.{2,80}?)\s+(?:is|are|has|have|includes|contains|consists of|causes|affects|results in|leads to|is used for|used for|is responsible for|responsible for|functions as|serves as|helps|allows|enables|prevents|improves|connects|stores|carries|transmits|supports|organizes|represents|describes|explains|is characterized by|characterized by|means|refers to|is defined as|can be defined as|is known as|is called)\b',
+      r'^(.{2,80}?)\s+(?:is|are|has|have|includes|contains|consists of|uses|involves|requires|occurs when|happens when|causes|affects|results in|leads to|is used for|used for|is responsible for|responsible for|functions as|serves as|helps|allows|enables|prevents|improves|connects|stores|carries|transmits|supports|organizes|represents|describes|explains|indicates|signifies|is characterized by|characterized by|means|refers to|is defined as|can be defined as|is known as|is called)\b',
       caseSensitive: false,
     ).firstMatch(normalized);
     if (triggerMatch != null) {
@@ -11165,6 +12226,7 @@ class _SecondaryContentPass {
     }
     return <ParsedContentItem>[
       ..._recoverHeadingOwnedParagraphDefinitions(lines: lines, items: items),
+      ..._recoverHeadingOwnedFormulaBlocks(lines: lines, items: items),
       ..._recoverSequenceGroups(lines: lines, items: items),
     ];
   }
@@ -11208,9 +12270,9 @@ class _SecondaryContentPass {
           ? linePositionByIndex[headings[headingIndex + 1].sourceIndex] ??
                 lines.length
           : lines.length;
-      var paragraphRecovered = false;
+      var recoveredParagraphCount = 0;
       var cursor = startPosition + 1;
-      while (cursor < nextHeadingStart && !paragraphRecovered) {
+      while (cursor < nextHeadingStart && recoveredParagraphCount < 2) {
         while (cursor < nextHeadingStart && lines[cursor].isBlank) {
           cursor++;
         }
@@ -11308,10 +12370,11 @@ class _SecondaryContentPass {
                 'subject_domain': parser._subjectDomainForText(
                   '$headingTitle $paragraphText',
                 ),
+                'secondary_recovery_kind': 'heading_owned_paragraph',
               },
             ),
           );
-          paragraphRecovered = true;
+          recoveredParagraphCount += 1;
         }
       }
     }
@@ -11367,10 +12430,48 @@ class _SecondaryContentPass {
         .where((value) => value.trim().isNotEmpty)
         .length;
     final ownerScore = _averageOwnerScore(paragraphItems, heading: heading);
-    return ownerScore >= 0.58 &&
+    final implicitDefinitionSignal = _looksLikeImplicitDefinitionParagraph(
+      headingTitle: heading.title,
+      paragraphText: paragraphText,
+    );
+    return ownerScore >= 0.56 &&
         (parser._looksLikeDefinitionBody(paragraphText) ||
             relationshipKind != 'general_fact' ||
+            implicitDefinitionSignal ||
             wordCount >= 10);
+  }
+
+  bool _looksLikeImplicitDefinitionParagraph({
+    required String headingTitle,
+    required String paragraphText,
+  }) {
+    final normalizedHeading = headingTitle.trim().toLowerCase();
+    final normalizedText = paragraphText.trim().toLowerCase();
+    if (normalizedHeading.isEmpty || normalizedText.length < 18) {
+      return false;
+    }
+    final headingTokens = normalizedHeading
+        .split(RegExp(r'[^a-z0-9]+'))
+        .where((token) => token.length >= 4)
+        .toSet();
+    final mentionsHeading = headingTokens.isNotEmpty &&
+        headingTokens.any((token) => normalizedText.contains(token));
+    final explanatorySignalCount = RegExp(
+      r'\b(?:involves|requires|consists of|works by|occurs when|happens when|used to|serves to|functions to|helps|allows|enables|is responsible for|is characterized by|defined by|determined by|based on)\b',
+      caseSensitive: false,
+    ).allMatches(normalizedText).length;
+    final clauseSignalCount = RegExp(
+      r'[,:;]|\b(?:because|therefore|thus|which|that|when|where|while)\b',
+      caseSensitive: false,
+    ).allMatches(normalizedText).length;
+    final wordCount = normalizedText
+        .split(RegExp(r'\s+'))
+        .where((value) => value.trim().isNotEmpty)
+        .length;
+    return (mentionsHeading || normalizedText.startsWith('it ')) &&
+        explanatorySignalCount > 0 &&
+        clauseSignalCount > 0 &&
+        wordCount >= 8;
   }
 
   double _paragraphRecoveryConfidence({
@@ -11420,6 +12521,126 @@ class _SecondaryContentPass {
     }
     final total = scores.fold<double>(0.0, (sum, score) => sum + score);
     return (total / scores.length).clamp(0.0, 1.0);
+  }
+
+  List<ParsedContentItem> _recoverHeadingOwnedFormulaBlocks({
+    required List<_NormalizedLine> lines,
+    required List<ParsedContentItem> items,
+  }) {
+    final parser = const _ContentParser();
+    final headings = items
+        .where((item) => item.type == ParsedContentType.groupedHeading)
+        .toList(growable: false)
+      ..sort((left, right) => left.sourceIndex.compareTo(right.sourceIndex));
+    if (headings.isEmpty) {
+      return const <ParsedContentItem>[];
+    }
+
+    final linePositionByIndex = <int, int>{
+      for (var index = 0; index < lines.length; index++)
+        lines[index].index: index,
+    };
+
+    final recovered = <ParsedContentItem>[];
+    for (var headingIndex = 0; headingIndex < headings.length; headingIndex++) {
+      final heading = headings[headingIndex];
+      final headingTitle = heading.title.trim();
+      if (!parser._looksLikeStandaloneConcept(headingTitle) &&
+          !parser._looksLikeStandaloneHeading(headingTitle)) {
+        continue;
+      }
+
+      final startPosition = linePositionByIndex[heading.sourceIndex];
+      if (startPosition == null) {
+        continue;
+      }
+
+      final nextHeadingStart = headingIndex + 1 < headings.length
+          ? linePositionByIndex[headings[headingIndex + 1].sourceIndex] ??
+                lines.length
+          : lines.length;
+
+      final alreadyRecoveredNearby = items.any((item) {
+        if (item.sourceIndex <= heading.sourceIndex ||
+            item.sourceIndex - heading.sourceIndex > 8) {
+          return false;
+        }
+        final relationshipKind =
+            '${item.metadata['relationship_kind'] ?? ''}'.trim();
+        return relationshipKind == 'formula_explanation' ||
+            item.metadata['formula_expression'] != null ||
+            item.metadata['variable_meaning'] == true;
+      });
+      if (alreadyRecoveredNearby) {
+        continue;
+      }
+
+      var scannedNonBlank = 0;
+      for (var cursor = startPosition + 1; cursor < nextHeadingStart; cursor++) {
+        final candidate = lines[cursor];
+        if (candidate.isBlank) {
+          continue;
+        }
+
+        scannedNonBlank += 1;
+        if (scannedNonBlank > 10) {
+          break;
+        }
+
+        final nextMeaningful = parser._nextMeaningfulLine(lines, cursor + 1);
+        if (parser._isHeadingCandidate(candidate.text, nextMeaningful)) {
+          break;
+        }
+
+        final formulaLike =
+            parser._extractFormulaPattern(
+              candidate.text,
+              fallbackConcept: headingTitle,
+            ) !=
+            null;
+        final variableLike =
+            parser._extractVariableMeaningMatches(candidate.text).isNotEmpty;
+        final equationLike = parser._looksLikeFormulaExpression(candidate.text);
+        if (!formulaLike && !variableLike && !equationLike) {
+          continue;
+        }
+
+        final outcome = parser._parseAcademicBlock(
+          lines: lines,
+          lineListIndex: cursor,
+          currentHeading: headingTitle,
+          currentGroupId: heading.groupId,
+        );
+        if (outcome == null || outcome.items.isEmpty) {
+          continue;
+        }
+
+        recovered.addAll(
+          outcome.items.map(
+            (item) => item.copyWith(
+              id: 'secondary-formula-${item.id}',
+              confidence: math.max(item.confidence, 0.76),
+              metadata: <String, Object?>{
+                ...item.metadata,
+                'secondary_pass': true,
+                'secondary_recovery_kind': 'heading_formula_block',
+                'heading': headingTitle,
+                'heading_title': headingTitle,
+                if (heading.metadata['parent_heading'] != null)
+                  'parent_heading': heading.metadata['parent_heading'],
+                if (heading.metadata['heading_level'] != null)
+                  'heading_level': heading.metadata['heading_level'],
+                if (heading.metadata['heading_strength'] != null)
+                  'heading_strength': heading.metadata['heading_strength'],
+              },
+            ),
+          ),
+        );
+        break;
+      }
+    }
+
+    return recovered;
   }
 
   List<ParsedContentItem> _recoverSequenceGroups({
@@ -11826,6 +13047,40 @@ class _PhraseVariationLayer {
   }
 }
 
+class _FalseVariant {
+  const _FalseVariant({
+    required this.statement,
+    required this.transformation,
+    this.subjectSafe = true,
+  });
+
+  final String statement;
+  final String transformation;
+  final bool subjectSafe;
+}
+
+class _FalseStatementAssessment {
+  const _FalseStatementAssessment({
+    required this.isValid,
+    required this.qualityScore,
+    required this.overlapScore,
+    required this.changedTokenCount,
+    required this.isNatural,
+    required this.isAmbiguous,
+    required this.subjectSafe,
+    required this.rejectionReason,
+  });
+
+  final bool isValid;
+  final double qualityScore;
+  final double overlapScore;
+  final int changedTokenCount;
+  final bool isNatural;
+  final bool isAmbiguous;
+  final bool subjectSafe;
+  final String rejectionReason;
+}
+
 class _DistractorBuilder {
   _DistractorBuilder({
     required List<ParsedContentItem> items,
@@ -11973,33 +13228,136 @@ class _DistractorBuilder {
     );
   }
 
-  String? safeFalseDefinition({
+  _FalseVariant? safeFalseDefinitionVariant({
     required ParsedContentItem source,
     required TopicGroup? group,
   }) {
-    final definitions = _collect(
+    if (_isExactSubjectSource(source)) {
+      return null;
+    }
+    final sourceDefinition =
+        ((source.metadata['definition'] as String?) ?? source.content).trim();
+    var definitions = _collect(
       source: source,
       group: group,
       selector: (item) =>
           ((item.metadata['definition'] as String?) ?? item.content).trim(),
       sameCategoryOnly: true,
     );
-    return definitions.cast<String?>().firstWhere(
-      (value) => value != null && value.trim().isNotEmpty,
-      orElse: () => null,
-    );
+    if (definitions.isEmpty) {
+      definitions = _collectFallback(
+        source: source,
+        selector: (item) =>
+            ((item.metadata['definition'] as String?) ?? item.content).trim(),
+        requireSameParsedType: true,
+      );
+    }
+    for (final definition in definitions) {
+      final candidate = definition.trim();
+      if (candidate.isEmpty) {
+        continue;
+      }
+      if (_isTooSimilar(sourceDefinition, candidate)) {
+        continue;
+      }
+      if (candidate.split(RegExp(r'\s+')).length < 2) {
+        continue;
+      }
+      return _FalseVariant(
+        statement: candidate,
+        transformation: 'definition_swap',
+      );
+    }
+    return null;
   }
 
-  String? safeFalseStatement({
+  String? safeFalseDefinition({
+    required ParsedContentItem source,
+    required TopicGroup? group,
+  }) => safeFalseDefinitionVariant(source: source, group: group)?.statement;
+
+  _FalseVariant? safeFalseStatementVariant({
     required ParsedContentItem source,
     required TopicGroup? group,
   }) {
-    final subject =
-        ((source.metadata['primary_term'] as String?) ?? source.title).trim();
-    if (subject.isEmpty) {
+    final sourceStatement = source.displayContent.trim();
+    if (sourceStatement.length < 12) {
       return null;
     }
-    final replacements = _collect(
+
+    final relationshipKind =
+        ((source.metadata['relationship_kind'] as String?) ?? 'general_fact')
+            .trim();
+    var sourceTerm =
+        ((source.metadata['primary_term'] as String?) ?? source.title).trim();
+    if (sourceTerm.isEmpty || sourceTerm.split(RegExp(r'\s+')).length > 8) {
+      final inferredSubject = RegExp(
+        r'^(.{2,80}?)\s+(?:is|are|has|have|includes|contains|consists of|causes|affects|results in|leads to|is used for|is responsible for|functions as|serves as|helps|allows|prevents|improves)\b',
+        caseSensitive: false,
+      ).firstMatch(sourceStatement);
+      final inferred = (inferredSubject?.group(1) ?? '').trim();
+      if (inferred.isNotEmpty) {
+        sourceTerm = inferred;
+      }
+    }
+    if (sourceTerm.isEmpty) {
+      sourceTerm = sourceStatement.split(RegExp(r'\s+')).firstOrNull() ?? '';
+    }
+    final sourceIsSubjectSensitive = _isExactSubjectSource(source);
+
+    if (relationshipKind == 'compare_contrast') {
+      final left = ((source.metadata['left'] as String?) ?? '').trim();
+      final right = ((source.metadata['right'] as String?) ?? '').trim();
+      var replacements = _collect(
+        source: source,
+        group: group,
+        selector: (item) =>
+            ((item.metadata['term'] as String?) ?? item.title).trim(),
+        sameCategoryOnly: false,
+      );
+      if (replacements.isEmpty) {
+        replacements = _collectFallback(
+          source: source,
+          selector: (item) =>
+              ((item.metadata['term'] as String?) ?? item.title).trim(),
+        );
+      }
+      for (final replacement in replacements) {
+        if (replacement.trim().isEmpty) {
+          continue;
+        }
+        if (left.isNotEmpty &&
+            replacement.toLowerCase() != left.toLowerCase() &&
+            replacement.toLowerCase() != right.toLowerCase()) {
+          final swappedRight = _replaceWholeWord(
+            sourceStatement,
+            right,
+            replacement,
+          );
+          if (swappedRight != null &&
+              !_isTooSimilar(sourceStatement, swappedRight)) {
+            return _FalseVariant(
+              statement: swappedRight,
+              transformation: 'compare_term_swap',
+              subjectSafe: !sourceIsSubjectSensitive,
+            );
+          }
+        }
+      }
+    }
+
+    if (!sourceIsSubjectSensitive) {
+      final numericShift = _numericShiftStatement(sourceStatement);
+      if (numericShift != null &&
+          !_isTooSimilar(sourceStatement, numericShift)) {
+        return _FalseVariant(
+          statement: numericShift,
+          transformation: 'numeric_detail_shift',
+        );
+      }
+    }
+
+    var replacements = _collect(
       source: source,
       group: group,
       selector: (item) =>
@@ -12009,14 +13367,120 @@ class _DistractorBuilder {
               .trim(),
       sameCategoryOnly: false,
     );
-    for (final replacement in replacements) {
-      final expression = RegExp(
-        '\\b${RegExp.escape(subject)}\\b',
-        caseSensitive: false,
+    if (replacements.isEmpty) {
+      replacements = _collectFallback(
+        source: source,
+        selector: (item) =>
+            ((item.metadata['term'] as String?) ??
+                    item.title.split(RegExp(r'\s+')).firstOrNull() ??
+                    item.title)
+                .trim(),
       );
-      if (expression.hasMatch(source.displayContent)) {
-        return source.displayContent.replaceFirst(expression, replacement);
+    }
+    if (sourceTerm.isNotEmpty) {
+      for (final replacement in replacements) {
+        final swapped = _replaceWholeWord(
+          sourceStatement,
+          sourceTerm,
+          replacement,
+        );
+        if (swapped == null) {
+          continue;
+        }
+        if (_isTooSimilar(sourceStatement, swapped)) {
+          continue;
+        }
+        return _FalseVariant(
+          statement: swapped,
+          transformation: relationshipKind == 'cause_effect'
+              ? 'cause_effect_subject_swap'
+              : relationshipKind == 'function_purpose'
+              ? 'function_purpose_subject_swap'
+              : 'statement_subject_swap',
+          subjectSafe: !sourceIsSubjectSensitive,
+        );
       }
+    }
+
+    var siblingStatements = _collect(
+      source: source,
+      group: group,
+      selector: (item) => item.displayContent.trim(),
+      sameCategoryOnly: true,
+    );
+    if (siblingStatements.isEmpty) {
+      siblingStatements = _collectFallback(
+        source: source,
+        selector: (item) => item.displayContent.trim(),
+        requireSameParsedType: true,
+      );
+    }
+    for (final sibling in siblingStatements) {
+      if (sibling.trim().isEmpty || _isTooSimilar(sourceStatement, sibling)) {
+        continue;
+      }
+      if (sourceTerm.isEmpty) {
+        continue;
+      }
+      final siblingTermMatch = RegExp(
+        r'^(.{2,80}?)\s+(?:is|are|has|have|includes|contains|consists of|causes|affects|results in|leads to|is used for|is responsible for|functions as|serves as|helps|allows|prevents|improves)\b',
+        caseSensitive: false,
+      ).firstMatch(sibling);
+      final siblingTerm = (siblingTermMatch?.group(1) ?? '').trim();
+      final grafted = siblingTerm.isEmpty
+          ? null
+          : _replaceWholeWord(sibling, siblingTerm, sourceTerm);
+      final candidate = (grafted ?? sibling).trim();
+      if (candidate.isEmpty || _isTooSimilar(sourceStatement, candidate)) {
+        continue;
+      }
+      return _FalseVariant(
+        statement: candidate,
+        transformation: 'predicate_swap',
+        subjectSafe: !sourceIsSubjectSensitive,
+      );
+    }
+
+    return null;
+  }
+
+  String? safeFalseStatement({
+    required ParsedContentItem source,
+    required TopicGroup? group,
+  }) => safeFalseStatementVariant(source: source, group: group)?.statement;
+
+  _FalseVariant? safeFalseConceptVariant({
+    required ParsedContentItem source,
+    required TopicGroup? group,
+  }) {
+    final sourceConcept =
+        ((source.metadata['concept'] as String?) ?? source.title).trim();
+    var concepts = _collect(
+      source: source,
+      group: group,
+      selector: (item) =>
+          ((item.metadata['concept'] as String?) ?? item.title).trim(),
+      sameCategoryOnly: false,
+    );
+    if (concepts.isEmpty) {
+      concepts = _collectFallback(
+        source: source,
+        selector: (item) =>
+            ((item.metadata['concept'] as String?) ?? item.title).trim(),
+      );
+    }
+    for (final concept in concepts) {
+      final candidate = concept.trim();
+      if (candidate.isEmpty) {
+        continue;
+      }
+      if (_isTooSimilar(sourceConcept, candidate)) {
+        continue;
+      }
+      return _FalseVariant(
+        statement: candidate,
+        transformation: 'concept_swap',
+      );
     }
     return null;
   }
@@ -12024,21 +13488,9 @@ class _DistractorBuilder {
   String? safeFalseConcept({
     required ParsedContentItem source,
     required TopicGroup? group,
-  }) {
-    final concepts = _collect(
-      source: source,
-      group: group,
-      selector: (item) =>
-          ((item.metadata['concept'] as String?) ?? item.title).trim(),
-      sameCategoryOnly: false,
-    );
-    return concepts.cast<String?>().firstWhere(
-      (value) => value != null && value.trim().isNotEmpty,
-      orElse: () => null,
-    );
-  }
+  }) => safeFalseConceptVariant(source: source, group: group)?.statement;
 
-  String? safeFalseGroupTitle({
+  _FalseVariant? safeFalseGroupTitleVariant({
     required ParsedContentItem source,
     required TopicGroup? group,
   }) {
@@ -12052,10 +13504,71 @@ class _DistractorBuilder {
         .where((value) => value.toLowerCase() != sourceHeading.toLowerCase())
         .toSet()
         .toList(growable: false);
-    return candidates.cast<String?>().firstWhere(
-      (value) => value != null && value.trim().isNotEmpty,
-      orElse: () => null,
+    for (final title in candidates) {
+      final candidate = title.trim();
+      if (candidate.isEmpty) {
+        continue;
+      }
+      return _FalseVariant(
+        statement: candidate,
+        transformation: 'group_membership_swap',
+      );
+    }
+    return null;
+  }
+
+  String? safeFalseGroupTitle({
+    required ParsedContentItem source,
+    required TopicGroup? group,
+  }) => safeFalseGroupTitleVariant(source: source, group: group)?.statement;
+
+  String? _replaceWholeWord(String input, String from, String to) {
+    final source = from.trim();
+    final replacement = to.trim();
+    if (source.isEmpty || replacement.isEmpty) {
+      return null;
+    }
+    if (source.toLowerCase() == replacement.toLowerCase()) {
+      return null;
+    }
+    final expression = RegExp(
+      '\\b${RegExp.escape(source)}\\b',
+      caseSensitive: false,
     );
+    if (!expression.hasMatch(input)) {
+      return null;
+    }
+    final result = input.replaceFirst(expression, replacement).trim();
+    if (result.isEmpty || result.toLowerCase() == input.trim().toLowerCase()) {
+      return null;
+    }
+    return result;
+  }
+
+  String? _numericShiftStatement(String statement) {
+    final normalized = statement.trim();
+    if (normalized.isEmpty || _looksLikeCanonicalFormulaShape(normalized)) {
+      return null;
+    }
+    final numberPattern = RegExp(r'\\b\\d+(?:\\.\\d+)?\\b');
+    final match = numberPattern.firstMatch(normalized);
+    if (match == null) {
+      return null;
+    }
+    final rawNumber = match.group(0) ?? '';
+    final parsed = double.tryParse(rawNumber);
+    if (parsed == null) {
+      return null;
+    }
+    final shifted = parsed >= 0 ? parsed + 1 : parsed - 1;
+    final replacement = rawNumber.contains('.')
+        ? shifted.toStringAsFixed(1)
+        : shifted.toInt().toString();
+    final changed = normalized.replaceFirst(numberPattern, replacement).trim();
+    if (changed.isEmpty || changed.toLowerCase() == normalized.toLowerCase()) {
+      return null;
+    }
+    return changed;
   }
 
   List<String> _collect({
@@ -12109,6 +13622,79 @@ class _DistractorBuilder {
         values.add(value);
       }
     }
+    return values;
+  }
+
+  List<String> _collectFallback({
+    required ParsedContentItem source,
+    required String Function(ParsedContentItem item) selector,
+    bool requireSameParsedType = false,
+    String? relationshipKind,
+  }) {
+    final sourceRecordType = '${source.metadata['record_type'] ?? ''}'.trim();
+    final sourceDomain = '${source.metadata['subject_domain'] ?? ''}'.trim();
+    final values = <String>[];
+    final seen = <String>{};
+
+    final ranked = _items
+        .where((candidate) {
+          if (candidate.id == source.id || candidate.confidence < 0.62) {
+            return false;
+          }
+          if (requireSameParsedType && candidate.type != source.type) {
+            return false;
+          }
+          final candidateRecordType =
+              '${candidate.metadata['record_type'] ?? ''}'.trim();
+          if (sourceRecordType.isNotEmpty &&
+              candidateRecordType.isNotEmpty &&
+              sourceRecordType != candidateRecordType) {
+            return false;
+          }
+          final candidateDomain =
+              '${candidate.metadata['subject_domain'] ?? ''}'.trim();
+          if (sourceDomain.isNotEmpty &&
+              sourceDomain != 'general' &&
+              candidateDomain.isNotEmpty &&
+              candidateDomain != sourceDomain) {
+            return false;
+          }
+          if (relationshipKind != null && relationshipKind.isNotEmpty) {
+            final candidateRelationship =
+                '${candidate.metadata['relationship_kind'] ?? ''}'.trim();
+            if (candidateRelationship.isNotEmpty &&
+                candidateRelationship != relationshipKind) {
+              return false;
+            }
+          }
+          return true;
+        })
+        .toList(growable: false)
+      ..sort((left, right) {
+        final distanceLeft = (left.sourceIndex - source.sourceIndex).abs();
+        final distanceRight = (right.sourceIndex - source.sourceIndex).abs();
+        final byDistance = distanceLeft.compareTo(distanceRight);
+        if (byDistance != 0) {
+          return byDistance;
+        }
+        return right.confidence.compareTo(left.confidence);
+      });
+
+    for (final candidate in ranked) {
+      final value = selector(candidate).trim();
+      if (value.isEmpty) {
+        continue;
+      }
+      final normalized = value.toLowerCase();
+      if (!seen.add(normalized)) {
+        continue;
+      }
+      values.add(value);
+      if (values.length >= 8) {
+        break;
+      }
+    }
+
     return values;
   }
 
@@ -12490,6 +14076,74 @@ class _QuizValidator {
     if (quizType == QuizType.trueFalse &&
         candidate.traceability.confidenceScore < 0.46) {
       errors.add('This quiz type needs higher-confidence source content.');
+    }
+    if (quizType == QuizType.trueFalse) {
+      final answerLabel =
+          (candidate.correctIndex >= 0 &&
+              candidate.correctIndex < candidate.options.length)
+          ? candidate.options[candidate.correctIndex].trim().toLowerCase()
+          : '';
+      final polarity = '${candidate.metadata['true_false_polarity'] ?? ''}'
+          .trim()
+          .toLowerCase();
+      final statement = _trueFalseStatementText(candidate.question);
+      if (statement.length < 10) {
+        errors.add('True/False statements must be clear and complete.');
+      }
+      if (polarity == 'true' && answerLabel != 'true') {
+        errors.add('True/False item is mislabeled for a true statement.');
+      }
+      if (polarity == 'false' && answerLabel != 'false') {
+        errors.add('True/False item is mislabeled for a false statement.');
+      }
+      if (answerLabel == 'false') {
+        final transformation =
+            '${candidate.metadata['false_transformation'] ?? ''}'.trim();
+        final falseQualityScore = _safeNumericValue(
+          candidate.metadata['false_quality_score'],
+        );
+        final falseOverlapScore = _safeNumericValue(
+          candidate.metadata['false_source_overlap_score'],
+        );
+        final changedTokenCount =
+            (candidate.metadata['false_changed_token_count'] as num?)
+                ?.toInt() ??
+            0;
+        final falseNatural = candidate.metadata['false_natural'] == true;
+        final falseAmbiguous = candidate.metadata['false_ambiguous'] == true;
+        final falseSubjectSafe =
+            candidate.metadata['false_subject_safe'] != false;
+
+        if (transformation.isEmpty) {
+          errors.add(
+            'False True/False items must use a recorded safe transformation.',
+          );
+        }
+        if (falseQualityScore < 0.58) {
+          errors.add('False True/False statement quality is too weak.');
+        }
+        if (falseOverlapScore < 0.34) {
+          errors.add(
+            'False True/False statement drifted away from source topic.',
+          );
+        }
+        if (changedTokenCount < 1) {
+          errors.add(
+            'False True/False statement does not differ from the source.',
+          );
+        }
+        if (!falseNatural) {
+          errors.add('False True/False statement is unnatural.');
+        }
+        if (falseAmbiguous) {
+          errors.add('False True/False statement is ambiguous.');
+        }
+        if (!falseSubjectSafe) {
+          errors.add(
+            'False True/False statement is unsafe for subject precision.',
+          );
+        }
+      }
     }
     if (candidate.question.contains('null')) {
       errors.add('Quiz item contains malformed generated text.');
@@ -12922,6 +14576,12 @@ class _QuizValidator {
         .replaceAll(RegExp(r'[^a-z0-9=+\-*/^ ]'), ' ')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
+  }
+
+  String _trueFalseStatementText(String question) {
+    final normalized = question.trim();
+    final prefix = RegExp(r'^true\s*or\s*false\s*:\s*', caseSensitive: false);
+    return normalized.replaceFirst(prefix, '').trim();
   }
 }
 

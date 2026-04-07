@@ -8,6 +8,7 @@ import '../../../../core/models/models.dart';
 import '../../../../core/repositories/local_first_repository.dart';
 import '../../../../core/theme/layout_tokens.dart';
 import '../../../../core/widgets/app_surfaces.dart';
+import '../../../../core/widgets/inline_banner_ad_slot.dart';
 import '../../../../core/widgets/modern_toast.dart';
 
 class NotesReviewScreen extends StatelessWidget {
@@ -432,13 +433,60 @@ class _NotesScreenState extends State<NotesScreen> {
     if (id == null) {
       return;
     }
-    await _repository.deleteNote(id);
-    _pinnedIds.remove(id);
-    await _persistPinnedIds();
-    if (_editingNoteId == id) {
-      _cancelEditing();
+
+    final previousNotes = List<NoteModel>.from(_notes, growable: false);
+    final previousPinnedIds = Set<int>.from(_pinnedIds);
+    final previousSelectedNoteIds = Set<int>.from(_selectedNoteIds);
+    final wasEditingDeletedNote = _editingNoteId == id;
+
+    if (mounted) {
+      setState(() {
+        _notes.removeWhere((entry) => entry.id == id);
+        _pinnedIds.remove(id);
+        _selectedNoteIds.remove(id);
+        if (wasEditingDeletedNote) {
+          _editingNoteId = null;
+          _saveErrorMessage = null;
+          _titleController.clear();
+          _contentController.clear();
+        }
+        _recomputeVisibleNotes();
+      });
     }
-    await _loadNotes();
+
+    if (wasEditingDeletedNote) {
+      unawaited(_clearDraft());
+    }
+
+    await _persistPinnedIds();
+
+    try {
+      await _repository.deleteNote(id);
+    } catch (_) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _notes
+          ..clear()
+          ..addAll(previousNotes);
+        _pinnedIds
+          ..clear()
+          ..addAll(previousPinnedIds);
+        _selectedNoteIds
+          ..clear()
+          ..addAll(previousSelectedNoteIds);
+        _recomputeVisibleNotes();
+      });
+      ModernToast.show(
+        context,
+        message: 'Could not delete note right now. Please try again.',
+        type: ToastType.error,
+      );
+      return;
+    }
+
+    unawaited(_loadNotes());
     if (!mounted) {
       return;
     }
@@ -1132,6 +1180,9 @@ class _NotesScreenState extends State<NotesScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        const InlineBannerAdSlot(
+                          placement: BannerAdPlacement.notesTop,
+                        ),
                         AppSectionHeader(
                           eyebrow: 'Notes',
                           title: 'Capture and revise quickly',
@@ -1686,16 +1737,25 @@ class _NoteMetaChip extends StatelessWidget {
           color: theme.colorScheme.outlineVariant.withValues(alpha: 0.8),
         ),
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           Icon(icon, size: 14, color: theme.colorScheme.primary),
-          const SizedBox(width: 6),
-          Text(
-            label,
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-              fontWeight: FontWeight.w600,
+          ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: MediaQuery.sizeOf(context).width * 0.52,
+            ),
+            child: Text(
+              label,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              softWrap: true,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ),
         ],

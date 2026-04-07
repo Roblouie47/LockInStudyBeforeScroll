@@ -79,6 +79,21 @@ void main() {
       );
     });
 
+    test('deduplicates equivalent questions before preparing queue', () {
+      final questions = [
+        buildQuestion(id: 1, question: 'What is ATP?'),
+        buildQuestion(id: 2, question: 'What is ATP?'),
+      ];
+
+      final prepared = QuizSessionService.prepareChallengeQuestions(
+        questions: questions,
+        practiceMode: true,
+        shuffleQuestions: false,
+      );
+
+      expect(prepared, hasLength(1));
+    });
+
     test('respects exact per-type practice counts', () {
       final questions = [
         buildQuestion(
@@ -120,11 +135,15 @@ void main() {
 
       expect(prepared, hasLength(3));
       expect(
-        prepared.where((question) => inferQuizType(question) == QuizType.identification),
+        prepared.where(
+          (question) => inferQuizType(question) == QuizType.identification,
+        ),
         hasLength(2),
       );
       expect(
-        prepared.where((question) => inferQuizType(question) == QuizType.trueFalse),
+        prepared.where(
+          (question) => inferQuizType(question) == QuizType.trueFalse,
+        ),
         hasLength(1),
       );
     });
@@ -158,7 +177,10 @@ void main() {
         random: math.Random(9),
       );
 
-      expect(first.map((question) => question.id).toList(), isNot(equals(second.map((question) => question.id).toList())));
+      expect(
+        first.map((question) => question.id).toList(),
+        isNot(equals(second.map((question) => question.id).toList())),
+      );
     });
   });
 
@@ -269,9 +291,7 @@ void main() {
 
   group('Practice progress helpers', () {
     test('keep wrong-attempt history even after a later correct retry', () {
-      var progress = QuizSessionService.recordPracticeAttempt(
-        isCorrect: false,
-      );
+      var progress = QuizSessionService.recordPracticeAttempt(isCorrect: false);
       progress = QuizSessionService.recordPracticeAttempt(
         previous: progress,
         isCorrect: true,
@@ -284,62 +304,100 @@ void main() {
       expect(progress.wasRetried, isTrue);
     });
 
-    test('continue picks only unanswered items and retry picks only wrong items', () {
-      final q1 = buildQuestion(id: 1, question: 'Question 1');
-      final q2 = buildQuestion(id: 2, question: 'Question 2');
-      final q3 = buildQuestion(id: 3, question: 'Question 3');
-      final sessionQuestions = [q1, q2, q3];
+    test(
+      'continue picks only unanswered items and retry picks only wrong items',
+      () {
+        final q1 = buildQuestion(id: 1, question: 'Question 1');
+        final q2 = buildQuestion(id: 2, question: 'Question 2');
+        final q3 = buildQuestion(id: 3, question: 'Question 3');
+        final sessionQuestions = [q1, q2, q3];
 
-      final progress = <int, PracticeQuizQuestionProgress>{
-        1: QuizSessionService.recordPracticeAttempt(isCorrect: true),
-        2: QuizSessionService.recordPracticeAttempt(isCorrect: false),
+        final q1Key = QuizSessionService.sessionQuestionKey(q1);
+        final q2Key = QuizSessionService.sessionQuestionKey(q2);
+
+        final progress = <String, PracticeQuizQuestionProgress>{
+          q1Key: QuizSessionService.recordPracticeAttempt(isCorrect: true),
+          q2Key: QuizSessionService.recordPracticeAttempt(isCorrect: false),
+        };
+
+        final unanswered =
+            QuizSessionService.preparePracticeContinuationQuestions(
+              sessionQuestions: sessionQuestions,
+              progressByQuestionKey: progress,
+              questionKeyFor: QuizSessionService.sessionQuestionKey,
+              retryWrongOnly: false,
+              shuffleQuestions: false,
+            );
+        final wrongOnly =
+            QuizSessionService.preparePracticeContinuationQuestions(
+              sessionQuestions: sessionQuestions,
+              progressByQuestionKey: progress,
+              questionKeyFor: QuizSessionService.sessionQuestionKey,
+              retryWrongOnly: true,
+              shuffleQuestions: false,
+            );
+
+        expect(unanswered.map((question) => question.id), orderedEquals([3]));
+        expect(wrongOnly.map((question) => question.id), orderedEquals([2]));
+      },
+    );
+
+    test(
+      'summarizes first-try correct answers and wrong attempts separately',
+      () {
+        final questions = [
+          buildQuestion(id: 1, question: 'Question 1'),
+          buildQuestion(id: 2, question: 'Question 2'),
+          buildQuestion(id: 3, question: 'Question 3'),
+        ];
+        final progress = <String, PracticeQuizQuestionProgress>{
+          QuizSessionService.sessionQuestionKey(questions[0]):
+              QuizSessionService.recordPracticeAttempt(isCorrect: true),
+          QuizSessionService.sessionQuestionKey(
+            questions[1],
+          ): QuizSessionService.recordPracticeAttempt(
+            isCorrect: false,
+          ).recordAttempt(true),
+        };
+
+        final summary = QuizSessionService.summarizePracticeProgress(
+          sessionQuestions: questions,
+          progressByQuestionKey: progress,
+          questionKeyFor: QuizSessionService.sessionQuestionKey,
+          quizTypeFor: (_) => QuizType.multipleChoice,
+        );
+
+        expect(summary.totalItems, 3);
+        expect(summary.answeredItems, 2);
+        expect(summary.completedItems, 2);
+        expect(summary.firstTryCorrect, 1);
+        expect(summary.wrongAttempts, 1);
+        expect(summary.pendingWrongItems, 0);
+        expect(summary.remainingUnansweredItems, 1);
+      },
+    );
+
+    test('continuation ignores duplicate equivalents in session queue', () {
+      final q1 = buildQuestion(id: 1, question: 'Question 1');
+      final q1Duplicate = buildQuestion(id: 2, question: 'Question 1');
+      final q2 = buildQuestion(id: 3, question: 'Question 2');
+      final sessionQuestions = [q1, q1Duplicate, q2];
+
+      final progress = <String, PracticeQuizQuestionProgress>{
+        QuizSessionService.sessionQuestionKey(q1):
+            QuizSessionService.recordPracticeAttempt(isCorrect: true),
       };
 
-      final unanswered = QuizSessionService.preparePracticeContinuationQuestions(
-        sessionQuestions: sessionQuestions,
-        progressByQuestionKey: progress,
-        questionKeyFor: (question) => question.id!,
-        retryWrongOnly: false,
-        shuffleQuestions: false,
-      );
-      final wrongOnly = QuizSessionService.preparePracticeContinuationQuestions(
-        sessionQuestions: sessionQuestions,
-        progressByQuestionKey: progress,
-        questionKeyFor: (question) => question.id!,
-        retryWrongOnly: true,
-        shuffleQuestions: false,
-      );
+      final unanswered =
+          QuizSessionService.preparePracticeContinuationQuestions(
+            sessionQuestions: sessionQuestions,
+            progressByQuestionKey: progress,
+            questionKeyFor: QuizSessionService.sessionQuestionKey,
+            retryWrongOnly: false,
+            shuffleQuestions: false,
+          );
 
       expect(unanswered.map((question) => question.id), orderedEquals([3]));
-      expect(wrongOnly.map((question) => question.id), orderedEquals([2]));
-    });
-
-    test('summarizes first-try correct answers and wrong attempts separately', () {
-      final questions = [
-        buildQuestion(id: 1, question: 'Question 1'),
-        buildQuestion(id: 2, question: 'Question 2'),
-        buildQuestion(id: 3, question: 'Question 3'),
-      ];
-      final progress = <int, PracticeQuizQuestionProgress>{
-        1: QuizSessionService.recordPracticeAttempt(isCorrect: true),
-        2: QuizSessionService.recordPracticeAttempt(isCorrect: false)
-            .recordAttempt(true),
-      };
-
-      final summary = QuizSessionService.summarizePracticeProgress(
-        sessionQuestions: questions,
-        progressByQuestionKey: progress,
-        questionKeyFor: (question) => question.id!,
-        quizTypeFor: (_) => QuizType.multipleChoice,
-      );
-
-      expect(summary.totalItems, 3);
-      expect(summary.answeredItems, 2);
-      expect(summary.completedItems, 2);
-      expect(summary.firstTryCorrect, 1);
-      expect(summary.wrongAttempts, 1);
-      expect(summary.pendingWrongItems, 0);
-      expect(summary.remainingUnansweredItems, 1);
     });
   });
 }

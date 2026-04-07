@@ -11,6 +11,19 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const channel = MethodChannel('lockin/native');
 
+  Future<void> expectNoOverflow(WidgetTester tester) async {
+    await tester.pump();
+    final exception = tester.takeException();
+    if (exception == null) {
+      return;
+    }
+    expect(
+      exception.toString(),
+      isNot(contains('overflowed')),
+      reason: exception.toString(),
+    );
+  }
+
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     ThemeModeService.instance.debugReset();
@@ -129,4 +142,42 @@ void main() {
     expect(find.text('Restore Purchases'), findsOneWidget);
     expect(find.textContaining('Buy Remove Ads'), findsOneWidget);
   });
+
+  testWidgets(
+    'Data Trust Center stays overflow-free on compact portrait and landscape sizes',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        AnimatedBuilder(
+          animation: ThemeModeService.instance,
+          builder: (context, _) {
+            return MaterialApp(
+              theme: AppTheme.lightTheme,
+              darkTheme: AppTheme.darkTheme,
+              themeMode: ThemeModeService.instance.themeMode,
+              home: const DataTrustCenterScreen(),
+            );
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      await expectNoOverflow(tester);
+
+      await tester.scrollUntilVisible(
+        find.text('Accessibility and Localization'),
+        220,
+      );
+      await tester.pumpAndSettle();
+      await expectNoOverflow(tester);
+
+      tester.view.physicalSize = const Size(640, 320);
+      await tester.pump();
+      await tester.pumpAndSettle();
+      await expectNoOverflow(tester);
+    },
+  );
 }

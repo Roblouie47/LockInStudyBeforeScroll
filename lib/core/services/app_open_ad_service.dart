@@ -15,7 +15,7 @@ class AppOpenAdService {
 
   static const String _googleTestAndroidAppOpenAdUnitId =
       'ca-app-pub-3940256099942544/9257395921';
-  static const Duration _adLoadTimeout = Duration(seconds: 8);
+  static const Duration _adLoadTimeout = Duration(seconds: 10);
   static const Duration _adShowTimeout = Duration(seconds: 16);
   static const String startupAdExplanation = 'This process may contain ads.';
 
@@ -28,18 +28,41 @@ class AppOpenAdService {
   static Future<bool> Function()? _debugShowColdStartAdOverride;
   static Future<bool> Function({required bool forceRefresh})?
       _debugEntitlementAccessOverride;
+  static bool get _testingOverridesEnabled => !kReleaseMode;
 
   static bool get _hasConfiguredAppOpenAdUnit =>
       _androidAppOpenAdUnitId.trim().isNotEmpty &&
       _androidAppOpenAdUnitId != _googleTestAndroidAppOpenAdUnitId;
   static String get _androidAppOpenAdUnitId =>
       MonetizationRuntimeConfigService.instance.config.appOpenAdUnitId;
-  static Future<bool> _hasEntitlementAccess({required bool forceRefresh}) {
+  static String get appOpenAdUnitId =>
+      kDebugMode ? _googleTestAndroidAppOpenAdUnitId : _androidAppOpenAdUnitId;
+
+  static void _debugLog(String message) {
+    if (!_testingOverridesEnabled) {
+      return;
+    }
+    debugPrint('[app_open_ad] $message');
+  }
+
+  static Future<bool> _hasEntitlementAccess({
+    required bool forceRefresh,
+  }) async {
     final override = _debugEntitlementAccessOverride;
     if (override != null) {
-      return override(forceRefresh: forceRefresh);
+      try {
+        return await override(forceRefresh: forceRefresh);
+      } catch (_) {
+        return false;
+      }
     }
-    return BillingService.hasEntitlementAccess(forceRefresh: forceRefresh);
+    try {
+      return await BillingService.hasEntitlementAccess(
+        forceRefresh: forceRefresh,
+      );
+    } catch (_) {
+      return false;
+    }
   }
   static bool get _isProductionAdConfigMissing =>
       kReleaseMode && !_hasConfiguredAppOpenAdUnit;
@@ -91,13 +114,20 @@ class AppOpenAdService {
     VoidCallback? onBeforeAdShown,
     Duration explanationLeadIn = const Duration(milliseconds: 650),
   }) async {
-    if (!AppLaunchSessionService.consumeStartupAdTrigger()) {
-      return false;
-    }
-
     final debugShowOverride = _debugShowColdStartAdOverride;
     if (debugShowOverride != null) {
       if (await _hasEntitlementAccess(forceRefresh: false)) {
+        unawaited(
+          OperationalEventService.logEvent('app_open_ad_skipped_entitlement'),
+        );
+        return false;
+      }
+      if (!AppLaunchSessionService.consumeStartupAdTrigger()) {
+        unawaited(
+          OperationalEventService.logEvent(
+            'app_open_ad_skipped_trigger_consumed',
+          ),
+        );
         return false;
       }
       onBeforeAdShown?.call();
@@ -109,14 +139,23 @@ class AppOpenAdService {
 
     await MonetizationRuntimeConfigService.instance.ensureLoaded();
     if (await _hasEntitlementAccess(forceRefresh: false)) {
+      unawaited(
+        OperationalEventService.logEvent('app_open_ad_skipped_entitlement'),
+      );
       return false;
     }
 
     if (!Platform.isAndroid || _isProductionAdConfigMissing) {
+      if (!Platform.isAndroid) {
+        unawaited(
+          OperationalEventService.logEvent('app_open_ad_skipped_non_android'),
+        );
+      }
       if (_isProductionAdConfigMissing) {
         unawaited(
           OperationalEventService.logEvent(
             'app_open_ad_skipped_missing_config',
+            fields: {'ad_unit_id': _androidAppOpenAdUnitId},
           ),
         );
       }
@@ -127,6 +166,12 @@ class AppOpenAdService {
     if (lifecycle == AppLifecycleState.paused ||
         lifecycle == AppLifecycleState.detached ||
         lifecycle == AppLifecycleState.hidden) {
+      unawaited(
+        OperationalEventService.logEvent(
+          'app_open_ad_skipped_lifecycle',
+          fields: {'state': lifecycle?.name ?? 'unknown'},
+        ),
+      );
       return false;
     }
 
@@ -134,6 +179,29 @@ class AppOpenAdService {
 
     final ad = _appOpenAd ?? await _loadAppOpenAd();
     if (ad == null || _showingAd) {
+      unawaited(
+        OperationalEventService.logEvent(
+          'app_open_ad_skipped_not_ready',
+          fields: {
+            'showing_ad': _showingAd,
+            'last_load_error': _lastLoadError,
+            'ad_unit_id': appOpenAdUnitId,
+          },
+        ),
+      );
+      _debugLog(
+        'Startup app-open ad not ready '
+        '[showing=$_showingAd] '
+        '[lastLoadError=${_lastLoadError ?? 'none'}] '
+        '[adUnit=$appOpenAdUnitId]',
+      );
+      return false;
+    }
+
+    if (!AppLaunchSessionService.consumeStartupAdTrigger()) {
+      unawaited(
+        OperationalEventService.logEvent('app_open_ad_skipped_trigger_consumed'),
+      );
       return false;
     }
 
@@ -172,7 +240,7 @@ class AppOpenAdService {
     final completer = Completer<AppOpenAd?>();
 
     AppOpenAd.load(
-      adUnitId: _androidAppOpenAdUnitId,
+      adUnitId: appOpenAdUnitId,
       request: const AdRequest(),
       adLoadCallback: AppOpenAdLoadCallback(
         onAdLoaded: (ad) {
@@ -183,10 +251,24 @@ class AppOpenAdService {
         },
         onAdFailedToLoad: (error) {
           _lastLoadError = error.message;
+          _debugLog(
+            'App-open ad load failed '
+            '[code=${error.code}] '
+            '[domain=${error.domain}] '
+            '[message=${error.message}] '
+            '[responseInfo=${error.responseInfo}] '
+            '[adUnit=$appOpenAdUnitId]',
+          );
           unawaited(
             OperationalEventService.logEvent(
               'app_open_ad_load_failed',
-              fields: {'error': error.message},
+              fields: {
+                'error': error.message,
+                'error_code': error.code,
+                'error_domain': error.domain,
+                'response_info': error.responseInfo?.toString(),
+                'ad_unit_id': appOpenAdUnitId,
+              },
             ),
           );
           if (!completer.isCompleted) {
@@ -201,8 +283,12 @@ class AppOpenAdService {
         _adLoadTimeout,
         onTimeout: () {
           _lastLoadError = 'App-open ad load timed out.';
+          _debugLog('App-open ad load timed out [adUnit=$appOpenAdUnitId]');
           unawaited(
-            OperationalEventService.logEvent('app_open_ad_load_timeout'),
+            OperationalEventService.logEvent(
+              'app_open_ad_load_timeout',
+              fields: {'ad_unit_id': appOpenAdUnitId},
+            ),
           );
           return null;
         },

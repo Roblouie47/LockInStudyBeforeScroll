@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/models.dart';
 import '../models/quiz_type.dart';
+import 'quiz_session_service.dart';
 
 class LockedAppQuizTypeScoreSummary {
   const LockedAppQuizTypeScoreSummary({
@@ -709,7 +710,29 @@ class LockedAppQuizSelectionResult {
 
   int get totalSelected => questions.length;
 
-  bool get allConfiguredQuestionsExhausted => totalPoolCount > 0;
+  Iterable<QuizType> get configuredTypes => targetCounts.keys;
+
+  int remainingForType(QuizType type) => remainingCounts[type] ?? 0;
+
+  int availableForType(QuizType type) => availableCounts[type] ?? 0;
+
+  int get totalRemainingInConfiguredTypes => configuredTypes.fold<int>(
+    0,
+    (sum, type) => sum + remainingForType(type),
+  );
+
+  bool get hasConfiguredTypes => targetCounts.isNotEmpty;
+
+  bool get hasRemainingInConfiguredTypes =>
+      totalRemainingInConfiguredTypes > 0;
+
+  bool get configuredTypesFullyExhausted =>
+      hasConfiguredTypes && totalSelected <= 0;
+
+  bool get configuredTypesUnavailable =>
+      hasConfiguredTypes && configuredTypes.every((type) => availableForType(type) <= 0);
+
+  bool get allConfiguredQuestionsExhausted => configuredTypesFullyExhausted;
 }
 
 class LockedAppQuizService {
@@ -993,6 +1016,29 @@ class LockedAppQuizService {
     return updated;
   }
 
+  static Future<void> resetProgressForPackages(
+    Iterable<String> packageNames,
+  ) async {
+    final normalizedPackages = packageNames
+        .map((value) => value.trim())
+        .where((value) => value.isNotEmpty)
+        .toSet();
+    if (normalizedPackages.isEmpty) {
+      return;
+    }
+    final progressByPackage = await loadAllProgress();
+    var changed = false;
+    for (final packageName in normalizedPackages) {
+      if (progressByPackage.remove(packageName) != null) {
+        changed = true;
+      }
+    }
+    if (!changed) {
+      return;
+    }
+    await _saveAllProgress(progressByPackage);
+  }
+
   static Future<void> _saveAllProgress(
     Map<String, LockedAppQuizProgress> progressByPackage,
   ) async {
@@ -1037,9 +1083,12 @@ class LockedAppQuizService {
     List<QuestionModel> questions, {
     Iterable<QuizType>? quizTypes,
   }) {
+    final uniqueQuestions = QuizSessionService.deduplicateSessionQuestions(
+      questions,
+    );
     final types = (quizTypes ?? studyQuizTypes()).toSet();
     final counts = <QuizType, int>{for (final type in types) type: 0};
-    for (final question in questions) {
+    for (final question in uniqueQuestions) {
       final type = inferQuizType(question);
       if (!types.contains(type)) {
         continue;
@@ -1055,9 +1104,12 @@ class LockedAppQuizService {
     Set<String> masteredQuestionKeys = const <String>{},
     Iterable<QuizType>? quizTypes,
   }) {
+    final uniqueQuestions = QuizSessionService.deduplicateSessionQuestions(
+      questions,
+    );
     final types = (quizTypes ?? studyQuizTypes()).toSet();
     final counts = <QuizType, int>{for (final type in types) type: 0};
-    for (final question in questions) {
+    for (final question in uniqueQuestions) {
       final type = inferQuizType(question);
       if (!types.contains(type)) {
         continue;
@@ -1109,13 +1161,15 @@ class LockedAppQuizService {
     Set<String> currentPoolQuestionKeys = const <String>{},
     math.Random? random,
   }) {
+    final deduplicatedQuestions =
+        QuizSessionService.deduplicateSessionQuestions(questions);
     final requestedTypes = config.quizTypes;
     final targetCounts = <QuizType, int>{
       for (final type in requestedTypes)
         if (config.itemCountFor(type) > 0) type: config.itemCountFor(type),
     };
     final availableCounts = availableCountsByType(
-      questions,
+      deduplicatedQuestions,
       quizTypes: targetCounts.keys,
     );
 
@@ -1123,7 +1177,7 @@ class LockedAppQuizService {
     final remainingByType = <QuizType, List<QuestionModel>>{};
     for (final type in targetCounts.keys) {
       final configuredCount = targetCounts[type] ?? 0;
-      final availablePool = questions
+      final availablePool = deduplicatedQuestions
           .where((question) => matchesQuizType(question, type))
           .toList(growable: true);
 
@@ -1231,7 +1285,7 @@ class LockedAppQuizService {
       poolCounts[type] = configuredPool.length;
       shortfallCounts[type] = math.max(0, target - configuredPool.length);
       final configuredPoolKeys = configuredPool.map(questionKey).toSet();
-      remainingCounts[type] = questions
+      remainingCounts[type] = deduplicatedQuestions
           .where((question) => matchesQuizType(question, type))
           .where((question) {
             final key = questionKey(question);
@@ -1263,17 +1317,7 @@ class LockedAppQuizService {
   }
 
   static String questionKey(QuestionModel question) {
-    final id = question.id;
-    if (id != null) {
-      return 'id:$id';
-    }
-    return [
-      question.noteId,
-      question.sourceFile ?? '',
-      inferQuizType(question).id,
-      question.question.trim().toLowerCase(),
-      question.correctIndex,
-    ].join('|');
+    return QuizSessionService.sessionQuestionKey(question);
   }
 
   static int _compareQuestions(QuestionModel left, QuestionModel right) {

@@ -71,4 +71,51 @@ void main() {
       containsPair('packageName', 'com.example.reader'),
     );
   });
+
+  test('extractTextFromFile skips native call when path is invalid', () async {
+    final extracted = await NativeChannelService.extractTextFromFile('   ');
+
+    expect(extracted, isEmpty);
+    expect(methodCalls, isEmpty);
+  });
+
+  test('generateQuestionsFromText normalizes bounded native args', () async {
+    final oversizedText = 'A' * 200000;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          methodCalls.add(call);
+          if (call.method == 'generateQuestionsFromText') {
+            return <Map<String, Object?>>[
+              {
+                'question': 'Multiple Choice: Example?',
+                'options': <String>['A', 'B', 'C', 'D'],
+                'correctIndex': 0,
+              },
+            ];
+          }
+          return true;
+        });
+
+    final rows = await NativeChannelService.generateQuestionsFromText(
+      noteId: -42,
+      noteText: oversizedText,
+      targetCount: 999,
+      difficulty: 'not-a-real-level',
+      sourceFile: '  source-notes.txt  ',
+      exactMode: true,
+    );
+
+    expect(rows, hasLength(1));
+    expect(methodCalls, hasLength(1));
+    expect(methodCalls.single.method, 'generateQuestionsFromText');
+
+    final args = Map<String, Object?>.from(
+      methodCalls.single.arguments as Map<Object?, Object?>,
+    );
+    expect(args['noteId'], 0);
+    expect((args['noteText'] as String).length, lessThanOrEqualTo(160000));
+    expect(args['targetCount'], 40);
+    expect(args['difficulty'], 'medium');
+    expect(args['sourceFile'], 'source-notes.txt');
+  });
 }

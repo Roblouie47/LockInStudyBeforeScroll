@@ -217,7 +217,87 @@ A. Context
   });
 
   test(
-    'extracts embedded images from docx while preserving text extraction',
+    'uses detailed OCR-merged payload for pdf docx and pptx uploads',
+    () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            final args = Map<String, dynamic>.from(call.arguments as Map);
+            final path = (args['path'] as String).toLowerCase();
+
+            if (call.method == 'extractTextFromFileDetailed' &&
+                (path.endsWith('.pdf') ||
+                    path.endsWith('.docx') ||
+                    path.endsWith('.pptx'))) {
+              return <String, Object?>{
+                'text':
+                    'Digital text segment\n\nOCR: embedded image text segment',
+                'ocr_diagnostics': <String, Object?>{
+                  'images_processed': 2,
+                  'images_with_usable_ocr': 1,
+                  'images_rejected_noisy': 1,
+                  'average_accepted_quality_score': 0.82,
+                },
+              };
+            }
+
+            if (call.method == 'extractTextFromFile') {
+              throw PlatformException(code: 'UNAVAILABLE');
+            }
+
+            if (call.method == 'extractImagesFromFile') {
+              return const <Map<String, Object?>>[];
+            }
+
+            return null;
+          });
+
+      final tempDir = await Directory.systemTemp.createTemp(
+        'lockin_extract_detailed_docs',
+      );
+      final pdfFile = File('${tempDir.path}/merged.pdf')
+        ..writeAsBytesSync(const <int>[37, 80, 68, 70], flush: true);
+      final docxFile = File('${tempDir.path}/merged.docx')
+        ..writeAsBytesSync(const <int>[0x50, 0x4B, 0x03, 0x04], flush: true);
+      final pptxFile = File('${tempDir.path}/merged.pptx')
+        ..writeAsBytesSync(const <int>[0x50, 0x4B, 0x03, 0x04], flush: true);
+
+      final pdfText = await FileTextExtractionService.extractTextFromFile(
+        pdfFile.path,
+      );
+      final docxText = await FileTextExtractionService.extractTextFromFile(
+        docxFile.path,
+      );
+      final pptxText = await FileTextExtractionService.extractTextFromFile(
+        pptxFile.path,
+      );
+
+      expect(pdfText, contains('OCR: embedded image text segment'));
+      expect(docxText, contains('OCR: embedded image text segment'));
+      expect(pptxText, contains('OCR: embedded image text segment'));
+
+      final pdfImages = await FileTextExtractionService.extractImagesFromFile(
+        pdfFile.path,
+      );
+      final docxImages = await FileTextExtractionService.extractImagesFromFile(
+        docxFile.path,
+      );
+      final pptxImages = await FileTextExtractionService.extractImagesFromFile(
+        pptxFile.path,
+      );
+
+      expect(pdfImages, isEmpty);
+      expect(docxImages, isEmpty);
+      expect(pptxImages, isEmpty);
+
+      final diagnostics = FileTextExtractionService.lastExtractionDiagnostics;
+      expect((diagnostics['images_processed'] as num?)?.toInt(), 2);
+      expect((diagnostics['images_with_usable_ocr'] as num?)?.toInt(), 1);
+      expect((diagnostics['images_rejected_noisy'] as num?)?.toInt(), 1);
+    },
+  );
+
+  test(
+    'does not expose embedded docx images while preserving text extraction',
     () async {
       final tempDir = await Directory.systemTemp.createTemp(
         'lockin_extract_docx_images',
@@ -241,15 +321,12 @@ A. Context
       );
 
       expect(text, contains('Word text for quiz generation'));
-      expect(images, hasLength(1));
-      expect(images.first.sourceFileName, 'with_images.docx');
-      expect(images.first.mimeType, 'image/png');
-      expect(File(images.first.path).existsSync(), isTrue);
+      expect(images, isEmpty);
     },
   );
 
   test(
-    'extracts embedded images from pptx while preserving text extraction',
+    'does not expose embedded pptx images while preserving text extraction',
     () async {
       final tempDir = await Directory.systemTemp.createTemp(
         'lockin_extract_pptx_images',
@@ -273,110 +350,194 @@ A. Context
       );
 
       expect(text, contains('Slide text for quiz generation'));
-      expect(images, hasLength(1));
-      expect(images.first.sourceFileName, 'slides_with_images.pptx');
-      expect(images.first.mimeType, 'image/png');
-      expect(File(images.first.path).existsSync(), isTrue);
+      expect(images, isEmpty);
     },
   );
 
+  test('skips native image extraction for pdf doc and ppt documents', () async {
+    final tempDir = await Directory.systemTemp.createTemp(
+      'lockin_extract_native_images',
+    );
+    var extractImagesNativeCalls = 0;
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'extractTextFromFile') {
+            final args = Map<String, dynamic>.from(call.arguments as Map);
+            final path = (args['path'] as String).toLowerCase();
+            if (path.endsWith('.pdf') ||
+                path.endsWith('.doc') ||
+                path.endsWith('.ppt')) {
+              return 'Native text available';
+            }
+            throw PlatformException(code: 'UNAVAILABLE');
+          }
+
+          if (call.method == 'extractImagesFromFile') {
+            extractImagesNativeCalls += 1;
+            return const <Map<String, Object?>>[];
+          }
+
+          return null;
+        });
+
+    final pdfFile = File('${tempDir.path}/native.pdf')
+      ..writeAsBytesSync(const <int>[37, 80, 68, 70], flush: true);
+    final docFile = File('${tempDir.path}/native.doc')
+      ..writeAsBytesSync(const <int>[0xD0, 0xCF, 0x11, 0xE0], flush: true);
+    final pptFile = File('${tempDir.path}/native.ppt')
+      ..writeAsBytesSync(const <int>[0xD0, 0xCF, 0x11, 0xE0], flush: true);
+
+    final pdfText = await FileTextExtractionService.extractTextFromFile(
+      pdfFile.path,
+    );
+    final docText = await FileTextExtractionService.extractTextFromFile(
+      docFile.path,
+    );
+    final pptText = await FileTextExtractionService.extractTextFromFile(
+      pptFile.path,
+    );
+
+    expect(pdfText, equals('Native text available'));
+    expect(docText, equals('Native text available'));
+    expect(pptText, equals('Native text available'));
+
+    final pdfImages = await FileTextExtractionService.extractImagesFromFile(
+      pdfFile.path,
+      sourceFileName: 'native.pdf',
+    );
+    final docImages = await FileTextExtractionService.extractImagesFromFile(
+      docFile.path,
+      sourceFileName: 'native.doc',
+    );
+    final pptImages = await FileTextExtractionService.extractImagesFromFile(
+      pptFile.path,
+      sourceFileName: 'native.ppt',
+    );
+
+    expect(pdfImages, isEmpty);
+    expect(docImages, isEmpty);
+    expect(pptImages, isEmpty);
+    expect(extractImagesNativeCalls, 0);
+  });
+
+  test('passes through native OCR text for png jpg and jpeg files', () async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          final args = Map<String, dynamic>.from(call.arguments as Map);
+          final path = (args['path'] as String).toLowerCase();
+          if (call.method == 'extractTextFromFile') {
+            if (path.endsWith('.png')) {
+              return 'OCR extracted text from PNG image content';
+            }
+            if (path.endsWith('.jpg')) {
+              return 'OCR extracted text from JPG image content';
+            }
+            if (path.endsWith('.jpeg')) {
+              return 'OCR extracted text from JPEG image content';
+            }
+            throw PlatformException(code: 'UNAVAILABLE');
+          }
+
+          if (call.method == 'extractImagesFromFile') {
+            return const <Map<String, Object?>>[];
+          }
+          return null;
+        });
+
+    final tempDir = await Directory.systemTemp.createTemp(
+      'lockin_extract_standalone_ocr',
+    );
+    final png = File('${tempDir.path}/image.png')
+      ..writeAsBytesSync(_tinyPngBytes);
+    final jpg = File('${tempDir.path}/image.jpg')
+      ..writeAsBytesSync(_tinyPngBytes);
+    final jpeg = File('${tempDir.path}/image.jpeg')
+      ..writeAsBytesSync(_tinyPngBytes);
+
+    final pngText = await FileTextExtractionService.extractTextFromFile(
+      png.path,
+    );
+    final jpgText = await FileTextExtractionService.extractTextFromFile(
+      jpg.path,
+    );
+    final jpegText = await FileTextExtractionService.extractTextFromFile(
+      jpeg.path,
+    );
+
+    expect(pngText, contains('PNG image content'));
+    expect(jpgText, contains('JPG image content'));
+    expect(jpegText, contains('JPEG image content'));
+  });
+
+  test('returns standalone image in extracted image list fallback', () async {
+    final tempDir = await Directory.systemTemp.createTemp(
+      'lockin_extract_standalone_image_fallback',
+    );
+    final file = File('${tempDir.path}/standalone.png')
+      ..writeAsBytesSync(_tinyPngBytes, flush: true);
+
+    final images = await FileTextExtractionService.extractImagesFromFile(
+      file.path,
+      sourceFileName: 'standalone.png',
+    );
+
+    expect(images, hasLength(1));
+    expect(images.first.path, file.path);
+    expect(images.first.sourceFileName, 'standalone.png');
+    expect(images.first.mimeType, 'image/png');
+  });
+
   test(
-    'uses native image extraction for pdf doc and ppt and keeps source mapping accurate',
+    'uses detailed native extraction payload and stores OCR diagnostics',
     () async {
-      final tempDir = await Directory.systemTemp.createTemp(
-        'lockin_extract_native_images',
-      );
-
-      final nativeImagePaths = <String>[];
-      for (var index = 0; index < 40; index += 1) {
-        final imageFile = File('${tempDir.path}/native_$index.png');
-        await imageFile.writeAsBytes(_tinyPngBytes, flush: true);
-        nativeImagePaths.add(imageFile.path);
-      }
-
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, (call) async {
             final args = Map<String, dynamic>.from(call.arguments as Map);
             final path = (args['path'] as String).toLowerCase();
+
+            if (call.method == 'extractTextFromFileDetailed' &&
+                path.endsWith('.png')) {
+              return <String, Object?>{
+                'text': 'Reliable OCR text from image note',
+                'ocr_diagnostics': <String, Object?>{
+                  'images_processed': 1,
+                  'images_with_usable_ocr': 1,
+                  'images_rejected_noisy': 0,
+                  'average_accepted_quality_score': 0.89,
+                },
+              };
+            }
+
             if (call.method == 'extractTextFromFile') {
-              if (path.endsWith('.pdf') ||
-                  path.endsWith('.doc') ||
-                  path.endsWith('.ppt')) {
-                return 'Native text available';
-              }
               throw PlatformException(code: 'UNAVAILABLE');
             }
 
             if (call.method == 'extractImagesFromFile') {
-              if (path.endsWith('.pdf') ||
-                  path.endsWith('.doc') ||
-                  path.endsWith('.ppt')) {
-                return nativeImagePaths
-                    .map(
-                      (value) => <String, Object?>{
-                        'path': value,
-                        'source_file_name': 'wrong_source_name',
-                        'mime_type': 'image/png',
-                        'width': 1,
-                        'height': 1,
-                      },
-                    )
-                    .toList(growable: false);
-              }
               return const <Map<String, Object?>>[];
             }
 
             return null;
           });
 
-      final pdfFile = File('${tempDir.path}/native.pdf')
-        ..writeAsBytesSync(const <int>[37, 80, 68, 70], flush: true);
-      final docFile = File('${tempDir.path}/native.doc')
-        ..writeAsBytesSync(const <int>[0xD0, 0xCF, 0x11, 0xE0], flush: true);
-      final pptFile = File('${tempDir.path}/native.ppt')
-        ..writeAsBytesSync(const <int>[0xD0, 0xCF, 0x11, 0xE0], flush: true);
+      final tempDir = await Directory.systemTemp.createTemp(
+        'lockin_extract_detailed_native_payload',
+      );
+      final image = File('${tempDir.path}/diagram.png')
+        ..writeAsBytesSync(_tinyPngBytes, flush: true);
 
-      final pdfText = await FileTextExtractionService.extractTextFromFile(
-        pdfFile.path,
+      final text = await FileTextExtractionService.extractTextFromFile(
+        image.path,
       );
-      final docText = await FileTextExtractionService.extractTextFromFile(
-        docFile.path,
-      );
-      final pptText = await FileTextExtractionService.extractTextFromFile(
-        pptFile.path,
-      );
+      final diagnostics = FileTextExtractionService.lastExtractionDiagnostics;
 
-      expect(pdfText, equals('Native text available'));
-      expect(docText, equals('Native text available'));
-      expect(pptText, equals('Native text available'));
-
-      final pdfImages = await FileTextExtractionService.extractImagesFromFile(
-        pdfFile.path,
-        sourceFileName: 'native.pdf',
-      );
-      final docImages = await FileTextExtractionService.extractImagesFromFile(
-        docFile.path,
-        sourceFileName: 'native.doc',
-      );
-      final pptImages = await FileTextExtractionService.extractImagesFromFile(
-        pptFile.path,
-        sourceFileName: 'native.ppt',
-      );
-
-      expect(pdfImages.length, 32);
-      expect(docImages.length, 32);
-      expect(pptImages.length, 32);
+      expect(text, contains('Reliable OCR text'));
+      expect((diagnostics['images_processed'] as num?)?.toInt(), 1);
+      expect((diagnostics['images_with_usable_ocr'] as num?)?.toInt(), 1);
+      expect((diagnostics['images_rejected_noisy'] as num?)?.toInt(), 0);
       expect(
-        pdfImages.every((image) => image.sourceFileName == 'native.pdf'),
-        isTrue,
-      );
-      expect(
-        docImages.every((image) => image.sourceFileName == 'native.doc'),
-        isTrue,
-      );
-      expect(
-        pptImages.every((image) => image.sourceFileName == 'native.ppt'),
-        isTrue,
+        (diagnostics['average_accepted_quality_score'] as num?)?.toDouble(),
+        closeTo(0.89, 0.001),
       );
     },
   );

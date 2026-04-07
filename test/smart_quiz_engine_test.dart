@@ -362,6 +362,160 @@ Ecosystem - includes producers, consumers, and decomposers
       },
     );
 
+    test(
+      'balances true and false outputs and keeps transformed false metadata strong',
+      () {
+        const source = '''
+      Cell membrane - controls what enters and leaves the cell
+      Nucleus - stores DNA instructions
+      Mitochondria - produce ATP for the cell
+      Ribosome - synthesizes proteins
+      Cytoplasm - jelly-like substance that holds organelles
+      Endoplasmic reticulum - transports proteins within the cell
+''';
+
+        final preview = engine.buildPreviewSync(
+          sourceText: source,
+          quizTypes: {QuizType.trueFalse},
+          targetCount: 10,
+          difficulty: 'medium',
+          preserveSourceWording: true,
+        );
+
+        final result = engine.generate(
+          preview: preview,
+          config: const SmartQuizGenerationConfig(
+            noteId: 105,
+            sourceText: source,
+            targetCount: 6,
+            quizTypes: {QuizType.trueFalse},
+            perTypeTargetCounts: {QuizType.trueFalse: 6},
+            difficulty: 'medium',
+            sourceFile: null,
+            preserveSourceWording: true,
+          ),
+        );
+
+        final trueFalse = result.candidates
+            .where(
+              (candidate) => candidate.questionTypeId == QuizType.trueFalse.id,
+            )
+            .toList(growable: false);
+
+        expect(trueFalse, isNotEmpty);
+        final trueCount = trueFalse.where((candidate) {
+          final answer = candidate.options[candidate.correctIndex]
+              .trim()
+              .toLowerCase();
+          return answer == 'true';
+        }).length;
+        final falseCount = trueFalse.where((candidate) {
+          final answer = candidate.options[candidate.correctIndex]
+              .trim()
+              .toLowerCase();
+          return answer == 'false';
+        }).length;
+
+        final debugSummary = [
+          'warnings=${result.validationWarnings.join(' | ')}',
+          'candidates=${trueFalse.map((candidate) => '${candidate.options[candidate.correctIndex]} :: ${candidate.metadata['strategy']} :: ${candidate.question}').join(' || ')}',
+        ].join(' // ');
+
+        expect(trueCount, greaterThan(0));
+        expect(falseCount, greaterThan(0), reason: debugSummary);
+        expect((trueCount - falseCount).abs(), lessThanOrEqualTo(2));
+
+        final falseCandidates = trueFalse.where((candidate) {
+          final answer = candidate.options[candidate.correctIndex]
+              .trim()
+              .toLowerCase();
+          return answer == 'false';
+        });
+
+        for (final candidate in falseCandidates) {
+          final transformation =
+              '${candidate.metadata['false_transformation'] ?? ''}'.trim();
+          final quality =
+              (candidate.metadata['false_quality_score'] as num?)?.toDouble() ??
+              0.0;
+          final overlap =
+              (candidate.metadata['false_source_overlap_score'] as num?)
+                  ?.toDouble() ??
+              0.0;
+          final changed =
+              (candidate.metadata['false_changed_token_count'] as num?)
+                  ?.toInt() ??
+              0;
+
+          expect(transformation, isNotEmpty);
+          expect(quality, greaterThanOrEqualTo(0.58));
+          expect(overlap, greaterThanOrEqualTo(0.34));
+          expect(changed, greaterThanOrEqualTo(1));
+          expect(candidate.metadata['false_ambiguous'], isNot(true));
+          expect(candidate.metadata['false_natural'], isTrue);
+        }
+      },
+    );
+
+    test(
+      'avoids unsafe formula false transformations in subject-sensitive content',
+      () {
+        const source = '''
+Ohm's law - V = I * R
+Voltage - electric potential difference measured in volts
+Current - rate of flow of electric charge
+Resistance - opposition to current flow
+Power - rate of electrical energy transfer
+''';
+
+        final preview = engine.buildPreviewSync(
+          sourceText: source,
+          quizTypes: {QuizType.trueFalse},
+          targetCount: 6,
+          difficulty: 'hard',
+          preserveSourceWording: true,
+        );
+
+        final result = engine.generate(
+          preview: preview,
+          config: const SmartQuizGenerationConfig(
+            noteId: 106,
+            sourceText: source,
+            targetCount: 6,
+            quizTypes: {QuizType.trueFalse},
+            perTypeTargetCounts: {QuizType.trueFalse: 6},
+            difficulty: 'hard',
+            sourceFile: null,
+            preserveSourceWording: true,
+          ),
+        );
+
+        final trueFalse = result.candidates
+            .where(
+              (candidate) => candidate.questionTypeId == QuizType.trueFalse.id,
+            )
+            .toList(growable: false);
+        expect(trueFalse, isNotEmpty);
+
+        final formulaSensitiveFalse = trueFalse.where((candidate) {
+          final answer = candidate.options[candidate.correctIndex]
+              .trim()
+              .toLowerCase();
+          final statement = candidate.question.toLowerCase();
+          return answer == 'false' &&
+              (statement.contains('=') || statement.contains('formula'));
+        });
+
+        for (final candidate in formulaSensitiveFalse) {
+          expect(candidate.metadata['false_subject_safe'], isTrue);
+          expect(
+            '${candidate.metadata['false_transformation'] ?? ''}',
+            isNot('numeric_detail_shift'),
+          );
+        }
+      },
+    );
+
     test('builds flashcard payloads and multiple response payloads safely', () {
       const source = '''
 Elements of communication
@@ -1458,6 +1612,66 @@ where v is velocity (m/s)
           )['total_lines'],
           isNotNull,
         );
+        final topicCoverageSummary = Map<String, Object?>.from(
+          preview.diagnostics.metadata['topic_coverage_summary'] as Map? ??
+              const <String, Object?>{},
+        );
+        expect(topicCoverageSummary, isNotEmpty);
+
+        final topicDistribution = Map<String, Object?>.from(
+          preview.diagnostics.metadata['record_topic_distribution'] as Map? ??
+              const <String, Object?>{},
+        );
+        expect(topicDistribution, isNotEmpty);
+        final dominantTopicShare =
+            (preview.diagnostics.metadata['dominant_record_topic_share']
+                    as num?)
+                ?.toDouble();
+        expect(dominantTopicShare, isNotNull);
+        expect(dominantTopicShare, inInclusiveRange(0.0, 1.0));
+
+        final secondPassRecovery = Map<String, Object?>.from(
+          preview.diagnostics.metadata['second_pass_recovery'] as Map? ??
+              const <String, Object?>{},
+        );
+        expect(secondPassRecovery, isNotEmpty);
+        expect(secondPassRecovery['candidate_line_count'], isA<num>());
+        expect(secondPassRecovery['recovered_item_count'], isA<num>());
+        expect(secondPassRecovery['recovered_record_count'], isA<num>());
+        expect(
+          Map<String, Object?>.from(
+            secondPassRecovery['reason_counts'] as Map? ??
+                const <String, Object?>{},
+          ),
+          isA<Map<String, Object?>>(),
+        );
+        expect(
+          Map<String, Object?>.from(
+            secondPassRecovery['candidate_topic_counts'] as Map? ??
+                const <String, Object?>{},
+          ),
+          isA<Map<String, Object?>>(),
+        );
+        expect(
+          (preview.diagnostics.metadata['fully_uncovered_topic_count'] as num?)
+                  ?.toInt() ??
+              0,
+          greaterThanOrEqualTo(0),
+        );
+        expect(
+          (preview.diagnostics.metadata['heavily_skipped_topic_count'] as num?)
+                  ?.toInt() ??
+              0,
+          greaterThanOrEqualTo(0),
+        );
+        final skippedTopicDiagnostics =
+            ((preview.diagnostics.metadata['skipped_topic_diagnostics']
+                        as List?) ??
+                    const <Object?>[])
+                .whereType<Map>()
+                .map((entry) => Map<String, Object?>.from(entry))
+                .toList(growable: false);
+        expect(skippedTopicDiagnostics, isA<List<Map<String, Object?>>>());
 
         final result = engine.generate(
           preview: preview,

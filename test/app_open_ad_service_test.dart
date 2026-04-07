@@ -57,6 +57,13 @@ void main() {
     );
   });
 
+  test('debug builds force the Google app-open test ad unit id', () {
+    expect(
+      AppOpenAdService.appOpenAdUnitId,
+      'ca-app-pub-3940256099942544/9257395921',
+    );
+  });
+
   test('app-open ad is eligible again after app is closed and reopened', () async {
     var showCalls = 0;
     AppOpenAdService.debugSetShowColdStartAdOverride(() async {
@@ -95,5 +102,31 @@ void main() {
 
     expect(result, isFalse);
     expect(showCalls, 0);
+  });
+
+  test('startup trigger remains available when entitlement blocks first attempt', () async {
+    var hasEntitlement = true;
+    var showCalls = 0;
+
+    AppOpenAdService.debugSetEntitlementAccessOverride(({
+      required bool forceRefresh,
+    }) async => hasEntitlement);
+    AppOpenAdService.debugSetShowColdStartAdOverride(() async {
+      showCalls += 1;
+      return true;
+    });
+
+    final firstAttempt = await AppOpenAdService.showOnColdStartIfEligible(
+      explanationLeadIn: Duration.zero,
+    );
+
+    hasEntitlement = false;
+    final secondAttempt = await AppOpenAdService.showOnColdStartIfEligible(
+      explanationLeadIn: Duration.zero,
+    );
+
+    expect(firstAttempt, isFalse);
+    expect(secondAttempt, isTrue);
+    expect(showCalls, 1);
   });
 }

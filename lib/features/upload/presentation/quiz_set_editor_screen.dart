@@ -789,6 +789,7 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
         .toList(growable: false);
   }
 
+  // ignore: unused_element
   Widget _buildQuizTypeCountRow(BuildContext context, QuizType type) {
     final theme = Theme.of(context);
     final currentCount = _questionTypeCounts[type] ?? 0;
@@ -840,6 +841,86 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
             icon: const Icon(Icons.add_circle_outline_rounded),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildResponsiveQuizTypeCountRow(BuildContext context, QuizType type) {
+    final theme = Theme.of(context);
+    final currentCount = _questionTypeCounts[type] ?? 0;
+    final targetCount = _questionCountByType[type] ?? 1;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerLowest,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: theme.colorScheme.outlineVariant),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final compact = constraints.maxWidth < 430;
+          final controls = Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              IconButton(
+                tooltip: 'Decrease target count',
+                onPressed: () => _updateQuestionCountForType(type, -1),
+                icon: const Icon(Icons.remove_circle_outline_rounded),
+              ),
+              Text(
+                '$targetCount',
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              IconButton(
+                tooltip: 'Increase target count',
+                onPressed: () => _updateQuestionCountForType(type, 1),
+                icon: const Icon(Icons.add_circle_outline_rounded),
+              ),
+            ],
+          );
+          final details = Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                type.label,
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'Current: $currentCount • Target: $targetCount',
+                maxLines: compact ? 2 : 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          );
+
+          if (compact) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                details,
+                const SizedBox(height: 8),
+                Align(alignment: Alignment.centerLeft, child: controls),
+              ],
+            );
+          }
+
+          return Row(
+            children: [
+              Expanded(child: details),
+              const SizedBox(width: 8),
+              Flexible(child: controls),
+            ],
+          );
+        },
       ),
     );
   }
@@ -1641,7 +1722,7 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
                                   ...studyQuizTypes()
                                       .where(_enabledQuizTypes.contains)
                                       .map(
-                                        (type) => _buildQuizTypeCountRow(
+                                        (type) => _buildResponsiveQuizTypeCountRow(
                                           context,
                                           type,
                                         ),

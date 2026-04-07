@@ -11,6 +11,7 @@ import 'core/services/app_launch_session_service.dart';
 import 'core/services/app_open_ad_service.dart';
 import 'core/services/achievement_service.dart';
 import 'core/services/achievement_unlock_feedback_service.dart';
+import 'core/services/banner_ad_service.dart';
 import 'core/services/billing_service.dart';
 import 'core/services/quiz_action_ad_service.dart';
 import 'core/services/launch_metrics_service.dart';
@@ -243,6 +244,7 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
       forceEntitlementRefresh: true,
     );
     await QuizActionAdService.initialize();
+    await BannerAdService.initialize();
     await AppOpenAdService.initializeForSession();
   }
 

@@ -12,12 +12,13 @@ void main() {
     required int id,
     required QuizType type,
     required String sourceFile,
+    String? questionText,
     int correctIndex = 0,
   }) {
     return QuestionModel(
       id: id,
       noteId: 1,
-      question: '${type.label} question $id',
+      question: questionText ?? '${type.label} question $id',
       options: const ['A', 'B', 'C', 'D'],
       correctIndex: correctIndex,
       difficulty: 'medium',
@@ -78,12 +79,14 @@ void main() {
           },
         );
 
+        final firstQuestionKey = LockedAppQuizService.questionKey(questions[0]);
+
         final result = LockedAppQuizService.selectQuestions(
           questions: questions,
           config: config,
           shuffleQuestions: false,
-          attemptedQuestionKeys: const {'id:1'},
-          masteredQuestionKeys: const {'id:1'},
+          attemptedQuestionKeys: <String>{firstQuestionKey},
+          masteredQuestionKeys: <String>{firstQuestionKey},
         );
 
         expect(result.questions, hasLength(3));
@@ -102,6 +105,53 @@ void main() {
         expect(
           result.questions.map((question) => inferQuizType(question)).toSet(),
           containsAll(<QuizType>[QuizType.trueFalse, QuizType.multipleChoice]),
+        );
+      },
+    );
+
+    test(
+      'selectQuestions removes duplicate-equivalent questions from active pool',
+      () {
+        final questions = <QuestionModel>[
+          buildQuestion(
+            id: 1001,
+            type: QuizType.trueFalse,
+            sourceFile: 'lesson-a',
+            questionText: 'A chloroplast contains chlorophyll.',
+          ),
+          buildQuestion(
+            id: 1002,
+            type: QuizType.trueFalse,
+            sourceFile: 'lesson-a',
+            questionText: 'A chloroplast contains chlorophyll.',
+          ),
+          buildQuestion(
+            id: 1003,
+            type: QuizType.trueFalse,
+            sourceFile: 'lesson-a',
+            questionText: 'Mitochondria generate ATP.',
+          ),
+        ];
+
+        final config = LockedAppQuizConfig(
+          requiredCorrectAnswers: 1,
+          relockIntervalMinutes: 5,
+          quizTypeIds: const <String>['true_false'],
+          sourceFileNames: const <String>['lesson-a'],
+          questionCountByType: const <QuizType, int>{QuizType.trueFalse: 3},
+        );
+
+        final result = LockedAppQuizService.selectQuestions(
+          questions: questions,
+          config: config,
+          shuffleQuestions: false,
+        );
+
+        expect(result.questions, hasLength(2));
+        expect(result.totalPoolCount, 2);
+        expect(
+          result.questions.map(LockedAppQuizService.questionKey).toSet().length,
+          2,
         );
       },
     );
@@ -466,6 +516,51 @@ void main() {
     );
 
     test(
+      'resetProgressForPackages clears only the requested package scope',
+      () async {
+        final appAQuestion = buildQuestion(
+          id: 501,
+          type: QuizType.trueFalse,
+          sourceFile: 'lesson-a',
+        );
+        final appBQuestion = buildQuestion(
+          id: 601,
+          type: QuizType.identification,
+          sourceFile: 'lesson-b',
+        );
+
+        await LockedAppQuizService.recordAnswer(
+          packageName: 'app.a',
+          question: appAQuestion,
+          isCorrect: true,
+        );
+        await LockedAppQuizService.recordAnswer(
+          packageName: 'app.b',
+          question: appBQuestion,
+          isCorrect: false,
+        );
+
+        await LockedAppQuizService.resetProgressForPackages(
+          const <String>{'app.a'},
+        );
+
+        final appAProgress = await LockedAppQuizService.loadProgress('app.a');
+        final appBProgress = await LockedAppQuizService.loadProgress('app.b');
+
+        expect(appAProgress.attemptedQuestionKeys, isEmpty);
+        expect(appAProgress.masteredQuestionKeys, isEmpty);
+        expect(appAProgress.overallScore.attempted, 0);
+
+        expect(appBProgress.attemptedQuestionKeys, hasLength(1));
+        expect(
+          appBProgress.attemptedQuestionKeys,
+          contains(LockedAppQuizService.questionKey(appBQuestion)),
+        );
+        expect(appBProgress.overallScore.attempted, 1);
+      },
+    );
+
+    test(
       'unlock threshold stays separate from configured pool across locked-session progression',
       () {
         final questions = <QuestionModel>[
@@ -683,13 +778,20 @@ void main() {
           shuffleQuestions: false,
         );
 
-        expect(firstRound.totalPoolCount, 10);
-        expect(
-          firstRound.poolQuestionKeys,
-          isNot(containsAll(const <String>['id:4', 'id:5', 'id:15', 'id:16'])),
-        );
+        final overflowKeys = <String>{
+          LockedAppQuizService.questionKey(questions[3]),
+          LockedAppQuizService.questionKey(questions[4]),
+          LockedAppQuizService.questionKey(questions[10]),
+          LockedAppQuizService.questionKey(questions[11]),
+        };
 
-        final masteredKeys = <String>{'id:1', 'id:2'};
+        expect(firstRound.totalPoolCount, 10);
+        expect(firstRound.poolQuestionKeys, isNot(containsAll(overflowKeys)));
+
+        final masteredKeys = <String>{
+          LockedAppQuizService.questionKey(questions[0]),
+          LockedAppQuizService.questionKey(questions[1]),
+        };
         final secondRound = LockedAppQuizService.selectQuestions(
           questions: questions,
           config: config,
@@ -745,8 +847,13 @@ void main() {
           questions: questions,
           config: config,
           shuffleQuestions: false,
-          attemptedQuestionKeys: const <String>{'id:101', 'id:102'},
-          masteredQuestionKeys: const <String>{'id:102'},
+          attemptedQuestionKeys: <String>{
+            LockedAppQuizService.questionKey(questions[0]),
+            LockedAppQuizService.questionKey(questions[1]),
+          },
+          masteredQuestionKeys: <String>{
+            LockedAppQuizService.questionKey(questions[1]),
+          },
         );
 
         expect(result.questions, hasLength(2));
@@ -757,8 +864,13 @@ void main() {
 
         final remaining = LockedAppQuizService.remainingCountsByType(
           questions: questions,
-          attemptedQuestionKeys: const <String>{'id:101', 'id:102'},
-          masteredQuestionKeys: const <String>{'id:102'},
+          attemptedQuestionKeys: <String>{
+            LockedAppQuizService.questionKey(questions[0]),
+            LockedAppQuizService.questionKey(questions[1]),
+          },
+          masteredQuestionKeys: <String>{
+            LockedAppQuizService.questionKey(questions[1]),
+          },
           quizTypes: const <QuizType>{QuizType.trueFalse},
         );
 

@@ -7,6 +7,7 @@ import '../../../core/services/quiz_action_ad_service.dart';
 import '../../../core/services/theme_mode_service.dart';
 import '../../../core/theme/layout_tokens.dart';
 import '../../../core/widgets/app_surfaces.dart';
+import '../../../core/widgets/inline_banner_ad_slot.dart';
 
 class DataTrustCenterScreen extends StatefulWidget {
   const DataTrustCenterScreen({super.key});
@@ -61,7 +62,7 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
   Future<void> _loadBilling({bool refresh = false}) async {
     try {
       final snapshot = await BillingService.getSnapshot(
-        refreshIfStale: refresh,
+        refreshIfStale: true,
       );
       if (!mounted) {
         return;
@@ -209,6 +210,9 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  const InlineBannerAdSlot(
+                    placement: BannerAdPlacement.trustTop,
+                  ),
                   _buildSectionCard(
                     context,
                     title: 'Remove Ads (Google Play)',
@@ -255,8 +259,8 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
                           style: theme.textTheme.titleSmall,
                         ),
                         const SizedBox(height: 4),
-                        const Text(
-                          'Create Quiz and Generate Quiz require a completed 30-second rewarded ad for non-premium users.',
+                        Text(
+                          'Create Quiz and Generate Quiz require a completed ${QuizActionAdService.rewardedAdDuration.inSeconds}-second rewarded ad for non-premium users.',
                         ),
                         const SizedBox(height: 10),
                         Text(
@@ -264,8 +268,8 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
                           style: theme.textTheme.titleSmall,
                         ),
                         const SizedBox(height: 4),
-                        const Text(
-                          'Ads only appear when you start Create Quiz or Generate Quiz. Closing a 30-second ad early stops the action. If an ad cannot load, the action is blocked until the ad is available or Remove Ads is active.',
+                        Text(
+                          'Ads only appear when you start Create Quiz or Generate Quiz. Closing a ${QuizActionAdService.rewardedAdDuration.inSeconds}-second ad early stops the action. If an ad cannot load, the action is blocked until the ad is available or Remove Ads is active.',
                         ),
                         const SizedBox(height: 10),
                         Text(

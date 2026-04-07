@@ -7,6 +7,7 @@ import 'native_channel_service.dart';
 class MonetizationRuntimeConfig {
   const MonetizationRuntimeConfig({
     required this.admobAndroidAppId,
+    required this.bannerAdUnitId,
     required this.rewardedAdUnitId,
     required this.appOpenAdUnitId,
     required this.removeAdsProductId,
@@ -22,6 +23,10 @@ class MonetizationRuntimeConfig {
       admobAndroidAppId: String.fromEnvironment(
         'ADMOB_ANDROID_APP_ID',
         defaultValue: 'ca-app-pub-3940256099942544~3347511713',
+      ),
+      bannerAdUnitId: String.fromEnvironment(
+        'ADMOB_ANDROID_BANNER_AD_UNIT_ID',
+        defaultValue: 'ca-app-pub-3940256099942544/6300978111',
       ),
       rewardedAdUnitId: String.fromEnvironment(
         'ADMOB_ANDROID_REWARDED_AD_UNIT_ID',
@@ -59,6 +64,7 @@ class MonetizationRuntimeConfig {
   }
 
   final String admobAndroidAppId;
+  final String bannerAdUnitId;
   final String rewardedAdUnitId;
   final String appOpenAdUnitId;
   final String removeAdsProductId;
@@ -70,6 +76,7 @@ class MonetizationRuntimeConfig {
 
   MonetizationRuntimeConfig copyWith({
     String? admobAndroidAppId,
+    String? bannerAdUnitId,
     String? rewardedAdUnitId,
     String? appOpenAdUnitId,
     String? removeAdsProductId,
@@ -81,6 +88,7 @@ class MonetizationRuntimeConfig {
   }) {
     return MonetizationRuntimeConfig(
       admobAndroidAppId: admobAndroidAppId ?? this.admobAndroidAppId,
+      bannerAdUnitId: bannerAdUnitId ?? this.bannerAdUnitId,
       rewardedAdUnitId: rewardedAdUnitId ?? this.rewardedAdUnitId,
       appOpenAdUnitId: appOpenAdUnitId ?? this.appOpenAdUnitId,
       removeAdsProductId: removeAdsProductId ?? this.removeAdsProductId,
@@ -128,6 +136,7 @@ class MonetizationRuntimeConfig {
         'admobAndroidAppId',
         fallback.admobAndroidAppId,
       ),
+      bannerAdUnitId: readString('bannerAdUnitId', fallback.bannerAdUnitId),
       rewardedAdUnitId: readString(
         'rewardedAdUnitId',
         fallback.rewardedAdUnitId,

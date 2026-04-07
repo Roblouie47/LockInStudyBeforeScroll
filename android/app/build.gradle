@@ -117,10 +117,28 @@ def isReleaseBuildRequested = requestedTasks.any { taskName ->
 }
 
 def googleTestAdmobAppId = "ca-app-pub-3940256099942544~3347511713"
+def googleTestBannerAdUnitId = "ca-app-pub-3940256099942544/6300978111"
 def googleTestRewardedAdUnitId = "ca-app-pub-3940256099942544/5224354917"
 def googleTestAppOpenAdUnitId = "ca-app-pub-3940256099942544/9257395921"
+def googleTestPublisherId = "ca-app-pub-3940256099942544"
+def adMobAppIdPattern = ~/^ca-app-pub-[0-9]{16}~[0-9]{10}$/
+def adMobAdUnitPattern = ~/^ca-app-pub-[0-9]{16}\/[0-9]{10}$/
+
+def isGoogleSampleAdmobAppId = { String raw ->
+    def normalized = (raw ?: "").trim()
+    normalized == googleTestAdmobAppId || normalized.startsWith("${googleTestPublisherId}~")
+}
+
+def isGoogleSampleAdUnitId = { String raw ->
+    def normalized = (raw ?: "").trim()
+    normalized == googleTestBannerAdUnitId ||
+    normalized == googleTestRewardedAdUnitId ||
+    normalized == googleTestAppOpenAdUnitId ||
+    normalized.startsWith("${googleTestPublisherId}/")
+}
 
 def configuredAdmobAppId = resolveReleaseConfigValue("ADMOB_ANDROID_APP_ID", googleTestAdmobAppId)
+def configuredBannerAdUnitId = resolveReleaseConfigValue("ADMOB_ANDROID_BANNER_AD_UNIT_ID", googleTestBannerAdUnitId)
 def configuredRewardedAdUnitId = resolveReleaseConfigValue("ADMOB_ANDROID_REWARDED_AD_UNIT_ID", googleTestRewardedAdUnitId)
 def configuredAppOpenAdUnitId = resolveReleaseConfigValue("ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID", googleTestAppOpenAdUnitId)
 def configuredRemoveAdsProductId = resolveReleaseConfigValue("REMOVE_ADS_PRODUCT_ID", "")
@@ -211,22 +229,43 @@ if (isReleaseBuildRequested && !resolvedStoreFile.isFile()) {
     )
 }
 
-if (isReleaseBuildRequested && configuredAdmobAppId == googleTestAdmobAppId) {
-    throw new RuntimeException(
-        "A production AdMob application ID is required for release builds. Set ADMOB_ANDROID_APP_ID before building a public release."
-    )
-}
+if (isReleaseBuildRequested) {
+    def adMobConfigErrors = []
 
-if (isReleaseBuildRequested && configuredRewardedAdUnitId == googleTestRewardedAdUnitId) {
-    throw new RuntimeException(
-        "A production rewarded ad unit ID is required for release builds. Set ADMOB_ANDROID_REWARDED_AD_UNIT_ID before building a public release."
-    )
-}
+    if (!(configuredAdmobAppId ==~ adMobAppIdPattern)) {
+        adMobConfigErrors.add(
+            "ADMOB_ANDROID_APP_ID must match ca-app-pub-<publisherId>~<appId>."
+        )
+    } else if (isGoogleSampleAdmobAppId(configuredAdmobAppId)) {
+        adMobConfigErrors.add(
+            "ADMOB_ANDROID_APP_ID must be a production value (Google sample IDs are not allowed)."
+        )
+    }
 
-if (isReleaseBuildRequested && configuredAppOpenAdUnitId == googleTestAppOpenAdUnitId) {
-    throw new RuntimeException(
-        "A production app-open ad unit ID is required for release builds. Set ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID before building a public release."
-    )
+    def validateReleaseAdUnit = { String key, String value ->
+        if (!(value ==~ adMobAdUnitPattern)) {
+            adMobConfigErrors.add(
+                "${key} must match ca-app-pub-<publisherId>/<adUnitId>."
+            )
+            return
+        }
+
+        if (isGoogleSampleAdUnitId(value)) {
+            adMobConfigErrors.add(
+                "${key} must be a production value (Google sample IDs are not allowed)."
+            )
+        }
+    }
+
+    validateReleaseAdUnit("ADMOB_ANDROID_BANNER_AD_UNIT_ID", configuredBannerAdUnitId)
+    validateReleaseAdUnit("ADMOB_ANDROID_REWARDED_AD_UNIT_ID", configuredRewardedAdUnitId)
+    validateReleaseAdUnit("ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID", configuredAppOpenAdUnitId)
+
+    if (!adMobConfigErrors.isEmpty()) {
+        throw new RuntimeException(
+            "Invalid release AdMob configuration:\n- ${adMobConfigErrors.join("\n- ")}"
+        )
+    }
 }
 
 if (isReleaseBuildRequested && configuredRemoveAdsProductId.trim().isEmpty()) {
@@ -330,6 +369,7 @@ android {
             admobApplicationId: configuredAdmobAppId
         ]
         buildConfigField "String", "ADMOB_ANDROID_APP_ID", quoteForBuildConfig(configuredAdmobAppId)
+        buildConfigField "String", "ADMOB_ANDROID_BANNER_AD_UNIT_ID", quoteForBuildConfig(configuredBannerAdUnitId)
         buildConfigField "String", "ADMOB_ANDROID_REWARDED_AD_UNIT_ID", quoteForBuildConfig(configuredRewardedAdUnitId)
         buildConfigField "String", "ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID", quoteForBuildConfig(configuredAppOpenAdUnitId)
         buildConfigField "String", "REMOVE_ADS_PRODUCT_ID", quoteForBuildConfig(configuredRemoveAdsProductId)
@@ -409,6 +449,7 @@ dependencies {
     implementation "com.tom-roush:pdfbox-android:2.0.27.0"
     implementation "org.apache.poi:poi-ooxml:4.1.2"
     implementation "org.apache.poi:poi-scratchpad:4.1.2"
+    implementation "com.google.mlkit:text-recognition:16.0.1"
 
     testImplementation "junit:junit:4.13.2"
     testImplementation "androidx.room:room-testing:2.6.1"

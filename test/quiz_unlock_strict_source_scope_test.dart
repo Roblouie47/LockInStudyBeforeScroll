@@ -15,6 +15,19 @@ void main() {
   const channel = MethodChannel('lockin/native');
   const packageName = 'com.example.locked';
 
+  Future<void> expectNoOverflow(WidgetTester tester) async {
+    await tester.pump();
+    final exception = tester.takeException();
+    if (exception == null) {
+      return;
+    }
+    expect(
+      exception.toString(),
+      isNot(contains('overflowed')),
+      reason: exception.toString(),
+    );
+  }
+
   late List<String> requestedSourceFiles;
 
   setUp(() {
@@ -25,9 +38,7 @@ void main() {
       relockIntervalMinutes: 5,
       quizTypeIds: const <String>['true_false'],
       sourceFileNames: const <String>['set_a.txt', 'set_b.txt'],
-      questionCountByType: const <QuizType, int>{
-        QuizType.trueFalse: 2,
-      },
+      questionCountByType: const <QuizType, int>{QuizType.trueFalse: 2},
     );
 
     SharedPreferences.setMockInitialValues({
@@ -131,10 +142,65 @@ void main() {
 
       expect(find.text('Quiz types (single or mixed)'), findsOneWidget);
       expect(find.text('Spaced repetition mode'), findsOneWidget);
-      expect(find.text('Weak-topic focus'), findsOneWidget);
-      expect(find.text('Source file'), findsOneWidget);
+      expect(find.text('Weak-topic focus'), findsNothing);
+      expect(find.textContaining('Weak topics:'), findsNothing);
+      expect(find.text('Source file'), findsNothing);
+      expect(find.text('All sources'), findsNothing);
       expect(find.text('Re-lock interval (minutes)'), findsOneWidget);
       expect(find.text('Custom interval (1-240)'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'practice source scope chips stay overflow-free on compact screens',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'getStudyFiles':
+                return <Map<String, Object?>>[
+                  _studyFileRow(
+                    id: 1,
+                    name:
+                        'very_long_compact_practice_source_scope_file_name_a.txt',
+                  ),
+                  _studyFileRow(
+                    id: 2,
+                    name:
+                        'very_long_compact_practice_source_scope_file_name_b.txt',
+                  ),
+                ];
+              case 'getQuestionsBySourceFile':
+                final args = Map<String, Object?>.from(
+                  call.arguments as Map<dynamic, dynamic>,
+                );
+                final source = (args['sourceFile'] as String?) ?? '';
+                return <Map<String, Object?>>[_trueFalseQuestionRow(source)];
+              case 'recordQuizSessionDuration':
+                return null;
+              default:
+                return null;
+            }
+          });
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: QuizUnlockScreen(
+            packageName: packageName,
+            practiceMode: true,
+            enforceAssignedQuiz: true,
+            shuffleQuestions: false,
+          ),
+        ),
+      );
+
+      await tester.pumpAndSettle();
+      await expectNoOverflow(tester);
     },
   );
 }

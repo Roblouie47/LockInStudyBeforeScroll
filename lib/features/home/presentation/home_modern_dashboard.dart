@@ -10,6 +10,7 @@ import '../../../../core/models/models.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/theme/layout_tokens.dart';
 import '../../../../core/widgets/app_surfaces.dart';
+import '../../../../core/widgets/inline_banner_ad_slot.dart';
 import '../../../../core/services/issue_report_service.dart';
 import '../../../../core/services/launch_metrics_service.dart';
 import '../../../../core/services/native_channel_service.dart';
@@ -348,83 +349,87 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
         context: context,
         isScrollControlled: true,
         shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(_cardRadius)),
+          borderRadius: BorderRadius.vertical(
+            top: Radius.circular(_cardRadius),
+          ),
         ),
         builder: (context) {
           final theme = Theme.of(context);
           return StatefulBuilder(
             builder: (context, setSheetState) {
-            Future<void> pickScreenshot() async {
-              final picked = await FilePicker.platform.pickFiles(
-                type: FileType.custom,
-                allowedExtensions: const ['png', 'jpg', 'jpeg', 'webp'],
-                withData: false,
-              );
-              final path = picked?.files.single.path;
-              if (path == null || path.trim().isEmpty) {
-                return;
-              }
-              setSheetState(() => screenshotPath = path);
-            }
-
-            Future<void> submit() async {
-              if (submitting) {
-                return;
-              }
-              final now = DateTime.now();
-              if (lastSubmitAttemptAt != null &&
-                  now.difference(lastSubmitAttemptAt!) <
-                      const Duration(milliseconds: 800)) {
-                return;
-              }
-              lastSubmitAttemptAt = now;
-
-              final title = titleController.text.trim();
-              final description = descriptionController.text.trim();
-              if (title.isEmpty || description.isEmpty) {
-                setSheetState(() {
-                  formError =
-                      'Title and description are required to report an issue.';
-                });
-                return;
-              }
-
-              setSheetState(() {
-                submitting = true;
-                formError = null;
-              });
-
-              try {
-                await IssueReportService.submitIssueReport(
-                  title: title,
-                  description: description,
-                  screenshotPath: screenshotPath,
-                  includeDebugReport: includeDebugReport,
+              Future<void> pickScreenshot() async {
+                final picked = await FilePicker.platform.pickFiles(
+                  type: FileType.custom,
+                  allowedExtensions: const ['png', 'jpg', 'jpeg', 'webp'],
+                  withData: false,
                 );
-                if (!mounted) {
+                final path = picked?.files.single.path;
+                if (path == null || path.trim().isEmpty) {
                   return;
                 }
-                if (context.mounted) {
-                  Navigator.of(context).pop();
-                }
-                ScaffoldMessenger.of(this.context).showSnackBar(
-                  const SnackBar(
-                    content: Text('Your issue has been reported successfully.'),
-                  ),
-                );
-              } on IssueReportRateLimitException catch (error) {
-                setSheetState(() {
-                  submitting = false;
-                  formError = error.message;
-                });
-              } catch (_) {
-                setSheetState(() {
-                  submitting = false;
-                  formError =
-                      'Could not send the issue report. Please try again.';
-                });
+                setSheetState(() => screenshotPath = path);
               }
-            }
+
+              Future<void> submit() async {
+                if (submitting) {
+                  return;
+                }
+                final now = DateTime.now();
+                if (lastSubmitAttemptAt != null &&
+                    now.difference(lastSubmitAttemptAt!) <
+                        const Duration(milliseconds: 800)) {
+                  return;
+                }
+                lastSubmitAttemptAt = now;
+
+                final title = titleController.text.trim();
+                final description = descriptionController.text.trim();
+                if (title.isEmpty || description.isEmpty) {
+                  setSheetState(() {
+                    formError =
+                        'Title and description are required to report an issue.';
+                  });
+                  return;
+                }
+
+                setSheetState(() {
+                  submitting = true;
+                  formError = null;
+                });
+
+                try {
+                  await IssueReportService.submitIssueReport(
+                    title: title,
+                    description: description,
+                    screenshotPath: screenshotPath,
+                    includeDebugReport: includeDebugReport,
+                  );
+                  if (!mounted) {
+                    return;
+                  }
+                  if (context.mounted) {
+                    Navigator.of(context).pop();
+                  }
+                  ScaffoldMessenger.of(this.context).showSnackBar(
+                    const SnackBar(
+                      content: Text(
+                        'Your issue has been reported successfully.',
+                      ),
+                    ),
+                  );
+                } on IssueReportRateLimitException catch (error) {
+                  setSheetState(() {
+                    submitting = false;
+                    formError = error.message;
+                  });
+                } catch (_) {
+                  setSheetState(() {
+                    submitting = false;
+                    formError =
+                        'Could not send the issue report. Please try again.';
+                  });
+                }
+              }
 
               return SafeArea(
                 child: Padding(
@@ -842,6 +847,9 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      const InlineBannerAdSlot(
+                        placement: BannerAdPlacement.homeTop,
+                      ),
                       RepaintBoundary(child: _buildActionPanel(theme)),
                       const SizedBox(height: AppLayoutTokens.sectionGap),
                       if (!_hasAllRequiredPermissions) ...[

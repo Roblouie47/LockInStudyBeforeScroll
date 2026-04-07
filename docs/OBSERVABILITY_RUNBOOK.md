@@ -19,6 +19,12 @@ Operational events are emitted by `OperationalEventService` and include:
 - `quiz_generation_started`
 - `quiz_generation_succeeded`
 - `quiz_generation_failed`
+- `sync_endpoint_override_rejected`
+- `sync_session_rejected`
+- `sync_submit_rejected`
+- `sync_transport_pinning_failed`
+- `sync_queue_decrypt_failed`
+- `sync_queue_encryption_unavailable`
 
 Generation diagnostics fields:
 - `rejected_count_off_topic`
@@ -39,6 +45,10 @@ Generation diagnostics fields:
 
 3. Validate emergency unlock abuse signals:
 - Monitor ratio of emergency unlock success to lock events.
+
+4. Validate sync trust posture:
+- Track spikes in `sync_transport_pinning_failed` and `sync_submit_rejected`.
+- Track `sync_queue_decrypt_failed` after upgrades/migrations.
 
 ## Triage thresholds
 

@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import android.util.Log
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.lockin.app.data.LockInRepository
 import com.google.android.play.core.integrity.IntegrityManagerFactory
@@ -16,6 +17,7 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import com.lockin.app.service.ForegroundAppMonitorService
+import com.lockin.app.service.LockIntentSecurity
 import com.lockin.app.service.LockedAppsStore
 import com.lockin.app.service.MonitoringDiagnostics
 import com.lockin.app.service.PermissionUtils
@@ -23,13 +25,21 @@ import com.lockin.app.util.AppLaunchHelper
 import com.lockin.app.util.DocumentTextExtractor
 import com.lockin.app.util.nlp.NlpQuestionGenerator
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.io.File
 import java.security.MessageDigest
 
 class MainActivity : FlutterActivity() {
     private val channelName = "lockin/native"
+    private val securityLogTag = "LockInSecurity"
     private var pendingLockPayload: Map<String, Any?>? = null
     private val repository by lazy { LockInRepository(this) }
     private val trustedInstallerPackages = setOf("com.android.vending", "com.google.android.feedback")
@@ -52,6 +62,18 @@ class MainActivity : FlutterActivity() {
         "/system/bin/magisk",
         "/sbin/magisk",
     )
+    private val nativeScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val heavyRequestLock = Any()
+    private val heavyRequestWaiters = mutableMapOf<String, MutableList<MethodChannel.Result>>()
+    private val heavyRequestLastStartMs = mutableMapOf<String, Long>()
+
+    private val maxMethodPathLength = 4096
+    private val maxNoteTextChars = 160_000
+    private val maxTargetQuestionCount = 40
+    private val minTargetQuestionCount = 1
+    private val heavyRequestMinIntervalMs = 500L
+    private val maxConcurrentHeavyRequests = 2
+    private val heavyRequestSemaphore = Semaphore(maxConcurrentHeavyRequests)
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -66,43 +88,58 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onDestroy() {
+        super.onDestroy()
+        nativeScope.cancel()
+        synchronized(heavyRequestLock) {
+            val pendingResults = heavyRequestWaiters.values.flatten()
+            heavyRequestWaiters.clear()
+            pendingResults.forEach { waiter ->
+                waiter.error(
+                    "ACTIVITY_DESTROYED",
+                    "Native request was cancelled because the activity was destroyed.",
+                    null,
+                )
+            }
+        }
+    }
+
     private fun consumeLockPayload(intent: Intent?): Map<String, Any?>? {
-        val payload = extractLockPayload(intent) ?: return null
-        intent?.removeExtra("show_lock_overlay")
-        intent?.removeExtra("locked_package")
-        intent?.removeExtra("required_correct_answers")
-        intent?.removeExtra("relock_interval_minutes")
-        intent?.removeExtra("quiz_type")
-        intent?.removeExtra("quiz_types")
-        intent?.removeExtra("source_files")
+        val payload = extractLockPayload(intent)
+        intent?.removeExtra(LockIntentSecurity.EXTRA_SHOW_LOCK_OVERLAY)
+        intent?.removeExtra(LockIntentSecurity.EXTRA_LOCKED_PACKAGE)
+        intent?.removeExtra(LockIntentSecurity.EXTRA_REQUIRED_CORRECT_ANSWERS)
+        intent?.removeExtra(LockIntentSecurity.EXTRA_RELOCK_INTERVAL_MINUTES)
+        intent?.removeExtra(LockIntentSecurity.EXTRA_QUIZ_TYPE)
+        intent?.removeExtra(LockIntentSecurity.EXTRA_QUIZ_TYPES)
+        intent?.removeExtra(LockIntentSecurity.EXTRA_SOURCE_FILES)
+        intent?.removeExtra(LockIntentSecurity.EXTRA_LOCK_NONCE)
         setIntent(intent)
         return payload
     }
 
     private fun extractLockPayload(intent: Intent?): Map<String, Any?>? {
-        if (intent == null || !intent.getBooleanExtra("show_lock_overlay", false)) {
+        val request = LockIntentSecurity.extractLockRequest(intent)
+            ?: return null
+        val validation = LockIntentSecurity.consumeAndValidateLockRequest(this, request)
+        val payload = validation.payload ?: run {
+            logRejectedLockIntent(validation.failure)
             return null
         }
 
-        val quizTypes = intent.getStringArrayListExtra("quiz_types")
-            ?.map { it.trim().lowercase() }
-            ?.filter { it.isNotBlank() }
-            ?.distinct()
-            ?: emptyList()
-        val sourceFiles = intent.getStringArrayListExtra("source_files")
-            ?.map { it.trim() }
-            ?.filter { it.isNotBlank() }
-            ?.distinct()
-            ?: emptyList()
-
         return mapOf(
             "showLockOverlay" to true,
-            "lockedPackage" to intent.getStringExtra("locked_package"),
-            "requiredCorrectAnswers" to intent.getIntExtra("required_correct_answers", 3),
-            "relockIntervalMinutes" to intent.getIntExtra("relock_interval_minutes", 10),
-            "quizTypes" to quizTypes,
-            "sourceFiles" to sourceFiles,
+            "lockedPackage" to payload.packageName,
+            "requiredCorrectAnswers" to payload.requiredCorrectAnswers,
+            "relockIntervalMinutes" to payload.relockIntervalMinutes,
+            "quizTypes" to payload.quizTypes,
+            "sourceFiles" to payload.sourceFiles,
         )
+    }
+
+    private fun logRejectedLockIntent(failure: LockIntentSecurity.ValidationFailure?) {
+        val reason = failure?.name ?: "UNKNOWN"
+        Log.w(securityLogTag, "Rejected lock intent payload: $reason")
     }
 
     private fun toStringKeyMap(map: Map<*, *>): Map<String, Any?> {
@@ -145,6 +182,7 @@ class MainActivity : FlutterActivity() {
     private fun buildMonetizationRuntimeConfig(): Map<String, Any?> {
         return mapOf(
             "admobAndroidAppId" to BuildConfig.ADMOB_ANDROID_APP_ID,
+            "bannerAdUnitId" to BuildConfig.ADMOB_ANDROID_BANNER_AD_UNIT_ID,
             "rewardedAdUnitId" to BuildConfig.ADMOB_ANDROID_REWARDED_AD_UNIT_ID,
             "appOpenAdUnitId" to BuildConfig.ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID,
             "removeAdsProductId" to BuildConfig.REMOVE_ADS_PRODUCT_ID,
@@ -316,6 +354,115 @@ class MainActivity : FlutterActivity() {
                 false
             }
         }
+    }
+
+    private fun normalizeDifficulty(raw: String?): String {
+        return when (raw?.trim()?.lowercase()) {
+            "easy", "medium", "hard" -> raw.trim().lowercase()
+            else -> "medium"
+        }
+    }
+
+    private fun readSafePath(raw: Any?): String {
+        val path = (raw as? String)?.trim().orEmpty()
+        if (path.isBlank() || path.length > maxMethodPathLength) {
+            return ""
+        }
+        return path
+    }
+
+    private fun clampTargetCount(raw: Any?): Int {
+        val requested = (raw as? Number)?.toInt() ?: 12
+        return requested.coerceIn(minTargetQuestionCount, maxTargetQuestionCount)
+    }
+
+    private fun <T> runAsyncMethod(
+        result: MethodChannel.Result,
+        dispatcher: CoroutineDispatcher = Dispatchers.IO,
+        errorCode: String = "NATIVE_OPERATION_FAILED",
+        defaultMessage: String = "Native operation failed.",
+        block: suspend () -> T,
+    ) {
+        nativeScope.launch {
+            try {
+                val value = withContext(dispatcher) { block() }
+                result.success(value)
+            } catch (t: Throwable) {
+                result.error(errorCode, t.message ?: defaultMessage, null)
+            }
+        }
+    }
+
+    private fun <T> runDedupedHeavyMethod(
+        dedupeKey: String,
+        throttleBucket: String,
+        result: MethodChannel.Result,
+        dispatcher: CoroutineDispatcher = Dispatchers.Default,
+        errorCode: String,
+        defaultMessage: String,
+        block: suspend () -> T,
+    ) {
+        val shouldStart = synchronized(heavyRequestLock) {
+            val existing = heavyRequestWaiters[dedupeKey]
+            if (existing != null) {
+                existing.add(result)
+                false
+            } else {
+                val now = System.currentTimeMillis()
+                val lastStartedAt = heavyRequestLastStartMs[throttleBucket] ?: 0L
+                if (now - lastStartedAt < heavyRequestMinIntervalMs) {
+                    result.error(
+                        "REQUEST_THROTTLED",
+                        "Too many native requests are being issued. Please wait and retry.",
+                        null,
+                    )
+                    false
+                } else {
+                    heavyRequestLastStartMs[throttleBucket] = now
+                    heavyRequestWaiters[dedupeKey] = mutableListOf(result)
+                    true
+                }
+            }
+        }
+
+        if (!shouldStart) {
+            return
+        }
+
+        nativeScope.launch {
+            try {
+                val payload = withContext(dispatcher) {
+                    heavyRequestSemaphore.withPermit {
+                        block()
+                    }
+                }
+                completeHeavyRequestSuccess(dedupeKey, payload)
+            } catch (t: Throwable) {
+                completeHeavyRequestError(
+                    dedupeKey = dedupeKey,
+                    errorCode = errorCode,
+                    message = t.message ?: defaultMessage,
+                )
+            }
+        }
+    }
+
+    private fun completeHeavyRequestSuccess(dedupeKey: String, payload: Any?) {
+        val waiters = synchronized(heavyRequestLock) {
+            heavyRequestWaiters.remove(dedupeKey)?.toList().orEmpty()
+        }
+        waiters.forEach { waiter -> waiter.success(payload) }
+    }
+
+    private fun completeHeavyRequestError(
+        dedupeKey: String,
+        errorCode: String,
+        message: String,
+    ) {
+        val waiters = synchronized(heavyRequestLock) {
+            heavyRequestWaiters.remove(dedupeKey)?.toList().orEmpty()
+        }
+        waiters.forEach { waiter -> waiter.error(errorCode, message, null) }
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -502,30 +649,29 @@ class MainActivity : FlutterActivity() {
                     "insertNote" -> {
                         val args = call.arguments as? Map<*, *>
                         val note = args?.get("note") as? Map<*, *> ?: emptyMap<String, Any?>()
-                        val id = runBlocking(Dispatchers.IO) {
+                        runAsyncMethod(result) {
                             repository.insertNote(toStringKeyMap(note))
                         }
-                        result.success(id)
                     }
                     "getNotes" -> {
-                        val rows = runBlocking(Dispatchers.IO) { repository.getNotes() }
-                        result.success(rows)
+                        runAsyncMethod(result) { repository.getNotes() }
                     }
                     "deleteNote" -> {
                         val args = call.arguments as? Map<*, *>
                         val id = (args?.get("id") as? Number)?.toInt() ?: 0
-                        runBlocking(Dispatchers.IO) { repository.deleteNote(id) }
-                        result.success(true)
+                        runAsyncMethod(result) {
+                            repository.deleteNote(id)
+                            true
+                        }
                     }
                     "updateNote" -> {
                         val args = call.arguments as? Map<*, *>
                         val note = (args?.get("note") as? Map<*, *>)
                             ?.let { toStringKeyMap(it) }
                             ?: emptyMap<String, Any?>()
-                        val updated = runBlocking(Dispatchers.IO) {
+                        runAsyncMethod(result) {
                             repository.updateNote(note)
                         }
-                        result.success(updated)
                     }
                     "insertQuestions" -> {
                         val args = call.arguments as? Map<*, *>
@@ -533,20 +679,23 @@ class MainActivity : FlutterActivity() {
                             ?.mapNotNull { it as? Map<*, *> }
                             ?.map { toStringKeyMap(it) }
                             ?: emptyList()
-                        runBlocking(Dispatchers.IO) {
+                        runAsyncMethod(result) {
                             repository.insertQuestions(questions)
+                            true
                         }
-                        result.success(true)
                     }
                     "getQuestions" -> {
                         val args = call.arguments as? Map<*, *>
                         val noteId = (args?.get("noteId") as? Number)?.toInt()
-                        val difficulty = (args?.get("difficulty") as? String)?.lowercase()
+                        val difficulty =
+                            (args?.get("difficulty") as? String)
+                                ?.trim()
+                                ?.lowercase()
+                                ?.takeIf { it.isNotEmpty() }
                         val sourceFile = args?.get("sourceFile") as? String
-                        val rows = runBlocking(Dispatchers.IO) {
+                        runAsyncMethod(result) {
                             repository.getQuestions(noteId, difficulty, sourceFile)
                         }
-                        result.success(rows)
                     }
                     "getQuestionsBySourceFile" -> {
                         val args = call.arguments as? Map<*, *>
@@ -555,54 +704,49 @@ class MainActivity : FlutterActivity() {
                             result.success(emptyList<Map<String, Any?>>())
                             return@setMethodCallHandler
                         }
-                        val rows = runBlocking(Dispatchers.IO) {
+                        runAsyncMethod(result) {
                             repository.getQuestionsBySourceFile(sourceFile)
                         }
-                        result.success(rows)
                     }
                     "updateQuestion" -> {
                         val args = call.arguments as? Map<*, *>
                         val question = (args?.get("question") as? Map<*, *>)
                             ?.let { toStringKeyMap(it) }
                             ?: emptyMap<String, Any?>()
-                        val updated = runBlocking(Dispatchers.IO) {
+                        runAsyncMethod(result) {
                             repository.updateQuestion(question)
                         }
-                        result.success(updated)
                     }
                     "deleteQuestionsBySourceFile" -> {
                         val args = call.arguments as? Map<*, *>
                         val sourceFile = (args?.get("sourceFile") as? String)?.trim().orEmpty()
-                        runBlocking(Dispatchers.IO) {
+                        runAsyncMethod(result) {
                             repository.deleteQuestionsBySourceFile(sourceFile)
+                            true
                         }
-                        result.success(true)
                     }
                     "insertStudyFile" -> {
                         val args = call.arguments as? Map<*, *>
                         val studyFile = (args?.get("studyFile") as? Map<*, *>)
                             ?.let { toStringKeyMap(it) }
                             ?: emptyMap<String, Any?>()
-                        val id = runBlocking(Dispatchers.IO) {
+                        runAsyncMethod(result) {
                             repository.insertStudyFile(studyFile)
                         }
-                        result.success(id)
                     }
                     "getStudyFiles" -> {
-                        val rows = runBlocking(Dispatchers.IO) {
+                        runAsyncMethod(result) {
                             repository.getStudyFiles()
                         }
-                        result.success(rows)
                     }
                     "updateStudyFileQuizSet" -> {
                         val args = call.arguments as? Map<*, *>
                         val studyFile = (args?.get("studyFile") as? Map<*, *>)
                             ?.let { toStringKeyMap(it) }
                             ?: emptyMap<String, Any?>()
-                        val updated = runBlocking(Dispatchers.IO) {
+                        runAsyncMethod(result) {
                             repository.updateStudyFileQuizSet(studyFile)
                         }
-                        result.success(updated)
                     }
                     "deleteSourceFileQuizSet" -> {
                         val args = call.arguments as? Map<*, *>
@@ -612,147 +756,205 @@ class MainActivity : FlutterActivity() {
                             return@setMethodCallHandler
                         }
 
-                        runBlocking(Dispatchers.IO) {
+                        runAsyncMethod(result) {
                             repository.deleteSourceFileQuizSet(fileName)
+                            true
                         }
-                        result.success(true)
                     }
                     "upsertLockedApp" -> {
                         val args = call.arguments as? Map<*, *>
                         val lockedApp = (args?.get("lockedApp") as? Map<*, *>)
                             ?.let { toStringKeyMap(it) }
                             ?: emptyMap<String, Any?>()
-                        runBlocking(Dispatchers.IO) {
+                        runAsyncMethod(result) {
                             repository.upsertLockedApp(lockedApp)
+                            val pkg = lockedApp["package_name"] as? String
+                            val isLocked = (lockedApp["is_locked"] as? Number)?.toInt() == 1
+                            if (!pkg.isNullOrBlank()) {
+                                LockedAppsStore.setLocked(pkg, isLocked)
+                            }
+                            true
                         }
-                        val pkg = lockedApp["package_name"] as? String
-                        val isLocked = (lockedApp["is_locked"] as? Number)?.toInt() == 1
-                        if (!pkg.isNullOrBlank()) {
-                            LockedAppsStore.setLocked(pkg, isLocked)
-                        }
-                        result.success(true)
                     }
                     "getLockedApps" -> {
-                        val rows = runBlocking(Dispatchers.IO) { repository.getLockedApps() }
-                        result.success(rows)
+                        runAsyncMethod(result) { repository.getLockedApps() }
                     }
                     "setTemporaryUnlock" -> {
                         val args = call.arguments as? Map<*, *>
-                        val packageName = args?.get("packageName") as? String ?: ""
+                        val packageName = (args?.get("packageName") as? String)?.trim().orEmpty()
                         val until = args?.get("until") as? String
-                        runBlocking(Dispatchers.IO) {
+                        runAsyncMethod(result) {
                             repository.setTemporaryUnlock(packageName, until)
+                            LockedAppsStore.setTemporaryUnlock(packageName, until)
+                            true
                         }
-                        LockedAppsStore.setTemporaryUnlock(packageName, until)
-                        result.success(true)
                     }
                     "clearTemporaryUnlock" -> {
                         val args = call.arguments as? Map<*, *>
-                        val packageName = args?.get("packageName") as? String ?: ""
-                        runBlocking(Dispatchers.IO) {
+                        val packageName = (args?.get("packageName") as? String)?.trim().orEmpty()
+                        runAsyncMethod(result) {
                             repository.setTemporaryUnlock(packageName, null)
+                            LockedAppsStore.clearTemporaryUnlock(packageName)
+                            true
                         }
-                        LockedAppsStore.clearTemporaryUnlock(packageName)
-                        result.success(true)
                     }
                     "recordStudyStat" -> {
                         val args = call.arguments as? Map<*, *>
                         val correct = args?.get("correct") as? Boolean ?: false
-                        runBlocking(Dispatchers.IO) {
+                        runAsyncMethod(result) {
                             repository.recordStudyStat(correct)
+                            true
                         }
-                        result.success(true)
                     }
                     "recordStudyAttempt" -> {
                         val args = call.arguments as? Map<*, *>
                         val correct = args?.get("correct") as? Boolean ?: false
-                        val difficulty = args?.get("difficulty") as? String ?: "medium"
-                        val sourceFile = args?.get("sourceFile") as? String
-                        runBlocking(Dispatchers.IO) {
+                        val difficulty = normalizeDifficulty(args?.get("difficulty") as? String)
+                        val sourceFile = (args?.get("sourceFile") as? String)?.trim()
+                        runAsyncMethod(result) {
                             repository.recordStudyAttempt(correct, difficulty, sourceFile)
+                            true
                         }
-                        result.success(true)
                     }
                     "recordQuizSessionDuration" -> {
                         val args = call.arguments as? Map<*, *>
                         val startedAt = args?.get("startedAt") as? String
                         val endedAt = args?.get("endedAt") as? String
-                        runBlocking(Dispatchers.IO) {
+                        runAsyncMethod(result) {
                             repository.recordQuizSessionDuration(startedAt, endedAt)
+                            true
                         }
-                        result.success(true)
                     }
                     "getDifficultyAnalytics" -> {
-                        val rows = runBlocking(Dispatchers.IO) {
+                        runAsyncMethod(result) {
                             repository.getDifficultyAnalytics()
                         }
-                        result.success(rows)
                     }
                     "getTodayStats" -> {
-                        val map = runBlocking(Dispatchers.IO) {
+                        runAsyncMethod(result) {
                             repository.getTodayStats()
                         }
-                        result.success(map)
                     }
                     "getStudyStatsRange" -> {
                         val args = call.arguments as? Map<*, *>
-                        val days = (args?.get("days") as? Number)?.toInt() ?: 7
-                        val rows = runBlocking(Dispatchers.IO) {
+                        val days = ((args?.get("days") as? Number)?.toInt() ?: 7)
+                            .coerceIn(1, 365)
+                        runAsyncMethod(result) {
                             repository.getStudyStatsRange(days)
                         }
-                        result.success(rows)
                     }
                     "extractTextFromFile" -> {
                         val args = call.arguments as? Map<*, *>
-                        val path = args?.get("path") as? String ?: ""
-                        val fileNameHint = args?.get("fileNameHint") as? String
-                        val text = try {
-                            runBlocking(Dispatchers.IO) {
-                                DocumentTextExtractor.extract(path, fileNameHint)
-                            }
-                        } catch (t: Throwable) {
+                        val path = readSafePath(args?.get("path"))
+                        if (path.isBlank()) {
                             result.error(
-                                "EXTRACT_TEXT_FAILED",
-                                t.message ?: "Failed to extract text from file.",
-                                null
+                                "EXTRACT_TEXT_INVALID_ARGS",
+                                "A valid file path is required.",
+                                null,
                             )
                             return@setMethodCallHandler
                         }
-                        result.success(text)
+                        val fileNameHint =
+                            (args?.get("fileNameHint") as? String)?.trim()?.takeIf { it.isNotBlank() }
+                        val dedupeKey = "extract-text:$path:${fileNameHint ?: ""}"
+                        runDedupedHeavyMethod(
+                            dedupeKey = dedupeKey,
+                            throttleBucket = "extract-text",
+                            result = result,
+                            dispatcher = Dispatchers.IO,
+                            errorCode = "EXTRACT_TEXT_FAILED",
+                            defaultMessage = "Failed to extract text from file.",
+                        ) {
+                            DocumentTextExtractor.extract(path, fileNameHint)
+                        }
+                    }
+                    "extractTextFromFileDetailed" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val path = readSafePath(args?.get("path"))
+                        if (path.isBlank()) {
+                            result.error(
+                                "EXTRACT_TEXT_DETAILED_INVALID_ARGS",
+                                "A valid file path is required.",
+                                null,
+                            )
+                            return@setMethodCallHandler
+                        }
+                        val fileNameHint =
+                            (args?.get("fileNameHint") as? String)?.trim()?.takeIf { it.isNotBlank() }
+                        val dedupeKey = "extract-text-detailed:$path:${fileNameHint ?: ""}"
+                        runDedupedHeavyMethod(
+                            dedupeKey = dedupeKey,
+                            throttleBucket = "extract-text-detailed",
+                            result = result,
+                            dispatcher = Dispatchers.IO,
+                            errorCode = "EXTRACT_TEXT_DETAILED_FAILED",
+                            defaultMessage = "Failed to extract detailed text from file.",
+                        ) {
+                            DocumentTextExtractor.extractDetailed(path, fileNameHint)
+                        }
                     }
                     "extractImagesFromFile" -> {
                         val args = call.arguments as? Map<*, *>
-                        val path = args?.get("path") as? String ?: ""
-                        val fileNameHint = args?.get("fileNameHint") as? String
-                        val sourceFileName = args?.get("sourceFileName") as? String
-                        val images = try {
-                            runBlocking(Dispatchers.IO) {
-                                DocumentTextExtractor.extractImages(
-                                    path = path,
-                                    outputRootPath = filesDir.absolutePath,
-                                    sourceFileName = sourceFileName,
-                                    fileNameHint = fileNameHint,
-                                )
-                            }
-                        } catch (t: Throwable) {
+                        val path = readSafePath(args?.get("path"))
+                        if (path.isBlank()) {
                             result.error(
-                                "EXTRACT_IMAGES_FAILED",
-                                t.message ?: "Failed to extract images from file.",
-                                null
+                                "EXTRACT_IMAGES_INVALID_ARGS",
+                                "A valid file path is required.",
+                                null,
                             )
                             return@setMethodCallHandler
                         }
-                        result.success(images)
+                        val fileNameHint =
+                            (args?.get("fileNameHint") as? String)?.trim()?.takeIf { it.isNotBlank() }
+                        val sourceFileName =
+                            (args?.get("sourceFileName") as? String)?.trim()?.takeIf { it.isNotBlank() }
+                        val dedupeKey =
+                            "extract-images:$path:${sourceFileName ?: ""}:${fileNameHint ?: ""}"
+                        runDedupedHeavyMethod(
+                            dedupeKey = dedupeKey,
+                            throttleBucket = "extract-images",
+                            result = result,
+                            dispatcher = Dispatchers.IO,
+                            errorCode = "EXTRACT_IMAGES_FAILED",
+                            defaultMessage = "Failed to extract images from file.",
+                        ) {
+                            DocumentTextExtractor.extractImages(
+                                path = path,
+                                outputRootPath = filesDir.absolutePath,
+                                sourceFileName = sourceFileName,
+                                fileNameHint = fileNameHint,
+                            )
+                        }
                     }
                     "generateQuestionsFromText" -> {
                         val args = call.arguments as? Map<*, *>
-                        val noteId = (args?.get("noteId") as? Number)?.toInt() ?: 0
-                        val noteText = args?.get("noteText") as? String ?: ""
-                        val targetCount = (args?.get("targetCount") as? Number)?.toInt() ?: 12
-                        val difficulty = (args?.get("difficulty") as? String ?: "medium").lowercase()
-                        val sourceFile = args?.get("sourceFile") as? String
+                        val noteId = ((args?.get("noteId") as? Number)?.toInt() ?: 0)
+                            .coerceAtLeast(0)
+                        val noteText = (args?.get("noteText") as? String ?: "")
+                            .take(maxNoteTextChars)
+                        if (noteText.isBlank()) {
+                            result.error(
+                                "GENERATE_QUESTIONS_INVALID_ARGS",
+                                "Note text is required for question generation.",
+                                null,
+                            )
+                            return@setMethodCallHandler
+                        }
+                        val targetCount = clampTargetCount(args?.get("targetCount"))
+                        val difficulty = normalizeDifficulty(args?.get("difficulty") as? String)
+                        val sourceFile =
+                            (args?.get("sourceFile") as? String)?.trim()?.takeIf { it.isNotBlank() }
                         val exactMode = args?.get("exactMode") as? Boolean ?: false
-                        val generated = runBlocking(Dispatchers.Default) {
+                        val dedupeKey =
+                            "generate:$noteId:$targetCount:$difficulty:${sourceFile ?: ""}:$exactMode:${noteText.hashCode()}"
+                        runDedupedHeavyMethod(
+                            dedupeKey = dedupeKey,
+                            throttleBucket = "generate-questions",
+                            result = result,
+                            dispatcher = Dispatchers.Default,
+                            errorCode = "GENERATE_QUESTIONS_FAILED",
+                            defaultMessage = "Failed to generate questions from text.",
+                        ) {
                             NlpQuestionGenerator.generate(
                                 noteId = noteId,
                                 noteText = noteText,
@@ -762,7 +964,6 @@ class MainActivity : FlutterActivity() {
                                 exactMode = exactMode
                             )
                         }
-                        result.success(generated)
                     }
                     else -> result.notImplemented()
                 }

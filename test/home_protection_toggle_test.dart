@@ -10,6 +10,19 @@ void main() {
 
   const channel = MethodChannel('lockin/native');
 
+  Future<void> expectNoOverflow(WidgetTester tester) async {
+    await tester.pump();
+    final exception = tester.takeException();
+    if (exception == null) {
+      return;
+    }
+    expect(
+      exception.toString(),
+      isNot(contains('overflowed')),
+      reason: exception.toString(),
+    );
+  }
+
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
   });
@@ -609,4 +622,80 @@ void main() {
     expect(stopMonitoringCalls, 1);
     expect(find.text('Start protection'), findsOneWidget);
   });
+
+  testWidgets(
+    'Home dashboard and support sheets stay overflow-free on compact sizes',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'checkPermissions':
+                return {
+                  'usageStats': true,
+                  'overlay': true,
+                  'accessibility': true,
+                };
+              case 'getMonitoringHealth':
+                return {'is_running': false, 'last_heartbeat_at_ms': 0};
+              case 'getMonitoringDiagnostics':
+                return {
+                  'loop_count': 0,
+                  'avg_poll_delay_ms': 0.0,
+                  'lock_triggers': 0,
+                  'used_heap_mb': 0.0,
+                  'process_pss_mb': 0.0,
+                  'battery_percent': -1,
+                  'monitor_profile': 'unknown',
+                };
+              case 'startMonitoring':
+              case 'stopMonitoring':
+                return true;
+              default:
+                return null;
+            }
+          });
+
+      final tabIndex = ValueNotifier<int>(0);
+      addTearDown(tabIndex.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: HomeDashboardScreen(
+            activeTabIndexListenable: tabIndex,
+            showUploadHint: false,
+            onTapUploadCta: () {},
+            onStartGuidedSetup: () async {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle(const Duration(milliseconds: 400));
+      await expectNoOverflow(tester);
+
+      final supportCard = find.text('Support').first;
+      await tester.ensureVisible(supportCard);
+      await tester.pumpAndSettle();
+      await tester.tap(supportCard);
+      await tester.pumpAndSettle();
+      await expectNoOverflow(tester);
+
+      final reportIssueButton = find.widgetWithText(
+        FilledButton,
+        'Report issue',
+      );
+      await tester.ensureVisible(reportIssueButton);
+      await tester.tap(reportIssueButton);
+      await tester.pumpAndSettle();
+      await expectNoOverflow(tester);
+
+      tester.view.physicalSize = const Size(640, 320);
+      await tester.pump();
+      await tester.pumpAndSettle();
+      await expectNoOverflow(tester);
+    },
+  );
 }

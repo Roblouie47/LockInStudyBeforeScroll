@@ -21,6 +21,15 @@ class QuizGenerationFeedbackService {
   static const String saveFailureMessage =
       "We couldn't finish saving your quiz right now. Please try again.";
 
+  static bool _isUserFacingStateErrorMessage(String normalizedMessage) {
+    return normalizedMessage.startsWith(
+          "we couldn't generate enough reliable items for",
+        ) ||
+        normalizedMessage.startsWith('this source can safely support') ||
+        normalizedMessage.startsWith('ai-only mode is on') ||
+        normalizedMessage.startsWith('ai-only mode is blocked by security policy');
+  }
+
   static bool previewHasUsableContent(SmartQuizPreview? preview) {
     if (preview == null) {
       return false;
@@ -205,10 +214,7 @@ class QuizGenerationFeedbackService {
 
   static String messageForError(Object error) {
     final normalized = _normalizeError(error);
-    if (error is StateError &&
-        normalized.startsWith(
-          "we couldn't generate enough reliable items for",
-        )) {
+    if (error is StateError && _isUserFacingStateErrorMessage(normalized)) {
       return error.message;
     }
     if (normalized.contains('gpt4all')) {
@@ -239,8 +245,12 @@ class QuizGenerationFeedbackService {
     if (message == unreadableContentMessage) {
       return unreadableContentMessage;
     }
+    if (message.startsWith('AI-only mode')) {
+      return message;
+    }
     if (message == insufficientQuestionsMessage ||
         message.startsWith("We couldn't generate enough reliable items for") ||
+        message.startsWith('This source can safely support') ||
         message == weakContentMessage) {
       return weakContentStatus;
     }

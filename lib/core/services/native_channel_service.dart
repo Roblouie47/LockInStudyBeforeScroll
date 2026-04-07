@@ -1,11 +1,51 @@
 import 'package:flutter/services.dart';
 
+import '../config/app_feature_config.dart';
 import '../models/models.dart';
 
 class NativeChannelService {
   NativeChannelService._();
 
   static const MethodChannel _channel = MethodChannel('lockin/native');
+  static const int _maxPathLength = AppFeatureConfig.maxNativeMethodPathChars;
+  static const int _maxNoteTextChars = AppFeatureConfig.maxQuizSourceTextChars;
+  static const int _maxTargetQuestionCount =
+      AppFeatureConfig.maxQuizQuestionGenerationCount;
+
+  static String _normalizePath(String path) {
+    final normalized = path.trim();
+    if (normalized.isEmpty || normalized.length > _maxPathLength) {
+      return '';
+    }
+    return normalized;
+  }
+
+  static String? _normalizeOptionalText(String? value, {int maxLength = 255}) {
+    final normalized = value?.trim();
+    if (normalized == null || normalized.isEmpty) {
+      return null;
+    }
+    if (normalized.length <= maxLength) {
+      return normalized;
+    }
+    return normalized.substring(0, maxLength);
+  }
+
+  static String _normalizeDifficulty(String difficulty) {
+    switch (difficulty.trim().toLowerCase()) {
+      case 'easy':
+      case 'medium':
+      case 'hard':
+      case 'exact':
+        return difficulty.trim().toLowerCase();
+      default:
+        return 'medium';
+    }
+  }
+
+  static int _normalizeTargetCount(int targetCount) {
+    return targetCount.clamp(1, _maxTargetQuestionCount).toInt();
+  }
 
   static Future<Map<String, dynamic>> checkPermissions() async {
     final raw = await _channel.invokeMethod<dynamic>('checkPermissions');
@@ -144,12 +184,32 @@ class NativeChannelService {
     String path, {
     String? fileNameHint,
   }) async {
+    final normalizedPath = _normalizePath(path);
+    if (normalizedPath.isEmpty) {
+      return '';
+    }
+    final normalizedFileNameHint = _normalizeOptionalText(fileNameHint);
     final raw = await _channel.invokeMethod<String>('extractTextFromFile', {
-      'path': path,
-      if (fileNameHint != null && fileNameHint.trim().isNotEmpty)
-        'fileNameHint': fileNameHint,
+      'path': normalizedPath,
+      if (normalizedFileNameHint != null) 'fileNameHint': normalizedFileNameHint,
     });
     return raw ?? '';
+  }
+
+  static Future<Map<String, dynamic>> extractTextFromFileDetailed(
+    String path, {
+    String? fileNameHint,
+  }) async {
+    final normalizedPath = _normalizePath(path);
+    if (normalizedPath.isEmpty) {
+      return <String, dynamic>{};
+    }
+    final normalizedFileNameHint = _normalizeOptionalText(fileNameHint);
+    final raw = await _channel.invokeMethod<dynamic>('extractTextFromFileDetailed', {
+      'path': normalizedPath,
+      if (normalizedFileNameHint != null) 'fileNameHint': normalizedFileNameHint,
+    });
+    return Map<String, dynamic>.from((raw as Map?) ?? <String, dynamic>{});
   }
 
   static Future<List<ExtractedImageModel>> extractImagesFromFile(
@@ -157,12 +217,17 @@ class NativeChannelService {
     String? fileNameHint,
     String? sourceFileName,
   }) async {
+    final normalizedPath = _normalizePath(path);
+    if (normalizedPath.isEmpty) {
+      return const <ExtractedImageModel>[];
+    }
+    final normalizedFileNameHint = _normalizeOptionalText(fileNameHint);
+    final normalizedSourceFileName = _normalizeOptionalText(sourceFileName);
     final raw = await _channel.invokeMethod<dynamic>('extractImagesFromFile', {
-      'path': path,
-      if (fileNameHint != null && fileNameHint.trim().isNotEmpty)
-        'fileNameHint': fileNameHint,
-      if (sourceFileName != null && sourceFileName.trim().isNotEmpty)
-        'sourceFileName': sourceFileName,
+      'path': normalizedPath,
+      if (normalizedFileNameHint != null) 'fileNameHint': normalizedFileNameHint,
+      if (normalizedSourceFileName != null)
+        'sourceFileName': normalizedSourceFileName,
     });
 
     return (raw as List<dynamic>? ?? <dynamic>[])
@@ -181,13 +246,25 @@ class NativeChannelService {
     String? sourceFile,
     bool exactMode = false,
   }) async {
+    final normalizedNoteText = noteText.trim();
+    if (normalizedNoteText.isEmpty) {
+      return const <Map<String, dynamic>>[];
+    }
+    final boundedNoteText = normalizedNoteText.length <= _maxNoteTextChars
+        ? normalizedNoteText
+        : normalizedNoteText.substring(0, _maxNoteTextChars);
+    final normalizedTargetCount = _normalizeTargetCount(targetCount);
+    final normalizedDifficulty = _normalizeDifficulty(difficulty);
+    final normalizedSourceFile = _normalizeOptionalText(sourceFile);
+    final normalizedNoteId = noteId < 0 ? 0 : noteId;
+
     final raw = await _channel
         .invokeMethod<dynamic>('generateQuestionsFromText', {
-          'noteId': noteId,
-          'noteText': noteText,
-          'targetCount': targetCount,
-          'difficulty': difficulty,
-          'sourceFile': sourceFile,
+          'noteId': normalizedNoteId,
+          'noteText': boundedNoteText,
+          'targetCount': normalizedTargetCount,
+          'difficulty': normalizedDifficulty,
+          if (normalizedSourceFile != null) 'sourceFile': normalizedSourceFile,
           'exactMode': exactMode,
         });
 

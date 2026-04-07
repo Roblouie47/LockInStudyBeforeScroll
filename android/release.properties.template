@@ -3,7 +3,9 @@
 # CI/CD should prefer environment variables for these values.
 
 # Production AdMob configuration.
+# Do not use Google sample IDs (publisher 3940256099942544) for release.
 ADMOB_ANDROID_APP_ID=ca-app-pub-xxxxxxxxxxxxxxxx~yyyyyyyyyy
+ADMOB_ANDROID_BANNER_AD_UNIT_ID=ca-app-pub-xxxxxxxxxxxxxxxx/yyyyyyyyyy
 ADMOB_ANDROID_REWARDED_AD_UNIT_ID=ca-app-pub-xxxxxxxxxxxxxxxx/yyyyyyyyyy
 ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID=ca-app-pub-xxxxxxxxxxxxxxxx/yyyyyyyyyy
 
@@ -21,3 +23,23 @@ BILLING_BACKEND_TLS_PINS=sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=;sha
 # Play Integrity and app signature verification.
 PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER=123456789012
 EXPECTED_RELEASE_SIGNING_CERT_SHA256=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+
+# Support report backend (optional). If ISSUE_REPORT_ENDPOINT is set, pins are required.
+ISSUE_REPORT_ENDPOINT=https://api.example.com/support/issue-report
+ISSUE_REPORT_AUTH_SESSION_ENDPOINT=https://api.example.com/support/issue-report/session
+ISSUE_REPORT_TLS_PINS=sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+
+# Cloud sync backend (optional). Leave SYNC_ENDPOINT empty to keep sync disabled.
+# When enabled, SYNC_TLS_PINS is required. Allowed endpoints can include additional trusted sync hosts.
+SYNC_ENDPOINT=https://api.example.com/sync/events
+SYNC_AUTH_SESSION_ENDPOINT=https://api.example.com/sync/events/session
+SYNC_ALLOWED_ENDPOINTS=https://api.example.com/sync/events
+SYNC_TLS_PINS=sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+
+# Local AI loopback for production is disabled by default.
+# Enable only for trusted deployments that implement a trust probe at:
+#   <LOCKIN_LOCAL_AI_ENDPOINT base>/lockin/trust
+# returning header: x-lockin-trust-proof (HMAC-SHA256 hex of nonce with the shared token).
+LOCKIN_ALLOW_LOCAL_AI_LOOPBACK_IN_PROD=false
+LOCKIN_LOCAL_AI_ENDPOINT=http://127.0.0.1:4891/v1/chat/completions
+LOCKIN_LOCAL_AI_TRUST_TOKEN=

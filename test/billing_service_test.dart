@@ -12,6 +12,7 @@ void main() {
 
   const runtimeConfig = MonetizationRuntimeConfig(
     admobAndroidAppId: 'prod-app-id',
+    bannerAdUnitId: 'prod-banner-id',
     rewardedAdUnitId: 'prod-rewarded-id',
     appOpenAdUnitId: 'prod-app-open-id',
     removeAdsProductId: 'remove_ads_99_php',
@@ -148,6 +149,63 @@ void main() {
       expect(snapshot.verifiedPurchase, isTrue);
       expect(snapshot.offlineGraceActive, isTrue);
       expect(access, isTrue);
+    },
+  );
+
+  test(
+    'stale store availability is not trusted forever for ad-free access',
+    () async {
+      final staleCheckedAt = DateTime.now().subtract(const Duration(hours: 2));
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'billing_store_available': true,
+        'billing_last_checked_at_ms': staleCheckedAt.millisecondsSinceEpoch,
+        'billing_last_purchase_token': 'purchase-token',
+      });
+
+      BillingService.debugSetOnlineOverride(() async => false);
+      BillingService.debugSetStoredProofOverride(() async {
+        return <String, String>{
+          'payloadB64': 'payload',
+          'signatureB64': 'signature',
+        };
+      });
+      BillingService.debugSetSignedProofVerificationOverride(
+        ({required String payloadB64, required String signatureB64}) async =>
+            true,
+      );
+      BillingService.debugSetProofClaimValidationOverride(({
+        required String payloadB64,
+        required DateTime now,
+      }) {
+        return <String, Object?>{
+          'trusted': true,
+          'jti': 'proof-jti-stale-store-1',
+          'purchaseTokenHash': fakePurchaseTokenHash,
+          'accountBindingHash': 'acct-binding-stale-1',
+          'deviceBindingHash': 'device-binding-stale-1',
+          'issuedAtMs': now.millisecondsSinceEpoch,
+          'expiresAtMs': now
+              .add(const Duration(hours: 1))
+              .millisecondsSinceEpoch,
+          'verifiedAtMs': now.millisecondsSinceEpoch,
+        };
+      });
+      BillingService.debugSetSecurityPostureOverride(({
+        required bool forceRefresh,
+      }) async {
+        return <String, dynamic>{
+          'storeInstallerTrusted': true,
+          'signingCertTrusted': true,
+          'deviceBindingHash': 'device-binding-stale-1',
+        };
+      });
+
+      final snapshot = await BillingService.getSnapshot(refreshIfStale: false);
+
+      expect(snapshot.storeAvailable, isFalse);
+      expect(snapshot.offlineGraceActive, isTrue);
+      expect(snapshot.adFreeActive, isTrue);
+      expect(snapshot.statusMessage, contains('Offline mode'));
     },
   );
 

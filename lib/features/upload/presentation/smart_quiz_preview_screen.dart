@@ -402,7 +402,7 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
         ? _enabledRecords
         : _enabledRecords
               .where(
-                (record) => record.supportedQuizTypes.contains(selectedType),
+                (record) => _primaryQuizTypeForRecord(record) == selectedType,
               )
               .toList(growable: false);
     final sorted = filtered.toList(growable: false)
@@ -457,24 +457,19 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
   }
 
   int _primaryRecordTypeOrder(StructuredQuizRecord record) {
-    if (record.supportedQuizTypes.isEmpty) {
+    final primaryType = _primaryQuizTypeForRecord(record);
+    if (primaryType == null) {
       return _quizTypeFilterOrder.length + 1;
     }
-    final orders =
-        record.supportedQuizTypes
-            .map((type) {
-              final configured = _quizTypeFilterOrder.indexOf(type);
-              if (configured >= 0) {
-                return configured;
-              }
-              final fallback = QuizType.values.indexOf(type);
-              return fallback >= 0
-                  ? _quizTypeFilterOrder.length + fallback
-                  : _quizTypeFilterOrder.length + 1;
-            })
-            .toList(growable: false)
-          ..sort();
-    return orders.first;
+    final configured = _quizTypeFilterOrder.indexOf(primaryType);
+    if (configured >= 0) {
+      return configured;
+    }
+    final fallback = QuizType.values.indexOf(primaryType);
+    if (fallback >= 0) {
+      return _quizTypeFilterOrder.length + fallback;
+    }
+    return _quizTypeFilterOrder.length + 1;
   }
 
   int _compareStructuredRecordsForDisplay(
@@ -495,22 +490,19 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
   }
 
   QuizType? _primaryQuizTypeForRecord(StructuredQuizRecord record) {
-    if (record.supportedQuizTypes.isEmpty) {
+    final supportedTypes = record.supportedQuizTypes;
+    if (supportedTypes.isEmpty) {
       return null;
     }
-    final sorted = record.supportedQuizTypes.toList(growable: false)
-      ..sort((left, right) {
-        final leftOrder = _quizTypeFilterOrder.indexOf(left);
-        final rightOrder = _quizTypeFilterOrder.indexOf(right);
-        final normalizedLeft = leftOrder >= 0
-            ? leftOrder
-            : _quizTypeFilterOrder.length + QuizType.values.indexOf(left);
-        final normalizedRight = rightOrder >= 0
-            ? rightOrder
-            : _quizTypeFilterOrder.length + QuizType.values.indexOf(right);
-        return normalizedLeft.compareTo(normalizedRight);
-      });
-    return sorted.first;
+
+    final allowed = _availableRecordQuizTypeFilters.toSet();
+    for (final type in supportedTypes) {
+      if (allowed.contains(type)) {
+        return type;
+      }
+    }
+
+    return supportedTypes.first;
   }
 
   bool _isManualCandidate(SmartQuizCandidate candidate) {
@@ -815,7 +807,7 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
       .length;
 
   int _recordQuizTypeCount(QuizType type) => _enabledRecords
-      .where((record) => record.supportedQuizTypes.contains(type))
+      .where((record) => _primaryQuizTypeForRecord(record) == type)
       .length;
 
   List<ParsedContentItem> _itemsForGroup(String groupId) => _items
@@ -3119,21 +3111,17 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
           child: AppSectionCard(
             padding: const EdgeInsets.all(12),
             accentColor: scheme.primary,
-            child: Row(
+            child: AppAdaptiveButtonGroup(
+              breakpoint: 540,
               children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: () => Navigator.of(context).pop(),
-                    child: const Text('Back'),
-                  ),
+                OutlinedButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: const Text('Back'),
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: FilledButton.icon(
-                    onPressed: () => Navigator.of(context).pop(_returnPreview),
-                    icon: const Icon(Icons.check_circle_outline_rounded),
-                    label: const Text('Use these quiz items'),
-                  ),
+                FilledButton.icon(
+                  onPressed: () => Navigator.of(context).pop(_returnPreview),
+                  icon: const Icon(Icons.check_circle_outline_rounded),
+                  label: const Text('Use these quiz items'),
                 ),
               ],
             ),
@@ -3349,6 +3337,95 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
             diagnostics.metadata['record_parser_counts'] as Map,
           )
         : const <String, Object?>{};
+    final topicCoverageSummary =
+        diagnostics.metadata['topic_coverage_summary'] is Map
+        ? Map<String, Object?>.from(
+            diagnostics.metadata['topic_coverage_summary'] as Map,
+          )
+        : const <String, Object?>{};
+    final recordTopicDistribution =
+        diagnostics.metadata['record_topic_distribution'] is Map
+        ? Map<String, Object?>.from(
+            diagnostics.metadata['record_topic_distribution'] as Map,
+          )
+        : const <String, Object?>{};
+    final secondPassRecovery =
+        diagnostics.metadata['second_pass_recovery'] is Map
+        ? Map<String, Object?>.from(
+            diagnostics.metadata['second_pass_recovery'] as Map,
+          )
+        : const <String, Object?>{};
+    final ocrDiagnosticsRaw =
+      preview.metadata['ocr_extraction_diagnostics'] ??
+      diagnostics.metadata['ocr_extraction_diagnostics'];
+    final ocrDiagnostics = ocrDiagnosticsRaw is Map
+      ? Map<String, Object?>.from(ocrDiagnosticsRaw)
+      : const <String, Object?>{};
+    final ocrImagesProcessed =
+      (ocrDiagnostics['images_processed'] as num?)?.toInt() ?? 0;
+    final ocrImagesAccepted =
+      (ocrDiagnostics['images_with_usable_ocr'] as num?)?.toInt() ?? 0;
+    final ocrImagesRejected =
+      (ocrDiagnostics['images_rejected_noisy'] as num?)?.toInt() ?? 0;
+    final ocrAcceptedChars =
+      (ocrDiagnostics['ocr_text_accepted_chars'] as num?)?.toInt() ?? 0;
+    final ocrRejectedChars =
+      (ocrDiagnostics['ocr_text_rejected_chars'] as num?)?.toInt() ?? 0;
+    final ocrAverageQuality =
+      (ocrDiagnostics['average_accepted_quality_score'] as num?)?.toDouble() ??
+      0.0;
+    final ocrAcceptedSources =
+      ocrDiagnostics['accepted_sources'] is List
+      ? List<Map<String, Object?>>.from(
+        (ocrDiagnostics['accepted_sources'] as List)
+          .whereType<Map>()
+          .map((entry) => Map<String, Object?>.from(entry)),
+        )
+      : const <Map<String, Object?>>[];
+    final ocrRejectedSources =
+      ocrDiagnostics['rejected_sources'] is List
+      ? List<Map<String, Object?>>.from(
+        (ocrDiagnostics['rejected_sources'] as List)
+          .whereType<Map>()
+          .map((entry) => Map<String, Object?>.from(entry)),
+        )
+      : const <Map<String, Object?>>[];
+    final skippedTopicDiagnostics =
+        diagnostics.metadata['skipped_topic_diagnostics'] is List
+        ? List<Map<String, Object?>>.from(
+            (diagnostics.metadata['skipped_topic_diagnostics'] as List)
+                .whereType<Map>()
+                .map((entry) => Map<String, Object?>.from(entry)),
+          )
+        : const <Map<String, Object?>>[];
+    final dominantTopicShare = _safeUnitInterval(
+      (diagnostics.metadata['dominant_record_topic_share'] as num?)
+              ?.toDouble() ??
+          0.0,
+    );
+    final recoveryCandidateLineCount =
+        (secondPassRecovery['candidate_line_count'] as num?)?.toInt() ?? 0;
+    final fullyUncoveredTopicCount =
+        (diagnostics.metadata['fully_uncovered_topic_count'] as num?)
+            ?.toInt() ??
+        0;
+    final heavilySkippedTopicCount =
+        (diagnostics.metadata['heavily_skipped_topic_count'] as num?)
+            ?.toInt() ??
+        0;
+    var summaryUncoveredTopics = 0;
+    for (final value in topicCoverageSummary.values) {
+      if (value is! Map) {
+        continue;
+      }
+      final topicMap = Map<String, Object?>.from(value);
+      final totalLines = (topicMap['total_lines'] as num?)?.toInt() ?? 0;
+      final parsedLines = (topicMap['parsed_lines'] as num?)?.toInt() ?? 0;
+      final groupedLines = (topicMap['grouped_lines'] as num?)?.toInt() ?? 0;
+      if (totalLines > 0 && (parsedLines + groupedLines) <= 0) {
+        summaryUncoveredTopics += 1;
+      }
+    }
     final topRecordParserEntry = recordParserCounts.entries
         .fold<MapEntry<String, Object?>?>(null, (best, entry) {
           final bestCount = best?.value is num
@@ -3464,6 +3541,18 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
                 label: 'Recovered',
                 value: '${diagnostics.secondPassRecoveredRecordCount}',
               ),
+              if (ocrImagesProcessed > 0)
+                _PreviewStatChip(
+                  icon: Icons.image_search_rounded,
+                  label: 'OCR images',
+                  value: '$ocrImagesAccepted/$ocrImagesProcessed',
+                ),
+              if (ocrAcceptedChars > 0)
+                _PreviewStatChip(
+                  icon: Icons.text_fields_rounded,
+                  label: 'OCR chars',
+                  value: '$ocrAcceptedChars',
+                ),
             ],
           ),
           const SizedBox(height: 14),
@@ -3503,7 +3592,13 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
           ],
           if (topRecordParserEntry != null ||
               diagnostics.weakAreas.isNotEmpty ||
-              diagnostics.sectionCoverage.isNotEmpty) ...[
+              diagnostics.sectionCoverage.isNotEmpty ||
+              ocrDiagnostics.isNotEmpty ||
+              topicCoverageSummary.isNotEmpty ||
+              recordTopicDistribution.isNotEmpty ||
+              skippedTopicDiagnostics.isNotEmpty ||
+              secondPassRecovery.isNotEmpty ||
+              dominantTopicShare > 0) ...[
             const SizedBox(height: 14),
             Container(
               padding: const EdgeInsets.all(14),
@@ -3539,6 +3634,73 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
                           ),
                           visualDensity: VisualDensity.compact,
                         ),
+                      if (ocrDiagnostics.isNotEmpty)
+                        Chip(
+                          label: Text(
+                            'OCR usable: $ocrImagesAccepted/$ocrImagesProcessed',
+                          ),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      if (ocrImagesRejected > 0)
+                        Chip(
+                          label: Text('OCR rejected: $ocrImagesRejected'),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      if (ocrAverageQuality > 0)
+                        Chip(
+                          label: Text(
+                            'OCR quality: ${ocrAverageQuality.toStringAsFixed(2)}',
+                          ),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      if (ocrRejectedChars > 0)
+                        Chip(
+                          label: Text('OCR rejected chars: $ocrRejectedChars'),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      if (topicCoverageSummary.isNotEmpty)
+                        Chip(
+                          label: Text(
+                            'Topics tracked: ${topicCoverageSummary.length}',
+                          ),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      if (recordTopicDistribution.isNotEmpty)
+                        Chip(
+                          label: Text(
+                            'Topics represented: ${recordTopicDistribution.length}',
+                          ),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      if ((summaryUncoveredTopics + fullyUncoveredTopicCount) >
+                          0)
+                        Chip(
+                          label: Text(
+                            'Uncovered topics: ${summaryUncoveredTopics + fullyUncoveredTopicCount}',
+                          ),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      if (heavilySkippedTopicCount > 0)
+                        Chip(
+                          label: Text(
+                            'Partially covered topics: $heavilySkippedTopicCount',
+                          ),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      if (dominantTopicShare > 0)
+                        Chip(
+                          label: Text(
+                            'Dominant share: ${(dominantTopicShare * 100).toStringAsFixed(0)}%',
+                          ),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      if (recoveryCandidateLineCount > 0)
+                        Chip(
+                          label: Text(
+                            'Recovery candidates: $recoveryCandidateLineCount',
+                          ),
+                          visualDensity: VisualDensity.compact,
+                        ),
                       Chip(
                         label: Text(
                           'Stages: ${diagnostics.stageSummaries.length}',
@@ -3547,6 +3709,27 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
                       ),
                     ],
                   ),
+                  if (ocrAcceptedSources.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      'Top OCR source: ${ocrAcceptedSources.first['source_tag'] ?? 'unknown'}',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                    if ('${ocrAcceptedSources.first['context_heading'] ?? ''}'
+                        .trim()
+                        .isNotEmpty)
+                      Text(
+                        'Mapped context: ${ocrAcceptedSources.first['context_heading']}',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                  ],
+                  if (ocrRejectedSources.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      'Most recent OCR rejection: ${ocrRejectedSources.first['reason'] ?? 'quality_gate'}',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  ],
                   if (diagnostics.weakAreas.isNotEmpty) ...[
                     const SizedBox(height: 10),
                     Text(

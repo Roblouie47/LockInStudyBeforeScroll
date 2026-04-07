@@ -10,6 +10,19 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const channel = MethodChannel('lockin/native');
 
+  Future<void> expectNoOverflow(WidgetTester tester) async {
+    await tester.pump();
+    final exception = tester.takeException();
+    if (exception == null) {
+      return;
+    }
+    expect(
+      exception.toString(),
+      isNot(contains('overflowed')),
+      reason: exception.toString(),
+    );
+  }
+
   setUp(() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
   });
@@ -328,4 +341,150 @@ void main() {
 
     await SyncQueueService.instance.clearQueueForTesting();
   });
+
+  testWidgets(
+    'Locked Apps stays overflow-free on compact screens and in the rule editor',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'getStudyFiles':
+                return <Map<String, Object?>>[
+                  <String, Object?>{
+                    'id': 1,
+                    'file_name':
+                        'Very long communication lecture reviewer set for locked app practice.txt',
+                    'file_type': 'txt',
+                    'extracted_text': 'content',
+                    'created_at': DateTime(2026, 1, 1).toIso8601String(),
+                  },
+                  <String, Object?>{
+                    'id': 2,
+                    'file_name':
+                        'Extended biology process and classification reviewer source set.txt',
+                    'file_type': 'txt',
+                    'extracted_text': 'content',
+                    'created_at': DateTime(2026, 1, 1).toIso8601String(),
+                  },
+                ];
+              case 'getLaunchableApps':
+                return <Map<String, Object?>>[
+                  <String, Object?>{
+                    'package_name': 'com.example.extremely.long.package',
+                    'app_name':
+                        'A Very Long Example App Name For Compact Locked Screens',
+                  },
+                ];
+              case 'getLockedApps':
+                return <Map<String, Object?>>[
+                  <String, Object?>{
+                    'id': 1,
+                    'package_name': 'com.example.extremely.long.package',
+                    'app_name':
+                        'A Very Long Example App Name For Compact Locked Screens',
+                    'is_locked': 1,
+                    'temporary_unlock_until': null,
+                  },
+                ];
+              case 'syncLockedApps':
+              case 'upsertLockedApp':
+                return null;
+              default:
+                return null;
+            }
+          });
+
+      await tester.pumpWidget(
+        const MaterialApp(home: Scaffold(body: LockedAppsScreen())),
+      );
+      await tester.pumpAndSettle();
+      await expectNoOverflow(tester);
+
+      final editButton = find.widgetWithText(OutlinedButton, 'Edit');
+      await tester.ensureVisible(editButton);
+      await tester.pumpAndSettle();
+      await tester.tap(editButton, warnIfMissed: false);
+      await tester.pumpAndSettle();
+      await expectNoOverflow(tester);
+
+      final saveButton = find.widgetWithText(FilledButton, 'Save');
+      await tester.ensureVisible(saveButton);
+      await tester.tap(saveButton, warnIfMissed: false);
+      await tester.pumpAndSettle();
+
+      tester.view.physicalSize = const Size(640, 320);
+      await tester.pump();
+      await tester.pumpAndSettle();
+      await expectNoOverflow(tester);
+    },
+  );
+
+  testWidgets(
+    'Locked Apps search stays usable and overflow-free when keyboard opens',
+    (tester) async {
+      tester.view.physicalSize = const Size(430, 760);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetViewInsets);
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'getStudyFiles':
+                return <Map<String, Object?>>[];
+              case 'getLaunchableApps':
+                return <Map<String, Object?>>[
+                  <String, Object?>{
+                    'package_name': 'com.example.alpha',
+                    'app_name': 'Alpha',
+                  },
+                  <String, Object?>{
+                    'package_name': 'com.example.beta',
+                    'app_name': 'Beta',
+                  },
+                ];
+              case 'getLockedApps':
+                return <Map<String, Object?>>[];
+              case 'syncLockedApps':
+              case 'upsertLockedApp':
+                return null;
+              default:
+                return null;
+            }
+          });
+
+      await tester.pumpWidget(
+        const MaterialApp(home: Scaffold(body: LockedAppsScreen())),
+      );
+      await tester.pumpAndSettle();
+      await expectNoOverflow(tester);
+
+      final searchField = find.byType(TextField).first;
+      expect(searchField, findsOneWidget);
+
+      await tester.tap(searchField);
+      await tester.pump();
+
+      tester.view.viewInsets = const FakeViewPadding(bottom: 320);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 180));
+      await expectNoOverflow(tester);
+
+      await tester.enterText(searchField, 'beta');
+      await tester.pumpAndSettle();
+      await expectNoOverflow(tester);
+
+      await tester.ensureVisible(searchField);
+      await tester.pump();
+
+      expect(find.text('Beta'), findsOneWidget);
+      expect(find.text('Alpha'), findsNothing);
+    },
+  );
 }

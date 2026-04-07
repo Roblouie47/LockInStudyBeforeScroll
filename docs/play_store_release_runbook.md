@@ -10,6 +10,7 @@
   - release env vars in CI/CD
 - Required release config keys:
   - `ADMOB_ANDROID_APP_ID`
+  - `ADMOB_ANDROID_BANNER_AD_UNIT_ID`
   - `ADMOB_ANDROID_REWARDED_AD_UNIT_ID`
   - `ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID`
   - `REMOVE_ADS_PRODUCT_ID`
@@ -18,6 +19,17 @@
   - `BILLING_BACKEND_TLS_PINS`
   - `PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER`
   - `EXPECTED_RELEASE_SIGNING_CERT_SHA256`
+- Optional secure support backend keys (if support backend mode is enabled):
+  - `ISSUE_REPORT_ENDPOINT` (HTTPS)
+  - `ISSUE_REPORT_AUTH_SESSION_ENDPOINT` (HTTPS, same host/port as issue endpoint)
+  - `ISSUE_REPORT_TLS_PINS`
+- Optional secure sync backend keys (if cloud sync is enabled):
+  - `SYNC_ENDPOINT` (HTTPS)
+  - `SYNC_AUTH_SESSION_ENDPOINT` (HTTPS, same host/port as sync endpoint)
+  - `SYNC_ALLOWED_ENDPOINTS` (optional extra HTTPS allowlist entries)
+  - `SYNC_TLS_PINS`
+
+`scripts/build_android_release.ps1` validates these values and forwards configured support/sync keys to Flutter via `--dart-define` for release builds.
 
 Recommended local release command (from repo root):
 
@@ -41,7 +53,7 @@ Equivalent manual Flutter commands:
 
 ## Internal Testing Gate
 
-- Build a signed release `aab` with production `ADMOB_ANDROID_APP_ID`, `ADMOB_ANDROID_REWARDED_AD_UNIT_ID`, and `ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID`.
+- Build a signed release `aab` with production `ADMOB_ANDROID_APP_ID`, `ADMOB_ANDROID_BANNER_AD_UNIT_ID`, `ADMOB_ANDROID_REWARDED_AD_UNIT_ID`, and `ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID`.
 - Upload to the Play internal track first, not production.
 - Run one real-device purchase + restore smoke test against the internal track artifact before any wider rollout.
 - Execute `docs/INTERNAL_TRACK_BILLING_SMOKE_TEST.md` and attach evidence.
@@ -111,12 +123,15 @@ Equivalent manual Flutter commands:
 
 - Production signing configured
 - Production AdMob app ID configured
+- Production banner ad unit configured
 - Production rewarded ad unit configured
 - Production app-open ad unit configured
 - Billing backend base URL configured
 - Billing backend signing key configured
 - Billing backend TLS pin set configured
 - Play Integrity cloud project number configured
+- Support backend endpoint/pins validated when configured
+- Sync backend endpoint/pins validated when configured
 - Privacy policy URL ready in Play Console
 - Accessibility disclosure reviewed
 - Usage Access and Overlay rationale reviewed

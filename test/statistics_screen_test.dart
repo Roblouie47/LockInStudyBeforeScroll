@@ -16,6 +16,19 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const channel = MethodChannel('lockin/native');
 
+  Future<void> expectNoOverflow(WidgetTester tester) async {
+    await tester.pump();
+    final exception = tester.takeException();
+    if (exception == null) {
+      return;
+    }
+    expect(
+      exception.toString(),
+      isNot(contains('overflowed')),
+      reason: exception.toString(),
+    );
+  }
+
   Future<void> pumpStatisticsScreen(
     WidgetTester tester, {
     AchievementService? achievementService,
@@ -449,4 +462,36 @@ void main() {
       );
     },
   );
+
+  testWidgets('Statistics stays overflow-free on compact portrait and landscape',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await pumpStatisticsScreen(tester);
+    await expectNoOverflow(tester);
+
+    await tester.scrollUntilVisible(
+      find.text('communication'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.longPress(find.text('communication'));
+    await tester.pumpAndSettle();
+    await expectNoOverflow(tester);
+
+    await tester.tap(find.text('Practice again'));
+    await tester.pumpAndSettle();
+    await expectNoOverflow(tester);
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    tester.view.physicalSize = const Size(640, 320);
+    await tester.pump();
+    await tester.pumpAndSettle();
+    await expectNoOverflow(tester);
+  });
 }
