@@ -15,6 +15,7 @@ This matrix maps each sensitive Android permission or capability to user-facing 
 ## Behavior parity checks
 
 - [x] No hidden feature uses these permissions outside lock/study scope.
+- [x] Billing security posture does not scan installed app package names and does not rely on `<queries>` package lists.
 - [x] No ad/credential overlay behavior exists.
 - [x] No raw extracted note text is emitted in operational telemetry.
 - [x] Privacy policy language matches above matrix.

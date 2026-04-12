@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
@@ -42,15 +43,25 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
   void initState() {
     super.initState();
     _searchController.addListener(_onSearchChanged);
+    _db.quizSetCatalogRevisionListenable.addListener(
+      _handleQuizSetCatalogChanged,
+    );
     _loadInstalledApps();
   }
 
   @override
   void dispose() {
+    _db.quizSetCatalogRevisionListenable.removeListener(
+      _handleQuizSetCatalogChanged,
+    );
     _searchController
       ..removeListener(_onSearchChanged)
       ..dispose();
     super.dispose();
+  }
+
+  void _handleQuizSetCatalogChanged() {
+    unawaited(_refreshStudyFilesSnapshot());
   }
 
   void _onSearchChanged() {
@@ -128,6 +139,18 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
     await _loadInstalledApps();
   }
 
+  Future<void> _refreshStudyFilesSnapshot() async {
+    final studyFiles = await _db.getStudyFiles();
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _studyFiles
+        ..clear()
+        ..addAll(studyFiles);
+    });
+  }
+
   void _setActiveFilter(_LockedAppsViewFilter filter) {
     if (_activeFilter == filter || !mounted) {
       return;
@@ -155,6 +178,10 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
   }
 
   Future<void> _toggleLock(LockedAppModel app, bool shouldLock) async {
+    if (app.isLocked == shouldLock) {
+      return;
+    }
+
     final updated = LockedAppModel(
       id: app.id,
       packageName: app.packageName,
@@ -163,8 +190,14 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
       temporaryUnlockUntil: app.temporaryUnlockUntil,
     );
 
-    final currentIndex = _apps.indexWhere((e) => e.packageName == app.packageName);
+    final currentIndex = _apps.indexWhere(
+      (e) => e.packageName == app.packageName,
+    );
     final previous = currentIndex >= 0 ? _apps[currentIndex] : null;
+    final wasLocked = previous?.isLocked ?? app.isLocked;
+    if (wasLocked == shouldLock) {
+      return;
+    }
 
     if (mounted && currentIndex >= 0) {
       setState(() {
@@ -196,7 +229,9 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
         });
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Could not update lock state right now. Please try again.'),
+            content: Text(
+              'Could not update lock state right now. Please try again.',
+            ),
           ),
         );
       }
@@ -204,7 +239,7 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
     }
 
     await _syncLockedPackages();
-    if (shouldLock && mounted) {
+    if (!wasLocked && shouldLock && mounted) {
       await AchievementService.instance.recordLockedAppAdded(app.packageName);
       await AchievementUnlockFeedbackService.checkAndNotify(
         context,
@@ -223,53 +258,6 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
     );
   }
 
-  Future<List<QuestionModel>> _loadQuestionsForSources(
-    List<String> sourceFileNames,
-  ) async {
-    final normalized = sourceFileNames
-        .map((value) => value.trim())
-        .where((value) => value.isNotEmpty)
-        .toSet()
-        .toList(growable: false);
-    if (normalized.isEmpty) {
-      return const <QuestionModel>[];
-    }
-    return _db.getQuestionsBySourceFiles(normalized);
-  }
-
-  Map<QuizType, int> _availableCountsForSources({
-    required List<QuestionModel> allSourceQuestions,
-    required List<String> selectedSourceFiles,
-  }) {
-    final normalizedSources = selectedSourceFiles
-        .map((value) => value.trim())
-        .where((value) => value.isNotEmpty)
-        .toSet();
-    final effectiveQuestions = normalizedSources.isEmpty
-        ? allSourceQuestions
-        : allSourceQuestions
-              .where(
-                (question) => normalizedSources.contains(
-                  (question.sourceFile ?? '').trim(),
-                ),
-              )
-              .toList(growable: false);
-    return LockedAppQuizService.availableCountsByType(
-      effectiveQuestions,
-      quizTypes: studyQuizTypes(),
-    );
-  }
-
-  LockedAppQuizConfig _sanitizeDraftConfig({
-    required LockedAppQuizConfig config,
-    required Map<QuizType, int> availableCounts,
-  }) {
-    return LockedAppQuizService.clampConfigToAvailability(
-      config: config,
-      availableCounts: availableCounts,
-    );
-  }
-
   String _subtitleForRule(LockedAppQuizConfig rule) {
     final totalItems = rule.totalItemCount;
     final typeCount = rule.quizTypes.length;
@@ -279,483 +267,25 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
   Future<void> _openRuleEditor(LockedAppModel app) async {
     final current = _ruleFor(app.packageName);
     final availableTypes = studyQuizTypes().toList(growable: false);
-    final availableSourceFiles =
-        _studyFiles
-            .map((file) => file.fileName.trim())
-            .where((name) => name.isNotEmpty)
-            .toSet()
-            .toList()
-          ..sort(
-            (left, right) => left.toLowerCase().compareTo(right.toLowerCase()),
-          );
-    final allSourceQuestions = await _loadQuestionsForSources(
-      availableSourceFiles,
-    );
-    final sanitizedInitialSourceFiles =
-        LockedAppQuizService.sanitizeSourceFileSelection(
-          selectedSourceFiles: current.sourceFileNames,
-          availableSourceFiles: availableSourceFiles,
-        );
-    final removedInitialSourceCount =
-        current.sourceFileNames.toSet().length -
-        sanitizedInitialSourceFiles.length;
-    var availableCounts = _availableCountsForSources(
-      allSourceQuestions: allSourceQuestions,
-      selectedSourceFiles: sanitizedInitialSourceFiles,
-    );
-    var draft = _sanitizeDraftConfig(
-      config: current.copyWith(sourceFileNames: sanitizedInitialSourceFiles),
-      availableCounts: availableCounts,
-    );
+    final initialSourceData = await _loadLockedAppRuleEditorSourceData(_db);
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _studyFiles
+        ..clear()
+        ..addAll(initialSourceData.studyFiles);
+    });
 
     final saved = await showModalBottomSheet<LockedAppQuizConfig>(
       context: context,
       isScrollControlled: true,
       builder: (context) {
-        return StatefulBuilder(
-          builder: (context, setModalState) {
-            final theme = Theme.of(context);
-            final totalSelectedItems = draft.totalItemCount;
-            final maxRequiredCorrectAnswers = totalSelectedItems <= 0
-                ? 1
-                : totalSelectedItems.clamp(1, 100);
-
-            void updateDraft(LockedAppQuizConfig nextDraft) {
-              final sanitizedSourceFiles =
-                  LockedAppQuizService.sanitizeSourceFileSelection(
-                    selectedSourceFiles: nextDraft.sourceFileNames,
-                    availableSourceFiles: availableSourceFiles,
-                  );
-              final sanitizedDraft = nextDraft.copyWith(
-                sourceFileNames: sanitizedSourceFiles,
-              );
-              availableCounts = _availableCountsForSources(
-                allSourceQuestions: allSourceQuestions,
-                selectedSourceFiles: sanitizedSourceFiles,
-              );
-              draft = _sanitizeDraftConfig(
-                config: sanitizedDraft,
-                availableCounts: availableCounts,
-              );
-            }
-
-            return SafeArea(
-              child: SingleChildScrollView(
-                padding: EdgeInsets.fromLTRB(
-                  16,
-                  16,
-                  16,
-                  16 + MediaQuery.of(context).viewInsets.bottom,
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Lock Quiz Settings',
-                      style: theme.textTheme.titleLarge,
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      app.appName,
-                      style: theme.textTheme.bodySmall,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: 14),
-                    Text(
-                      'Source file quiz sets',
-                      style: theme.textTheme.labelLarge,
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      'Choose the quiz sets this app can use.',
-                      style: theme.textTheme.bodySmall,
-                    ),
-                    const SizedBox(height: 12),
-                    if (availableSourceFiles.isEmpty)
-                      Text(
-                        'No source file quiz sets are available yet. Create a quiz set in Upload first.',
-                        style: theme.textTheme.bodySmall,
-                      )
-                    else
-                      LayoutBuilder(
-                        builder: (context, constraints) {
-                          final maxLabelWidth = math.max(
-                            120.0,
-                            math.min(240.0, constraints.maxWidth - 104),
-                          );
-                          return Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: [
-                              FilterChip(
-                                avatar: const Icon(
-                                  Icons.layers_rounded,
-                                  size: 18,
-                                ),
-                                label: const Text('All source sets'),
-                                selected: draft.sourceFileNames.isEmpty,
-                                onSelected: (_) {
-                                  setModalState(() {
-                                    updateDraft(
-                                      draft.copyWith(
-                                        sourceFileNames: const <String>[],
-                                      ),
-                                    );
-                                  });
-                                },
-                              ),
-                              ...availableSourceFiles.map((fileName) {
-                                final selected = draft.sourceFileNames
-                                    .contains(fileName);
-                                return FilterChip(
-                                  label: ConstrainedBox(
-                                    constraints: BoxConstraints(
-                                      maxWidth: maxLabelWidth,
-                                    ),
-                                    child: Text(
-                                      fileName,
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                      softWrap: true,
-                                    ),
-                                  ),
-                                  selected: selected,
-                                  onSelected: (value) {
-                                    setModalState(() {
-                                      final next = draft.sourceFileNames
-                                          .toSet();
-                                      if (value) {
-                                        next.add(fileName);
-                                      } else {
-                                        next.remove(fileName);
-                                      }
-                                      updateDraft(
-                                        draft.copyWith(
-                                          sourceFileNames: next.toList(
-                                            growable: false,
-                                          ),
-                                        ),
-                                      );
-                                    });
-                                  },
-                                );
-                              }),
-                            ],
-                          );
-                        },
-                      ),
-                    if (removedInitialSourceCount > 0) ...[
-                      const SizedBox(height: 8),
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: theme.colorScheme.surfaceContainerHighest,
-                          borderRadius: BorderRadius.circular(16),
-                        ),
-                        child: Text(
-                          removedInitialSourceCount == 1
-                              ? '1 unavailable source set was removed from this lock rule.'
-                              : '$removedInitialSourceCount unavailable source sets were removed from this lock rule.',
-                          style: theme.textTheme.bodySmall,
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 4),
-                    Text(
-                      draft.sourceFileNames.isEmpty
-                          ? 'All source sets are active.'
-                          : '${draft.sourceFileNames.length} source set(s) selected.',
-                      style: theme.textTheme.bodySmall,
-                    ),
-                    const SizedBox(height: 12),
-                    Text(
-                      'Quiz types and item limits',
-                      style: theme.textTheme.labelLarge,
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      'Set how many questions each quiz type can contribute to the locked quiz pool.',
-                      style: theme.textTheme.bodySmall,
-                    ),
-                    const SizedBox(height: 10),
-                    ...availableTypes.map((type) {
-                      final available = availableCounts[type] ?? 0;
-                      final enabled = draft.itemCountFor(type) > 0;
-                      final selectedCount = draft.itemCountFor(type);
-                      return Container(
-                        margin: const EdgeInsets.only(bottom: 10),
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: theme.colorScheme.surfaceContainerLowest,
-                          borderRadius: BorderRadius.circular(16),
-                          border: Border.all(
-                            color: theme.colorScheme.outlineVariant,
-                          ),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        type.label,
-                                        style: theme.textTheme.titleSmall
-                                            ?.copyWith(
-                                              fontWeight: FontWeight.w700,
-                                            ),
-                                      ),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        available > 0
-                                            ? 'Up to $available available'
-                                            : 'No reliable items available yet',
-                                        style: theme.textTheme.bodySmall,
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                Switch(
-                                  value: enabled,
-                                  onChanged: available <= 0
-                                      ? null
-                                      : (value) {
-                                          setModalState(() {
-                                            final nextCounts =
-                                                Map<QuizType, int>.from(
-                                                  draft.questionCountByType,
-                                                );
-                                            if (value) {
-                                              nextCounts[type] = math.min(
-                                                math.max(1, selectedCount),
-                                                available,
-                                              );
-                                            } else {
-                                              nextCounts.remove(type);
-                                            }
-                                            updateDraft(
-                                              draft.copyWith(
-                                                questionCountByType: nextCounts,
-                                                quizTypeIds: nextCounts.keys
-                                                    .map((entry) => entry.id)
-                                                    .toList(growable: false),
-                                              ),
-                                            );
-                                          });
-                                        },
-                                ),
-                              ],
-                            ),
-                            if (enabled && available > 0) ...[
-                              const SizedBox(height: 10),
-                              LayoutBuilder(
-                                builder: (context, constraints) {
-                                  final compact = constraints.maxWidth < 360;
-                                  final decrementButton = IconButton(
-                                    onPressed: selectedCount > 1
-                                        ? () {
-                                            setModalState(() {
-                                              final nextCounts =
-                                                  Map<QuizType, int>.from(
-                                                    draft.questionCountByType,
-                                                  );
-                                              nextCounts[type] =
-                                                  selectedCount - 1;
-                                              updateDraft(
-                                                draft.copyWith(
-                                                  questionCountByType:
-                                                      nextCounts,
-                                                  quizTypeIds: nextCounts.keys
-                                                      .map((entry) => entry.id)
-                                                      .toList(growable: false),
-                                                ),
-                                              );
-                                            });
-                                          }
-                                        : null,
-                                    icon: const Icon(Icons.remove_rounded),
-                                    tooltip: 'Decrease item count',
-                                  );
-                                  final incrementButton = IconButton(
-                                    onPressed: selectedCount < available
-                                        ? () {
-                                            setModalState(() {
-                                              final nextCounts =
-                                                  Map<QuizType, int>.from(
-                                                    draft.questionCountByType,
-                                                  );
-                                              nextCounts[type] =
-                                                  selectedCount + 1;
-                                              updateDraft(
-                                                draft.copyWith(
-                                                  questionCountByType:
-                                                      nextCounts,
-                                                  quizTypeIds: nextCounts.keys
-                                                      .map((entry) => entry.id)
-                                                      .toList(growable: false),
-                                                ),
-                                              );
-                                            });
-                                          }
-                                        : null,
-                                    icon: const Icon(Icons.add_rounded),
-                                    tooltip: 'Increase item count',
-                                  );
-                                  final countText = Text(
-                                    '$selectedCount of $available item${available == 1 ? '' : 's'}',
-                                    textAlign: TextAlign.center,
-                                    style: theme.textTheme.titleSmall?.copyWith(
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  );
-
-                                  if (compact) {
-                                    return Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.stretch,
-                                      children: [
-                                        Center(child: countText),
-                                        const SizedBox(height: 4),
-                                        Row(
-                                          mainAxisAlignment:
-                                              MainAxisAlignment.center,
-                                          children: [
-                                            decrementButton,
-                                            incrementButton,
-                                          ],
-                                        ),
-                                      ],
-                                    );
-                                  }
-
-                                  return Row(
-                                    children: [
-                                      decrementButton,
-                                      Expanded(child: Center(child: countText)),
-                                      incrementButton,
-                                    ],
-                                  );
-                                },
-                              ),
-                            ],
-                          ],
-                        ),
-                      );
-                    }),
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: theme.colorScheme.surfaceContainerHighest,
-                        borderRadius: BorderRadius.circular(16),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Configured quiz pool',
-                            style: theme.textTheme.titleSmall?.copyWith(
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            totalSelectedItems > 0
-                                ? '$totalSelectedItems item${totalSelectedItems == 1 ? '' : 's'} are available across ${draft.quizTypes.length} type${draft.quizTypes.length == 1 ? '' : 's'}. The unlock target below only controls how many correct answers are needed.'
-                                : 'Choose at least one quiz type.',
-                            style: theme.textTheme.bodySmall,
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    Text(
-                      'Correct answers needed to unlock: ${draft.requiredCorrectAnswers}',
-                      style: theme.textTheme.labelLarge,
-                    ),
-                    Slider(
-                      value: draft.requiredCorrectAnswers.toDouble(),
-                      min: 1,
-                      max: maxRequiredCorrectAnswers.toDouble(),
-                      divisions: maxRequiredCorrectAnswers > 1
-                          ? maxRequiredCorrectAnswers - 1
-                          : null,
-                      label: '${draft.requiredCorrectAnswers}',
-                      onChanged: totalSelectedItems <= 0
-                          ? null
-                          : (value) {
-                              setModalState(() {
-                                updateDraft(
-                                  draft.copyWith(
-                                    requiredCorrectAnswers: value.round(),
-                                  ),
-                                );
-                              });
-                            },
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'This changes unlock progress only. It does not change the quiz item counts above.',
-                      style: theme.textTheme.bodySmall,
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      'Quiz reappears every ${draft.relockIntervalMinutes} minute(s)',
-                      style: theme.textTheme.labelLarge,
-                    ),
-                    Slider(
-                      value: draft.relockIntervalMinutes.toDouble(),
-                      min: 1,
-                      max: 60,
-                      divisions: 59,
-                      label: '${draft.relockIntervalMinutes}m',
-                      onChanged: (value) {
-                        setModalState(() {
-                          updateDraft(
-                            draft.copyWith(
-                              relockIntervalMinutes: value.round(),
-                            ),
-                          );
-                        });
-                      },
-                    ),
-                    AppAdaptiveButtonGroup(
-                      children: [
-                        OutlinedButton(
-                          onPressed: () => Navigator.of(context).pop(),
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: const Size(
-                              0,
-                              AppLayoutTokens.buttonHeight,
-                            ),
-                          ),
-                          child: const Text('Cancel'),
-                        ),
-                        FilledButton(
-                          onPressed: totalSelectedItems <= 0
-                              ? null
-                              : () => Navigator.of(context).pop(draft),
-                          style: FilledButton.styleFrom(
-                            minimumSize: const Size(
-                              0,
-                              AppLayoutTokens.buttonHeight,
-                            ),
-                          ),
-                          child: const Text('Save'),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
+        return _LockedAppRuleEditorSheet(
+          app: app,
+          initialConfig: current,
+          availableTypes: availableTypes,
+          initialSourceData: initialSourceData,
         );
       },
     );
@@ -1000,8 +530,7 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
                 AppSectionHeader(
                   eyebrow: 'Focus control',
                   title: 'Locked apps manager',
-                  description:
-                      'Choose locked apps and tune each unlock rule.',
+                  description: 'Choose locked apps and tune each unlock rule.',
                   icon: Icons.lock_outline_rounded,
                   accentColor: theme.colorScheme.primary,
                 ),
@@ -1022,7 +551,9 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
                   runSpacing: 8,
                   children: [
                     _AppFilterChip(
-                      filterKey: const ValueKey<String>('locked-apps-filter-all'),
+                      filterKey: const ValueKey<String>(
+                        'locked-apps-filter-all',
+                      ),
                       label: 'All',
                       count: _apps.length,
                       icon: Icons.apps_rounded,
@@ -1122,6 +653,611 @@ class _LockedAppsScreenState extends State<LockedAppsScreen> {
   }
 }
 
+class _LockedAppRuleEditorSourceData {
+  const _LockedAppRuleEditorSourceData({
+    required this.studyFiles,
+    required this.availableSourceFiles,
+    required this.allSourceQuestions,
+  });
+
+  final List<StudyFileModel> studyFiles;
+  final List<String> availableSourceFiles;
+  final List<QuestionModel> allSourceQuestions;
+}
+
+Future<_LockedAppRuleEditorSourceData> _loadLockedAppRuleEditorSourceData(
+  DatabaseHelper database,
+) async {
+  final studyFiles = await database.getStudyFiles();
+  final availableSourceFiles =
+      studyFiles
+          .map((file) => file.fileName.trim())
+          .where((name) => name.isNotEmpty)
+          .toSet()
+          .toList(growable: false)
+        ..sort(
+          (left, right) => left.toLowerCase().compareTo(right.toLowerCase()),
+        );
+  final allSourceQuestions = availableSourceFiles.isEmpty
+      ? const <QuestionModel>[]
+      : await database.getQuestionsBySourceFiles(availableSourceFiles);
+  return _LockedAppRuleEditorSourceData(
+    studyFiles: studyFiles,
+    availableSourceFiles: availableSourceFiles,
+    allSourceQuestions: allSourceQuestions,
+  );
+}
+
+Map<QuizType, int> _lockedAppAvailableCountsForSources({
+  required List<QuestionModel> allSourceQuestions,
+  required List<String> selectedSourceFiles,
+}) {
+  final normalizedSources = selectedSourceFiles
+      .map((value) => value.trim())
+      .where((value) => value.isNotEmpty)
+      .toSet();
+  final effectiveQuestions = normalizedSources.isEmpty
+      ? allSourceQuestions
+      : allSourceQuestions
+            .where(
+              (question) => normalizedSources.contains(
+                (question.sourceFile ?? '').trim(),
+              ),
+            )
+            .toList(growable: false);
+  return LockedAppQuizService.availableCountsByType(
+    effectiveQuestions,
+    quizTypes: studyQuizTypes(),
+  );
+}
+
+LockedAppQuizConfig _sanitizeLockedAppDraftConfig({
+  required LockedAppQuizConfig config,
+  required Map<QuizType, int> availableCounts,
+}) {
+  return LockedAppQuizService.clampConfigToAvailability(
+    config: config,
+    availableCounts: availableCounts,
+  ).normalizedForSourceSelection();
+}
+
+class _LockedAppRuleEditorSheet extends StatefulWidget {
+  const _LockedAppRuleEditorSheet({
+    required this.app,
+    required this.initialConfig,
+    required this.availableTypes,
+    required this.initialSourceData,
+  });
+
+  final LockedAppModel app;
+  final LockedAppQuizConfig initialConfig;
+  final List<QuizType> availableTypes;
+  final _LockedAppRuleEditorSourceData initialSourceData;
+
+  @override
+  State<_LockedAppRuleEditorSheet> createState() =>
+      _LockedAppRuleEditorSheetState();
+}
+
+class _LockedAppRuleEditorSheetState extends State<_LockedAppRuleEditorSheet> {
+  final DatabaseHelper _db = DatabaseHelper.instance;
+
+  late _LockedAppRuleEditorSourceData _sourceData;
+  late LockedAppQuizConfig _draft;
+  Map<QuizType, int> _availableCounts = const <QuizType, int>{};
+  int _removedInitialSourceCount = 0;
+  int _sourceDataReloadGeneration = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _sourceData = widget.initialSourceData;
+    _draft = widget.initialConfig;
+    _applySourceData(widget.initialSourceData, useCurrentDraft: false);
+    _db.quizSetCatalogRevisionListenable.addListener(
+      _handleQuizSetCatalogChanged,
+    );
+  }
+
+  @override
+  void dispose() {
+    _db.quizSetCatalogRevisionListenable.removeListener(
+      _handleQuizSetCatalogChanged,
+    );
+    super.dispose();
+  }
+
+  void _handleQuizSetCatalogChanged() {
+    unawaited(_reloadSourceData());
+  }
+
+  Future<void> _reloadSourceData() async {
+    final generation = ++_sourceDataReloadGeneration;
+    final nextSourceData = await _loadLockedAppRuleEditorSourceData(_db);
+    if (!mounted || generation != _sourceDataReloadGeneration) {
+      return;
+    }
+    setState(() {
+      _sourceData = nextSourceData;
+      _applySourceData(nextSourceData, useCurrentDraft: true);
+    });
+  }
+
+  void _applySourceData(
+    _LockedAppRuleEditorSourceData sourceData, {
+    required bool useCurrentDraft,
+  }) {
+    final initialSanitizedSourceFiles =
+        LockedAppQuizService.sanitizeSourceFileSelection(
+          selectedSourceFiles: widget.initialConfig.sourceFileNames,
+          availableSourceFiles: sourceData.availableSourceFiles,
+        );
+    _removedInitialSourceCount =
+        widget.initialConfig.sourceFileNames.toSet().length -
+        initialSanitizedSourceFiles.length;
+
+    final baseConfig = useCurrentDraft ? _draft : widget.initialConfig;
+    final sanitizedSourceFiles =
+        LockedAppQuizService.sanitizeSourceFileSelection(
+          selectedSourceFiles: baseConfig.sourceFileNames,
+          availableSourceFiles: sourceData.availableSourceFiles,
+        );
+    final availableCounts = _lockedAppAvailableCountsForSources(
+      allSourceQuestions: sourceData.allSourceQuestions,
+      selectedSourceFiles: sanitizedSourceFiles,
+    );
+    _availableCounts = availableCounts;
+    _draft = _sanitizeLockedAppDraftConfig(
+      config: baseConfig.copyWith(sourceFileNames: sanitizedSourceFiles),
+      availableCounts: availableCounts,
+    );
+  }
+
+  void _updateDraft(LockedAppQuizConfig nextDraft) {
+    final sanitizedSourceFiles =
+        LockedAppQuizService.sanitizeSourceFileSelection(
+          selectedSourceFiles: nextDraft.sourceFileNames,
+          availableSourceFiles: _sourceData.availableSourceFiles,
+        );
+    final availableCounts = _lockedAppAvailableCountsForSources(
+      allSourceQuestions: _sourceData.allSourceQuestions,
+      selectedSourceFiles: sanitizedSourceFiles,
+    );
+    setState(() {
+      _availableCounts = availableCounts;
+      _draft = _sanitizeLockedAppDraftConfig(
+        config: nextDraft.copyWith(sourceFileNames: sanitizedSourceFiles),
+        availableCounts: availableCounts,
+      );
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final totalSelectedItems = _draft.totalItemCount;
+    final maxRequiredCorrectAnswers = totalSelectedItems <= 0
+        ? 1
+        : totalSelectedItems.clamp(1, 100);
+    final availableSourceFiles = _sourceData.availableSourceFiles;
+    final showMultiSourceMode = _draft.sourceFileNames.length >= 2;
+    final activeSourceMode = _draft.effectiveSourceMode;
+
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(
+          16,
+          16,
+          16,
+          16 + MediaQuery.of(context).viewInsets.bottom,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Lock Quiz Settings', style: theme.textTheme.titleLarge),
+            const SizedBox(height: 4),
+            Text(
+              widget.app.appName,
+              style: theme.textTheme.bodySmall,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            const SizedBox(height: 14),
+            Text('Source file quiz sets', style: theme.textTheme.labelLarge),
+            const SizedBox(height: 6),
+            Text(
+              'Choose the quiz sets this app can use.',
+              style: theme.textTheme.bodySmall,
+            ),
+            const SizedBox(height: 12),
+            if (availableSourceFiles.isEmpty)
+              Text(
+                'No source file quiz sets are available yet. Create a quiz set in Upload first.',
+                style: theme.textTheme.bodySmall,
+              )
+            else
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final maxLabelWidth = math.max(
+                    120.0,
+                    math.min(240.0, constraints.maxWidth - 104),
+                  );
+                  return Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      FilterChip(
+                        avatar: const Icon(Icons.layers_rounded, size: 18),
+                        label: const Text('All source sets'),
+                        selected: _draft.sourceFileNames.isEmpty,
+                        onSelected: (_) {
+                          _updateDraft(
+                            _draft.copyWith(sourceFileNames: const <String>[]),
+                          );
+                        },
+                      ),
+                      ...availableSourceFiles.map((fileName) {
+                        final selected = _draft.sourceFileNames.contains(
+                          fileName,
+                        );
+                        return FilterChip(
+                          label: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxWidth: maxLabelWidth,
+                            ),
+                            child: Text(
+                              fileName,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              softWrap: true,
+                            ),
+                          ),
+                          selected: selected,
+                          onSelected: (value) {
+                            final next = _draft.sourceFileNames.toSet();
+                            if (value) {
+                              next.add(fileName);
+                            } else {
+                              next.remove(fileName);
+                            }
+                            _updateDraft(
+                              _draft.copyWith(
+                                sourceFileNames: next.toList(growable: false),
+                              ),
+                            );
+                          },
+                        );
+                      }),
+                    ],
+                  );
+                },
+              ),
+            if (_removedInitialSourceCount > 0) ...[
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: Text(
+                  _removedInitialSourceCount == 1
+                      ? '1 unavailable source set was removed from this lock rule.'
+                      : '$_removedInitialSourceCount unavailable source sets were removed from this lock rule.',
+                  style: theme.textTheme.bodySmall,
+                ),
+              ),
+            ],
+            const SizedBox(height: 4),
+            Text(
+              _draft.sourceFileNames.isEmpty
+                  ? 'All source sets are active.'
+                  : '${_draft.sourceFileNames.length} source set(s) selected.',
+              style: theme.textTheme.bodySmall,
+            ),
+            if (showMultiSourceMode) ...[
+              const SizedBox(height: 12),
+              Text(
+                'Selected quiz set order',
+                style: theme.textTheme.labelLarge,
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Choose how the selected quiz sets feed the locked quiz.',
+                style: theme.textTheme.bodySmall,
+              ),
+              const SizedBox(height: 10),
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final maxLabelWidth = math.max(
+                    160.0,
+                    math.min(280.0, constraints.maxWidth - 48),
+                  );
+                  return Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: LockedAppQuizSourceMode.multiSourceModes.map((
+                      mode,
+                    ) {
+                      return ChoiceChip(
+                        key: ValueKey<String>(
+                          'locked-app-source-mode-${mode.id}',
+                        ),
+                        selected: activeSourceMode == mode,
+                        label: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: maxLabelWidth,
+                          ),
+                          child: Text(
+                            mode.label,
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                            softWrap: true,
+                          ),
+                        ),
+                        onSelected: (_) {
+                          _updateDraft(_draft.copyWith(sourceMode: mode));
+                        },
+                      );
+                    }).toList(growable: false),
+                  );
+                },
+              ),
+            ],
+            const SizedBox(height: 12),
+            Text(
+              'Quiz types and item limits',
+              style: theme.textTheme.labelLarge,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Set how many questions each quiz type can contribute to the locked quiz pool.',
+              style: theme.textTheme.bodySmall,
+            ),
+            const SizedBox(height: 10),
+            ...widget.availableTypes.map((type) {
+              final available = _availableCounts[type] ?? 0;
+              final enabled = _draft.itemCountFor(type) > 0;
+              final selectedCount = _draft.itemCountFor(type);
+              return Container(
+                margin: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surfaceContainerLowest,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: theme.colorScheme.outlineVariant),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                type.label,
+                                style: theme.textTheme.titleSmall?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                available > 0
+                                    ? 'Up to $available available'
+                                    : 'No reliable items available yet',
+                                style: theme.textTheme.bodySmall,
+                              ),
+                            ],
+                          ),
+                        ),
+                        Switch(
+                          value: enabled,
+                          onChanged: available <= 0
+                              ? null
+                              : (value) {
+                                  final nextCounts = Map<QuizType, int>.from(
+                                    _draft.questionCountByType,
+                                  );
+                                  if (value) {
+                                    nextCounts[type] = math.min(
+                                      math.max(1, selectedCount),
+                                      available,
+                                    );
+                                  } else {
+                                    nextCounts.remove(type);
+                                  }
+                                  _updateDraft(
+                                    _draft.copyWith(
+                                      questionCountByType: nextCounts,
+                                      quizTypeIds: nextCounts.keys
+                                          .map((entry) => entry.id)
+                                          .toList(growable: false),
+                                    ),
+                                  );
+                                },
+                        ),
+                      ],
+                    ),
+                    if (enabled && available > 0) ...[
+                      const SizedBox(height: 10),
+                      LayoutBuilder(
+                        builder: (context, constraints) {
+                          final compact = constraints.maxWidth < 360;
+                          final decrementButton = _RepeatableIconButton(
+                            onPressed: selectedCount > 1
+                                ? () {
+                                    final nextCounts = Map<QuizType, int>.from(
+                                      _draft.questionCountByType,
+                                    );
+                                    nextCounts[type] = selectedCount - 1;
+                                    _updateDraft(
+                                      _draft.copyWith(
+                                        questionCountByType: nextCounts,
+                                        quizTypeIds: nextCounts.keys
+                                            .map((entry) => entry.id)
+                                            .toList(growable: false),
+                                      ),
+                                    );
+                                  }
+                                : null,
+                            icon: const Icon(Icons.remove_rounded),
+                            tooltip: 'Decrease item count',
+                          );
+                          final incrementButton = _RepeatableIconButton(
+                            onPressed: selectedCount < available
+                                ? () {
+                                    final nextCounts = Map<QuizType, int>.from(
+                                      _draft.questionCountByType,
+                                    );
+                                    nextCounts[type] = selectedCount + 1;
+                                    _updateDraft(
+                                      _draft.copyWith(
+                                        questionCountByType: nextCounts,
+                                        quizTypeIds: nextCounts.keys
+                                            .map((entry) => entry.id)
+                                            .toList(growable: false),
+                                      ),
+                                    );
+                                  }
+                                : null,
+                            icon: const Icon(Icons.add_rounded),
+                            tooltip: 'Increase item count',
+                          );
+                          final countText = Text(
+                            '$selectedCount of $available item${available == 1 ? '' : 's'}',
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                          );
+
+                          if (compact) {
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Center(child: countText),
+                                const SizedBox(height: 4),
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [decrementButton, incrementButton],
+                                ),
+                              ],
+                            );
+                          }
+
+                          return Row(
+                            children: [
+                              decrementButton,
+                              Expanded(child: Center(child: countText)),
+                              incrementButton,
+                            ],
+                          );
+                        },
+                      ),
+                    ],
+                  ],
+                ),
+              );
+            }),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Configured quiz pool',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    totalSelectedItems > 0
+                        ? '$totalSelectedItems item${totalSelectedItems == 1 ? '' : 's'} are available across ${_draft.quizTypes.length} type${_draft.quizTypes.length == 1 ? '' : 's'}. The unlock target below only controls how many correct answers are needed.'
+                        : 'Choose at least one quiz type.',
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              'Correct answers needed to unlock: ${_draft.requiredCorrectAnswers}',
+              style: theme.textTheme.labelLarge,
+            ),
+            Slider(
+              value: _draft.requiredCorrectAnswers.toDouble(),
+              min: 1,
+              max: maxRequiredCorrectAnswers.toDouble(),
+              divisions: maxRequiredCorrectAnswers > 1
+                  ? maxRequiredCorrectAnswers - 1
+                  : null,
+              label: '${_draft.requiredCorrectAnswers}',
+              onChanged: totalSelectedItems <= 0
+                  ? null
+                  : (value) {
+                      _updateDraft(
+                        _draft.copyWith(requiredCorrectAnswers: value.round()),
+                      );
+                    },
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'This changes unlock progress only. It does not change the quiz item counts above.',
+              style: theme.textTheme.bodySmall,
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Quiz reappears every ${_draft.relockIntervalMinutes} minute(s)',
+              style: theme.textTheme.labelLarge,
+            ),
+            Slider(
+              value: _draft.relockIntervalMinutes.toDouble(),
+              min: 1,
+              max: 60,
+              divisions: 59,
+              label: '${_draft.relockIntervalMinutes}m',
+              onChanged: (value) {
+                _updateDraft(
+                  _draft.copyWith(relockIntervalMinutes: value.round()),
+                );
+              },
+            ),
+            AppAdaptiveButtonGroup(
+              children: [
+                OutlinedButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(0, AppLayoutTokens.buttonHeight),
+                  ),
+                  child: const Text('Cancel'),
+                ),
+                FilledButton(
+                  onPressed: totalSelectedItems <= 0
+                      ? null
+                      : () => Navigator.of(context).pop(_draft),
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(0, AppLayoutTokens.buttonHeight),
+                  ),
+                  child: const Text('Save'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _AppFilterChip extends StatelessWidget {
   const _AppFilterChip({
     required this.filterKey,
@@ -1168,6 +1304,75 @@ class _AppFilterChip extends StatelessWidget {
           color: selected ? colorScheme.primary : colorScheme.onSurface,
         ),
         onSelected: (_) => onTap(),
+      ),
+    );
+  }
+}
+
+class _RepeatableIconButton extends StatefulWidget {
+  const _RepeatableIconButton({
+    required this.onPressed,
+    required this.icon,
+    this.tooltip,
+  });
+
+  final VoidCallback? onPressed;
+  final Widget icon;
+  final String? tooltip;
+
+  @override
+  State<_RepeatableIconButton> createState() => _RepeatableIconButtonState();
+}
+
+class _RepeatableIconButtonState extends State<_RepeatableIconButton> {
+  static const Duration _repeatInterval = Duration(milliseconds: 90);
+
+  Timer? _repeatTimer;
+
+  @override
+  void didUpdateWidget(covariant _RepeatableIconButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.onPressed == null) {
+      _stopRepeating();
+    }
+  }
+
+  @override
+  void dispose() {
+    _stopRepeating();
+    super.dispose();
+  }
+
+  void _startRepeating() {
+    if (_repeatTimer != null || widget.onPressed == null) {
+      return;
+    }
+    widget.onPressed?.call();
+    _repeatTimer = Timer.periodic(_repeatInterval, (_) {
+      final onPressed = widget.onPressed;
+      if (!mounted || onPressed == null) {
+        _stopRepeating();
+        return;
+      }
+      onPressed();
+    });
+  }
+
+  void _stopRepeating() {
+    _repeatTimer?.cancel();
+    _repeatTimer = null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      onPointerUp: (_) => _stopRepeating(),
+      onPointerCancel: (_) => _stopRepeating(),
+      child: IconButton(
+        onPressed: widget.onPressed,
+        onLongPress: widget.onPressed == null ? null : _startRepeating,
+        icon: widget.icon,
+        tooltip: widget.tooltip,
       ),
     );
   }

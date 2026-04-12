@@ -10,6 +10,7 @@ class DatabaseHelper {
   static final DatabaseHelper instance = DatabaseHelper._();
   static const MethodChannel _channel = MethodChannel('lockin/native');
   static final bool _enableRuntimeCaches = kReleaseMode || kProfileMode;
+  final ValueNotifier<int> _quizSetCatalogRevision = ValueNotifier<int>(0);
 
   List<NoteModel>? _notesCache;
   Future<List<NoteModel>>? _notesInFlight;
@@ -21,6 +22,9 @@ class DatabaseHelper {
       <String, List<QuestionModel>>{};
   final Map<String, Future<List<QuestionModel>>> _questionsBySourceInFlight =
       <String, Future<List<QuestionModel>>>{};
+
+  ValueListenable<int> get quizSetCatalogRevisionListenable =>
+      _quizSetCatalogRevision;
 
   String _normalizedSourceFileKey(String sourceFile) =>
       sourceFile.trim().toLowerCase();
@@ -60,6 +64,10 @@ class DatabaseHelper {
       _questionsBySourceCache.remove(key);
       _questionsBySourceInFlight.remove(key);
     }
+  }
+
+  void _notifyQuizSetCatalogChanged() {
+    _quizSetCatalogRevision.value += 1;
   }
 
   Future<int> insertNote(NoteModel note) async {
@@ -128,11 +136,13 @@ class DatabaseHelper {
         .toSet();
     if (affectedSources.isEmpty) {
       _invalidateQuestionCaches();
+      _notifyQuizSetCatalogChanged();
       return;
     }
     for (final source in affectedSources) {
       _invalidateQuestionCaches(sourceFile: source);
     }
+    _notifyQuizSetCatalogChanged();
   }
 
   Future<List<QuestionModel>> getQuestions({
@@ -233,6 +243,18 @@ class DatabaseHelper {
     });
     if (raw == true) {
       _invalidateQuestionCaches(sourceFile: question.sourceFile);
+      _notifyQuizSetCatalogChanged();
+    }
+    return raw == true;
+  }
+
+  Future<bool> deleteQuestionById(int id, {String? sourceFile}) async {
+    final raw = await _channel.invokeMethod<dynamic>('deleteQuestionById', {
+      'id': id,
+    });
+    if (raw == true) {
+      _invalidateQuestionCaches(sourceFile: sourceFile);
+      _notifyQuizSetCatalogChanged();
     }
     return raw == true;
   }
@@ -242,6 +264,7 @@ class DatabaseHelper {
       'sourceFile': sourceFile,
     });
     _invalidateQuestionCaches(sourceFile: sourceFile);
+    _notifyQuizSetCatalogChanged();
   }
 
   Future<int> insertStudyFile(StudyFileModel file) async {
@@ -249,6 +272,7 @@ class DatabaseHelper {
       'studyFile': file.toMap(),
     });
     _invalidateStudyFileCache();
+    _notifyQuizSetCatalogChanged();
     return id ?? 0;
   }
 
@@ -309,6 +333,7 @@ class DatabaseHelper {
         sourceFile: fileName,
         oldSourceFile: oldFileName,
       );
+      _notifyQuizSetCatalogChanged();
     }
     return raw == true;
   }
@@ -319,6 +344,7 @@ class DatabaseHelper {
     });
     _invalidateStudyFileCache();
     _invalidateQuestionCaches(sourceFile: fileName);
+    _notifyQuizSetCatalogChanged();
   }
 
   Future<void> upsertLockedApp(LockedAppModel app) async {

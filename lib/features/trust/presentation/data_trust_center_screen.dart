@@ -41,14 +41,31 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
   Map<String, dynamic> _permissions = const {};
   BillingSnapshot? _billingSnapshot;
   bool _billingBusy = false;
-  double _previewTextScale = 1.0;
-  bool _highContrastPreview = false;
 
   @override
   void initState() {
     super.initState();
+    BillingService.snapshotListenable.addListener(
+      _handleBillingSnapshotChanged,
+    );
     _loadPermissions();
-    _loadBilling();
+    _loadBilling(refresh: true);
+  }
+
+  @override
+  void dispose() {
+    BillingService.snapshotListenable.removeListener(
+      _handleBillingSnapshotChanged,
+    );
+    super.dispose();
+  }
+
+  void _handleBillingSnapshotChanged() {
+    final snapshot = BillingService.currentSnapshot;
+    if (!mounted || snapshot == null) {
+      return;
+    }
+    setState(() => _billingSnapshot = snapshot);
   }
 
   Future<void> _loadPermissions() async {
@@ -61,9 +78,14 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
 
   Future<void> _loadBilling({bool refresh = false}) async {
     try {
-      final snapshot = await BillingService.getSnapshot(
-        refreshIfStale: true,
-      );
+      if (refresh) {
+        await BillingService.syncOwnedPurchasesOnAppOpen(
+          reason: 'trust_center_open',
+          forceOwnershipQuery: true,
+          forceEntitlementRefresh: true,
+        );
+      }
+      final snapshot = await BillingService.getSnapshot(refreshIfStale: true);
       if (!mounted) {
         return;
       }
@@ -314,65 +336,6 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
                           why:
                               'Backup detection for devices where usage events are delayed.',
                           ifDenied: 'Reliability drops on some devices.',
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  _buildSectionCard(
-                    context,
-                    title: 'Accessibility and Localization',
-                    subtitle:
-                        'Preview text size, contrast, labels, and tap targets.',
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Text size preview (${_previewTextScale.toStringAsFixed(1)}x)',
-                          style: theme.textTheme.titleSmall,
-                        ),
-                        Slider(
-                          value: _previewTextScale,
-                          min: 1.0,
-                          max: 1.8,
-                          divisions: 8,
-                          label: '${(_previewTextScale * 100).round()}%',
-                          onChanged: (value) =>
-                              setState(() => _previewTextScale = value),
-                        ),
-                        SwitchListTile(
-                          value: _highContrastPreview,
-                          onChanged: (value) =>
-                              setState(() => _highContrastPreview = value),
-                          title: const Text('High contrast preview'),
-                        ),
-                        const SizedBox(height: 8),
-                        MediaQuery(
-                          data: MediaQuery.of(context).copyWith(
-                            textScaler: TextScaler.linear(_previewTextScale),
-                          ),
-                          child: Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: _highContrastPreview
-                                  ? Colors.black
-                                  : theme.colorScheme.surfaceContainerHighest,
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Text(
-                              'Accessibility preview text for labels, contrast, and readability.',
-                              style: theme.textTheme.bodyLarge?.copyWith(
-                                color: _highContrastPreview
-                                    ? Colors.white
-                                    : null,
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        const Text(
-                          'Localization: key surfaces are provided in English.',
                         ),
                       ],
                     ),

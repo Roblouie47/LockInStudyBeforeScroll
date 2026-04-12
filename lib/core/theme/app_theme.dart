@@ -2,6 +2,45 @@ import 'package:flutter/material.dart';
 
 import 'layout_tokens.dart';
 
+@immutable
+class AppThemeColors extends ThemeExtension<AppThemeColors> {
+  const AppThemeColors({
+    required this.primaryPanel,
+    required this.softSurface,
+    required this.softPanel,
+  });
+
+  final Color primaryPanel;
+  final Color softSurface;
+  final Color softPanel;
+
+  @override
+  AppThemeColors copyWith({
+    Color? primaryPanel,
+    Color? softSurface,
+    Color? softPanel,
+  }) {
+    return AppThemeColors(
+      primaryPanel: primaryPanel ?? this.primaryPanel,
+      softSurface: softSurface ?? this.softSurface,
+      softPanel: softPanel ?? this.softPanel,
+    );
+  }
+
+  @override
+  AppThemeColors lerp(ThemeExtension<AppThemeColors>? other, double t) {
+    if (other is! AppThemeColors) {
+      return this;
+    }
+    return AppThemeColors(
+      primaryPanel:
+          Color.lerp(primaryPanel, other.primaryPanel, t) ?? primaryPanel,
+      softSurface: Color.lerp(softSurface, other.softSurface, t) ?? softSurface,
+      softPanel: Color.lerp(softPanel, other.softPanel, t) ?? softPanel,
+    );
+  }
+}
+
 class AppTheme {
   static const Color stoneColor = Color(0xFFB4B4AC);
   static const Color sageColor = Color(0xFF869C8A);
@@ -37,8 +76,24 @@ class AppTheme {
   static const Color darkSoftSurfaceColor = Color(0xFF273135);
   static const Color darkSoftPanelColor = Color(0xFF2E393D);
 
-  static ThemeData get lightTheme => _buildTheme(brightness: Brightness.light);
-  static ThemeData get darkTheme => _buildTheme(brightness: Brightness.dark);
+  static const AppThemeColors _lightThemeColors = AppThemeColors(
+    primaryPanel: primaryPanelColor,
+    softSurface: softSurfaceColor,
+    softPanel: softPanelColor,
+  );
+  static const AppThemeColors _darkThemeColors = AppThemeColors(
+    primaryPanel: darkPrimaryPanelColor,
+    softSurface: darkSoftSurfaceColor,
+    softPanel: darkSoftPanelColor,
+  );
+
+  static final ThemeData _lightTheme = _buildTheme(
+    brightness: Brightness.light,
+  );
+  static final ThemeData _darkTheme = _buildTheme(brightness: Brightness.dark);
+
+  static ThemeData get lightTheme => _lightTheme;
+  static ThemeData get darkTheme => _darkTheme;
 
   static Color tint(Color color, double amount) =>
       Color.alphaBlend(Colors.white.withValues(alpha: amount), color);
@@ -71,20 +126,29 @@ class AppTheme {
     ];
   }
 
+  static AppThemeColors colorsFor(BuildContext context) {
+    return Theme.of(context).extension<AppThemeColors>() ??
+        colorsForBrightness(Theme.of(context).brightness);
+  }
+
+  static AppThemeColors colorsForBrightness(Brightness brightness) =>
+      brightness == Brightness.dark ? _darkThemeColors : _lightThemeColors;
+
   static Color primaryPanelColorFor(BuildContext context) =>
-      primaryPanelColorForBrightness(Theme.of(context).brightness);
+      colorsFor(context).primaryPanel;
 
   static Color primaryPanelColorForBrightness(Brightness brightness) =>
-      brightness == Brightness.dark ? darkPrimaryPanelColor : primaryPanelColor;
+      colorsForBrightness(brightness).primaryPanel;
 
   static Color softSurfaceColorForBrightness(Brightness brightness) =>
-      brightness == Brightness.dark ? darkSoftSurfaceColor : softSurfaceColor;
+      colorsForBrightness(brightness).softSurface;
 
   static Color softPanelColorForBrightness(Brightness brightness) =>
-      brightness == Brightness.dark ? darkSoftPanelColor : softPanelColor;
+      colorsForBrightness(brightness).softPanel;
 
   static ThemeData _buildTheme({required Brightness brightness}) {
     final isDark = brightness == Brightness.dark;
+    final themeColors = colorsForBrightness(brightness);
     final schemePrimary = isDark ? darkPrimaryColor : primaryColor;
     final schemeSecondary = isDark ? darkSecondaryColor : secondaryColor;
     final schemeTertiary = isDark ? darkTertiaryColor : tertiaryColor;
@@ -199,6 +263,7 @@ class AppTheme {
       brightness: brightness,
       fontFamily: 'Roboto',
       colorScheme: colorScheme,
+      extensions: <ThemeExtension<dynamic>>[themeColors],
       scaffoldBackgroundColor: scaffoldBackground,
       splashFactory: InkRipple.splashFactory,
       visualDensity: VisualDensity.adaptivePlatformDensity,

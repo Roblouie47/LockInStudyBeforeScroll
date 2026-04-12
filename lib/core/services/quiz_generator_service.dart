@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 import '../models/models.dart';
 import '../models/quiz_type.dart';
 import '../smart_quiz/smart_quiz_engine.dart';
@@ -6,6 +8,9 @@ import '../smart_quiz/smart_quiz_models.dart';
 class QuizGeneratorService {
   static const String previewCandidateOverrideKey =
       'edited_generated_candidates';
+  static const int _memoryPreviewCacheLimit = 6;
+  static final LinkedHashMap<String, SmartQuizPreview> _memoryPreviewCache =
+      LinkedHashMap<String, SmartQuizPreview>();
 
   QuizGeneratorService({SmartQuizEngine? engine})
     : _engine = engine ?? SmartQuizEngine();
@@ -19,17 +24,35 @@ class QuizGeneratorService {
     String difficulty = 'medium',
     bool preserveSourceWording = false,
     bool forceRefresh = false,
-  }) {
-    return _engine.buildPreview(
+  }) async {
+    final selectedQuizTypes = (quizTypes == null || quizTypes.isEmpty)
+        ? allQuizTypes()
+        : quizTypes;
+    final cacheKey = _previewCacheKey(
+      noteText: noteText,
+      targetCount: targetCount,
+      quizTypes: selectedQuizTypes,
+      difficulty: difficulty,
+      preserveSourceWording: preserveSourceWording,
+    );
+
+    if (!forceRefresh) {
+      final cached = _readMemoryCachedPreview(cacheKey);
+      if (cached != null) {
+        return cached;
+      }
+    }
+
+    final preview = await _engine.buildPreview(
       sourceText: noteText,
-      quizTypes: (quizTypes == null || quizTypes.isEmpty)
-          ? allQuizTypes()
-          : quizTypes,
+      quizTypes: selectedQuizTypes,
       targetCount: targetCount,
       difficulty: difficulty,
       preserveSourceWording: preserveSourceWording,
       forceRefresh: forceRefresh,
     );
+    _writeMemoryCachedPreview(cacheKey, preview);
+    return preview;
   }
 
   SmartQuizPreview buildPreviewSync({
@@ -39,15 +62,68 @@ class QuizGeneratorService {
     String difficulty = 'medium',
     bool preserveSourceWording = false,
   }) {
-    return _engine.buildPreviewSync(
+    final selectedQuizTypes = (quizTypes == null || quizTypes.isEmpty)
+        ? allQuizTypes()
+        : quizTypes;
+    final cacheKey = _previewCacheKey(
+      noteText: noteText,
+      targetCount: targetCount,
+      quizTypes: selectedQuizTypes,
+      difficulty: difficulty,
+      preserveSourceWording: preserveSourceWording,
+    );
+    final cached = _readMemoryCachedPreview(cacheKey);
+    if (cached != null) {
+      return cached;
+    }
+
+    final preview = _engine.buildPreviewSync(
       sourceText: noteText,
-      quizTypes: (quizTypes == null || quizTypes.isEmpty)
-          ? allQuizTypes()
-          : quizTypes,
+      quizTypes: selectedQuizTypes,
       targetCount: targetCount,
       difficulty: difficulty,
       preserveSourceWording: preserveSourceWording,
     );
+    _writeMemoryCachedPreview(cacheKey, preview);
+    return preview;
+  }
+
+  String _previewCacheKey({
+    required String noteText,
+    required int targetCount,
+    required Set<QuizType> quizTypes,
+    required String difficulty,
+    required bool preserveSourceWording,
+  }) {
+    final sortedTypeIds = quizTypes
+        .map((type) => type.id)
+        .toList(growable: false)
+      ..sort();
+    return [
+      noteText.hashCode,
+      noteText.length,
+      targetCount,
+      difficulty,
+      preserveSourceWording ? 1 : 0,
+      sortedTypeIds.join(','),
+    ].join('|');
+  }
+
+  SmartQuizPreview? _readMemoryCachedPreview(String key) {
+    final cached = _memoryPreviewCache.remove(key);
+    if (cached == null) {
+      return null;
+    }
+    _memoryPreviewCache[key] = cached;
+    return cached;
+  }
+
+  void _writeMemoryCachedPreview(String key, SmartQuizPreview preview) {
+    _memoryPreviewCache.remove(key);
+    _memoryPreviewCache[key] = preview;
+    while (_memoryPreviewCache.length > _memoryPreviewCacheLimit) {
+      _memoryPreviewCache.remove(_memoryPreviewCache.keys.first);
+    }
   }
 
   List<QuestionModel> generateQuestionsFromNote({

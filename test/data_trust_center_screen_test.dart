@@ -3,6 +3,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:lockin_study_before_scroll/core/services/billing_service.dart';
+import 'package:lockin_study_before_scroll/core/services/monetization_runtime_config_service.dart';
 import 'package:lockin_study_before_scroll/core/services/theme_mode_service.dart';
 import 'package:lockin_study_before_scroll/core/theme/app_theme.dart';
 import 'package:lockin_study_before_scroll/features/trust/presentation/data_trust_center_screen.dart';
@@ -10,6 +12,17 @@ import 'package:lockin_study_before_scroll/features/trust/presentation/data_trus
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const channel = MethodChannel('lockin/native');
+  const runtimeConfig = MonetizationRuntimeConfig(
+    admobAndroidAppId: 'prod-app-id',
+    bannerAdUnitId: 'prod-banner-id',
+    rewardedAdUnitId: 'prod-rewarded-id',
+    appOpenAdUnitId: 'prod-app-open-id',
+    removeAdsProductId: 'remove_ads_99_php',
+    billingBackendBaseUrl: 'https://billing.example.com',
+    billingBackendSigningPublicKeyB64: 'public-key',
+    playIntegrityCloudProjectNumber: 123456789,
+    expectedReleaseSigningCertSha256: '',
+  );
 
   Future<void> expectNoOverflow(WidgetTester tester) async {
     await tester.pump();
@@ -26,6 +39,10 @@ void main() {
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
+    BillingService.debugResetForTesting();
+    BillingService.debugSetAndroidPlatformOverride(true);
+    BillingService.debugSetSkipStoreWarmup(true);
+    MonetizationRuntimeConfigService.instance.debugSetOverride(runtimeConfig);
     ThemeModeService.instance.debugReset();
     await ThemeModeService.instance.load();
 
@@ -45,7 +62,9 @@ void main() {
   tearDown(() async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, null);
+    BillingService.debugResetForTesting();
     SharedPreferences.setMockInitialValues({});
+    MonetizationRuntimeConfigService.instance.debugReset();
     ThemeModeService.instance.debugReset();
   });
 
@@ -105,6 +124,19 @@ void main() {
     expect(find.text('Export quiz pack (JSON)'), findsNothing);
     expect(find.text('Import quiz pack (JSON)'), findsNothing);
     expect(find.text('Export optional PDF summary'), findsNothing);
+    expect(find.text('Accessibility and Localization'), findsNothing);
+    expect(find.textContaining('Text size preview'), findsNothing);
+    expect(find.text('High contrast preview'), findsNothing);
+    expect(
+      find.text(
+        'Accessibility preview text for labels, contrast, and readability.',
+      ),
+      findsNothing,
+    );
+    expect(
+      find.text('Localization: key surfaces are provided in English.'),
+      findsNothing,
+    );
   });
 
   testWidgets('remove ads section shows secure purchase controls', (
@@ -140,7 +172,7 @@ void main() {
 
     expect(find.textContaining('One-time purchase at PHP 99'), findsOneWidget);
     expect(find.text('Restore Purchases'), findsOneWidget);
-    expect(find.textContaining('Buy Remove Ads'), findsOneWidget);
+    expect(find.text('Buy Remove Ads (PHP 99.00)'), findsOneWidget);
   });
 
   testWidgets(
@@ -167,10 +199,7 @@ void main() {
       await tester.pumpAndSettle();
       await expectNoOverflow(tester);
 
-      await tester.scrollUntilVisible(
-        find.text('Accessibility and Localization'),
-        220,
-      );
+      await tester.scrollUntilVisible(find.text('Why this permission?'), 220);
       await tester.pumpAndSettle();
       await expectNoOverflow(tester);
 

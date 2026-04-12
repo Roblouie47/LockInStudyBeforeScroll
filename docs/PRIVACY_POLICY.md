@@ -23,10 +23,12 @@ The following is stored locally on your device database and preferences:
 ## 3) What is transmitted
 - We do not transmit your study notes or generated questions to our servers in this build.
 - Purchase events and billing transactions are processed by Google Play when billing is used.
+- If secure billing verification is used, the app sends purchase verification data and device security posture signals (for example installer trust, signing trust, debuggable state, root/hook/emulator/test-key indicators, and a device-binding hash) to the configured billing verification backend over HTTPS.
+- Billing security verification does not scan installed app package names for ad-blocker detection.
 - If you email support, the content you send in that email is transmitted to support.
 
 ## 4) Permissions and why they are required
-- Query all packages: list installed apps so you can choose which apps to lock.
+- Launcher app visibility (`<queries>` with MAIN/LAUNCHER): list launchable installed apps so you can choose which apps to lock.
 - Usage Access: detect foreground app for lock triggers.
 - Overlay: show quiz lock screen above distracting apps.
 - Accessibility: improve lock reliability on device/OS combinations where usage events can be delayed.

@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -246,6 +248,289 @@ void main() {
         );
 
         expect(sanitized, const <String>['Lesson A', 'Lesson B']);
+      },
+    );
+
+    test(
+      'single-source configs keep stored multi-source mode but still fall back to single-source behavior',
+      () {
+        final singleSourceConfig = LockedAppQuizConfig.fromMap(<String, dynamic>{
+          'requiredCorrectAnswers': 1,
+          'relockIntervalMinutes': 5,
+          'quizTypes': const <String>['true_false'],
+          'sourceFiles': const <String>['Lesson A'],
+          'sourceMode': 'randomized',
+          'questionCountByType': <String, int>{'true_false': 1},
+        });
+
+        expect(
+          singleSourceConfig.sourceMode,
+          LockedAppQuizSourceMode.randomized,
+        );
+        expect(
+          singleSourceConfig.effectiveSourceMode,
+          LockedAppQuizSourceMode.single,
+        );
+
+        final multiSourceConfig = LockedAppQuizConfig.fromMap(<String, dynamic>{
+          'requiredCorrectAnswers': 1,
+          'relockIntervalMinutes': 5,
+          'quizTypes': const <String>['true_false'],
+          'sourceFiles': const <String>['Lesson A', 'Lesson B'],
+          'sourceMode': 'randomized',
+          'questionCountByType': <String, int>{'true_false': 2},
+        });
+
+        expect(
+          multiSourceConfig.sourceMode,
+          LockedAppQuizSourceMode.randomized,
+        );
+        expect(
+          multiSourceConfig.effectiveSourceMode,
+          LockedAppQuizSourceMode.randomized,
+        );
+      },
+    );
+
+    test(
+      'configuredPoolIdentity changes when multi-source mode or source order changes',
+      () {
+        final inOrderConfig = LockedAppQuizConfig(
+          requiredCorrectAnswers: 1,
+          relockIntervalMinutes: 5,
+          quizTypeIds: const <String>['true_false'],
+          sourceFileNames: const <String>['lesson-a', 'lesson-b'],
+          questionCountByType: const <QuizType, int>{QuizType.trueFalse: 2},
+          sourceMode: LockedAppQuizSourceMode.inOrder,
+        );
+        final randomizedConfig = inOrderConfig.copyWith(
+          sourceMode: LockedAppQuizSourceMode.randomized,
+        );
+        final reversedSourceConfig = inOrderConfig.copyWith(
+          sourceFileNames: const <String>['lesson-b', 'lesson-a'],
+        );
+
+        expect(
+          LockedAppQuizService.configuredPoolIdentity(inOrderConfig),
+          isNot(
+            LockedAppQuizService.configuredPoolIdentity(randomizedConfig),
+          ),
+        );
+        expect(
+          LockedAppQuizService.configuredPoolIdentity(inOrderConfig),
+          isNot(
+            LockedAppQuizService.configuredPoolIdentity(reversedSourceConfig),
+          ),
+        );
+      },
+    );
+
+    test(
+      'selectQuestions uses selected source-set order for multi-source in-order mode',
+      () {
+        final questions = <QuestionModel>[
+          buildQuestion(
+            id: 1,
+            type: QuizType.trueFalse,
+            sourceFile: 'lesson-b',
+          ),
+          buildQuestion(
+            id: 2,
+            type: QuizType.trueFalse,
+            sourceFile: 'lesson-b',
+          ),
+          buildQuestion(
+            id: 10,
+            type: QuizType.trueFalse,
+            sourceFile: 'lesson-a',
+          ),
+          buildQuestion(
+            id: 11,
+            type: QuizType.trueFalse,
+            sourceFile: 'lesson-a',
+          ),
+          buildQuestion(
+            id: 99,
+            type: QuizType.trueFalse,
+            sourceFile: 'lesson-c',
+          ),
+        ];
+
+        final config = LockedAppQuizConfig(
+          requiredCorrectAnswers: 1,
+          relockIntervalMinutes: 5,
+          quizTypeIds: const <String>['true_false'],
+          sourceFileNames: const <String>['lesson-a', 'lesson-b'],
+          questionCountByType: const <QuizType, int>{QuizType.trueFalse: 4},
+          sourceMode: LockedAppQuizSourceMode.inOrder,
+        );
+
+        final result = LockedAppQuizService.selectQuestions(
+          questions: questions,
+          config: config,
+          shuffleQuestions: true,
+        );
+
+        expect(
+          result.questions.map((question) => question.sourceFile).toList(),
+          equals(const <String?>[
+            'lesson-a',
+            'lesson-a',
+            'lesson-b',
+            'lesson-b',
+          ]),
+        );
+        expect(result.questions.map((question) => question.id), <int>[10, 11, 1, 2]);
+      },
+    );
+
+    test(
+      'selectQuestions rotates source quiz sets per question and skips exhausted sets',
+      () {
+        final questions = <QuestionModel>[
+          buildQuestion(
+            id: 10,
+            type: QuizType.trueFalse,
+            sourceFile: 'lesson-a',
+          ),
+          buildQuestion(
+            id: 11,
+            type: QuizType.trueFalse,
+            sourceFile: 'lesson-a',
+          ),
+          buildQuestion(
+            id: 12,
+            type: QuizType.trueFalse,
+            sourceFile: 'lesson-a',
+          ),
+          buildQuestion(
+            id: 20,
+            type: QuizType.trueFalse,
+            sourceFile: 'lesson-b',
+          ),
+          buildQuestion(
+            id: 30,
+            type: QuizType.trueFalse,
+            sourceFile: 'lesson-c',
+          ),
+          buildQuestion(
+            id: 31,
+            type: QuizType.trueFalse,
+            sourceFile: 'lesson-c',
+          ),
+          buildQuestion(
+            id: 40,
+            type: QuizType.trueFalse,
+            sourceFile: 'lesson-d',
+          ),
+        ];
+
+        final config = LockedAppQuizConfig(
+          requiredCorrectAnswers: 1,
+          relockIntervalMinutes: 5,
+          quizTypeIds: const <String>['true_false'],
+          sourceFileNames: const <String>[
+            'lesson-a',
+            'lesson-b',
+            'lesson-c',
+          ],
+          questionCountByType: const <QuizType, int>{QuizType.trueFalse: 6},
+          sourceMode: LockedAppQuizSourceMode.roundRobinPerQuestion,
+        );
+
+        final result = LockedAppQuizService.selectQuestions(
+          questions: questions,
+          config: config,
+          shuffleQuestions: true,
+        );
+
+        expect(
+          result.questions.map((question) => question.sourceFile).toList(),
+          equals(const <String?>[
+            'lesson-a',
+            'lesson-b',
+            'lesson-c',
+            'lesson-a',
+            'lesson-c',
+            'lesson-a',
+          ]),
+        );
+        expect(
+          result.questions.map((question) => question.id).toList(),
+          equals(const <int>[10, 20, 30, 11, 31, 12]),
+        );
+      },
+    );
+
+    test(
+      'selectQuestions randomizes across selected source quiz sets only',
+      () {
+        final questions = <QuestionModel>[
+          buildQuestion(
+            id: 10,
+            type: QuizType.trueFalse,
+            sourceFile: 'lesson-a',
+          ),
+          buildQuestion(
+            id: 11,
+            type: QuizType.trueFalse,
+            sourceFile: 'lesson-a',
+          ),
+          buildQuestion(
+            id: 20,
+            type: QuizType.trueFalse,
+            sourceFile: 'lesson-b',
+          ),
+          buildQuestion(
+            id: 21,
+            type: QuizType.trueFalse,
+            sourceFile: 'lesson-b',
+          ),
+          buildQuestion(
+            id: 30,
+            type: QuizType.trueFalse,
+            sourceFile: 'lesson-c',
+          ),
+          buildQuestion(
+            id: 31,
+            type: QuizType.trueFalse,
+            sourceFile: 'lesson-c',
+          ),
+        ];
+
+        final config = LockedAppQuizConfig(
+          requiredCorrectAnswers: 1,
+          relockIntervalMinutes: 5,
+          quizTypeIds: const <String>['true_false'],
+          sourceFileNames: const <String>['lesson-a', 'lesson-b'],
+          questionCountByType: const <QuizType, int>{QuizType.trueFalse: 4},
+          sourceMode: LockedAppQuizSourceMode.randomized,
+        );
+
+        final result = LockedAppQuizService.selectQuestions(
+          questions: questions,
+          config: config,
+          shuffleQuestions: false,
+          random: math.Random(7),
+        );
+
+        expect(
+          result.questions.map((question) => question.sourceFile).toSet(),
+          equals(const <String?>{'lesson-a', 'lesson-b'}),
+        );
+        expect(
+          result.questions.map((question) => question.sourceFile).toList(),
+          isNot(equals(const <String?>[
+            'lesson-a',
+            'lesson-a',
+            'lesson-b',
+            'lesson-b',
+          ])),
+        );
+        expect(
+          result.questions.map((question) => question.id).toList(),
+          equals(const <int>[20, 11, 21, 10]),
+        );
       },
     );
 

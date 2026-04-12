@@ -11,6 +11,7 @@ This document provides copy-ready justifications for high-scrutiny Android permi
 - Data handling statement:
   - Installed app package names are used only for local lock configuration and local enforcement logic.
   - App list data is not sold and is not used for advertising.
+  - Billing security checks do not perform ad-blocker package scans and do not use package visibility lists.
   - If sync is enabled by user configuration, only lock configuration deltas are sent to the user-configured endpoint.
 - If restricted: App-lock setup cannot enumerate lock targets and core lock feature is incomplete.
 

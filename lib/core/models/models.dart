@@ -372,6 +372,7 @@ class ExtractedImageModel {
     this.mimeType,
     this.width,
     this.height,
+    this.ocrSourceTag,
   });
 
   final String path;
@@ -379,6 +380,7 @@ class ExtractedImageModel {
   final String? mimeType;
   final int? width;
   final int? height;
+  final String? ocrSourceTag;
 
   ExtractedImageModel copyWith({
     String? path,
@@ -386,6 +388,7 @@ class ExtractedImageModel {
     String? mimeType,
     int? width,
     int? height,
+    String? ocrSourceTag,
   }) {
     return ExtractedImageModel(
       path: path ?? this.path,
@@ -393,6 +396,7 @@ class ExtractedImageModel {
       mimeType: mimeType ?? this.mimeType,
       width: width ?? this.width,
       height: height ?? this.height,
+      ocrSourceTag: ocrSourceTag ?? this.ocrSourceTag,
     );
   }
 
@@ -403,6 +407,7 @@ class ExtractedImageModel {
       'mime_type': mimeType,
       'width': width,
       'height': height,
+      'ocr_source_tag': ocrSourceTag,
     };
   }
 
@@ -413,6 +418,7 @@ class ExtractedImageModel {
       mimeType: _asNullableTrimmedString(map['mime_type']),
       width: (map['width'] as num?)?.toInt(),
       height: (map['height'] as num?)?.toInt(),
+      ocrSourceTag: _asNullableTrimmedString(map['ocr_source_tag']),
     );
   }
 }

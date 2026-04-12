@@ -39,4 +39,42 @@ void main() {
     expect(prefs.getBool(ThemeModeService.preferenceKey), isFalse);
     expect(ThemeModeService.instance.themeMode, ThemeMode.light);
   });
+
+  test('rapid theme updates persist only the latest selection', () async {
+    await ThemeModeService.instance.load();
+
+    final enableFuture = ThemeModeService.instance.setDarkMode(true);
+    final disableFuture = ThemeModeService.instance.setDarkMode(false);
+
+    expect(ThemeModeService.instance.themeMode, ThemeMode.light);
+
+    await Future.wait([enableFuture, disableFuture]);
+
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getBool(ThemeModeService.preferenceKey), isFalse);
+    expect(ThemeModeService.instance.themeMode, ThemeMode.light);
+  });
+
+  test(
+    'duplicate requests for the current theme do not notify again',
+    () async {
+      await ThemeModeService.instance.load();
+
+      var notificationCount = 0;
+      void handleChange() {
+        notificationCount += 1;
+      }
+
+      ThemeModeService.instance.addListener(handleChange);
+      addTearDown(() {
+        ThemeModeService.instance.removeListener(handleChange);
+      });
+
+      await ThemeModeService.instance.setDarkMode(true);
+      expect(notificationCount, 1);
+
+      await ThemeModeService.instance.setDarkMode(true);
+      expect(notificationCount, 1);
+    },
+  );
 }

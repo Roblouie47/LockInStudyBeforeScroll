@@ -19,6 +19,8 @@ import '../../../../core/services/quiz_action_ad_service.dart';
 import '../../quiz/presentation/take_quiz_setup_screen.dart';
 import '../../trust/presentation/data_trust_center_screen.dart';
 
+enum _DashboardMascotAnimationMode { idleOff, activePingPong, turningOff }
+
 class HomeDashboardScreen extends StatefulWidget {
   const HomeDashboardScreen({
     super.key,
@@ -41,6 +43,17 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     with WidgetsBindingObserver {
   static const _cardRadius = AppLayoutTokens.cardRadius;
   static const _buttonHeight = AppLayoutTokens.buttonHeight;
+  static final List<String> _dashboardMascotFrames = List<String>.generate(
+    38,
+    (index) => 'animation in dashboard/animation_${index + 1}.png',
+    growable: false,
+  );
+  static const Duration _dashboardMascotFrameDuration = Duration(
+    milliseconds: 90,
+  );
+  static const int _dashboardMascotIdleFrameIndex = 0;
+  static const int _dashboardMascotMinActiveFrameIndex = 5;
+  static const int _dashboardMascotMaxActiveFrameIndex = 37;
 
   Map<String, dynamic> _permissions = {};
   bool _startingMonitor = false;
@@ -59,6 +72,15 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   bool _isAppResumed = true;
   bool _supportSheetOpen = false;
   bool _issueReportSheetOpen = false;
+  bool _issueReportLaunchInFlight = false;
+  bool _skipNextResumeRefreshAfterIssueReport = false;
+  bool _issueReportSuccessMessagePending = false;
+  bool _issueReportResultDialogOpen = false;
+  Timer? _dashboardMascotTimer;
+  int _dashboardMascotFrameIndex = _dashboardMascotIdleFrameIndex;
+  int _dashboardMascotFrameDirection = 1;
+  _DashboardMascotAnimationMode _dashboardMascotAnimationMode =
+      _DashboardMascotAnimationMode.idleOff;
 
   static const Map<String, String> _permissionTitles = {
     'usageStats': 'Usage Access',
@@ -92,6 +114,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
       if (!mounted) {
         return;
       }
+      _precacheDashboardMascotFrames();
       _refreshDashboard(refreshDiagnostics: true);
     });
   }
@@ -111,6 +134,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   void dispose() {
     widget.activeTabIndexListenable.removeListener(_handleActiveTabChanged);
     _stopSamplers();
+    _dashboardMascotTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -119,15 +143,59 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _isAppResumed = true;
+      if (_skipNextResumeRefreshAfterIssueReport) {
+        _skipNextResumeRefreshAfterIssueReport = false;
+        _issueReportLaunchInFlight = false;
+        _showIssueReportSuccessMessageIfPending();
+        if (_isActiveTab) {
+          _refreshDashboard(refreshDiagnostics: false);
+        }
+        return;
+      }
       if (_isActiveTab) {
         _refreshDashboard(refreshDiagnostics: true);
       }
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive ||
         state == AppLifecycleState.detached) {
+      if (_issueReportLaunchInFlight) {
+        _skipNextResumeRefreshAfterIssueReport = true;
+      }
       _isAppResumed = false;
       _stopSamplers();
     }
+  }
+
+  void _showIssueReportSuccessMessageIfPending() {
+    if (!_issueReportSuccessMessagePending ||
+        _issueReportResultDialogOpen ||
+        !mounted) {
+      return;
+    }
+    final dialogContext = context;
+    if (!dialogContext.mounted) {
+      return;
+    }
+    _issueReportSuccessMessagePending = false;
+    _issueReportResultDialogOpen = true;
+    showDialog<void>(
+      context: dialogContext,
+      builder: (context) {
+        return AlertDialog(
+          content: const Text(
+            'Please wait for 24–48 hours for the developer to respond with your email. Thank you.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Continue'),
+            ),
+          ],
+        );
+      },
+    ).whenComplete(() {
+      _issueReportResultDialogOpen = false;
+    });
   }
 
   void _handleActiveTabChanged() {
@@ -203,7 +271,159 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
         previous?.lastHeartbeatAtMs == health.lastHeartbeatAtMs) {
       return;
     }
+    final isProtected = health.isHealthy();
     setState(() => _monitoringHealth = health);
+    _syncDashboardMascotAnimation(isProtected: isProtected);
+  }
+
+  void _precacheDashboardMascotFrames() {
+    for (final asset in _dashboardMascotFrames) {
+      precacheImage(AssetImage(asset), context);
+    }
+  }
+
+  void _syncDashboardMascotAnimation({required bool isProtected}) {
+    if (isProtected) {
+      _activateDashboardMascotPingPong();
+      return;
+    }
+    _startDashboardMascotShutdown();
+  }
+
+  void _activateDashboardMascotPingPong() {
+    final nextDirection =
+        _dashboardMascotFrameIndex <= _dashboardMascotMinActiveFrameIndex
+        ? 1
+        : _dashboardMascotFrameDirection;
+    final needsStateUpdate =
+        _dashboardMascotAnimationMode !=
+            _DashboardMascotAnimationMode.activePingPong ||
+        _dashboardMascotFrameDirection != nextDirection;
+    if (needsStateUpdate) {
+      setState(() {
+        _dashboardMascotAnimationMode =
+            _DashboardMascotAnimationMode.activePingPong;
+        _dashboardMascotFrameDirection = nextDirection;
+      });
+    }
+    _ensureDashboardMascotTicker();
+  }
+
+  void _startDashboardMascotShutdown() {
+    if (_dashboardMascotFrameIndex <= _dashboardMascotIdleFrameIndex) {
+      _stopDashboardMascotTicker(resetToIdle: true);
+      return;
+    }
+    final needsStateUpdate =
+        _dashboardMascotAnimationMode !=
+            _DashboardMascotAnimationMode.turningOff ||
+        _dashboardMascotFrameDirection != -1;
+    if (needsStateUpdate) {
+      setState(() {
+        _dashboardMascotAnimationMode =
+            _DashboardMascotAnimationMode.turningOff;
+        _dashboardMascotFrameDirection = -1;
+      });
+    }
+    _ensureDashboardMascotTicker();
+  }
+
+  void _ensureDashboardMascotTicker() {
+    if (_dashboardMascotTimer?.isActive == true) {
+      return;
+    }
+    _dashboardMascotTimer = Timer.periodic(
+      _dashboardMascotFrameDuration,
+      (_) => _advanceDashboardMascotFrame(),
+    );
+  }
+
+  void _stopDashboardMascotTicker({bool resetToIdle = false}) {
+    _dashboardMascotTimer?.cancel();
+    _dashboardMascotTimer = null;
+    if (!mounted) {
+      return;
+    }
+    if (resetToIdle &&
+        (_dashboardMascotAnimationMode !=
+                _DashboardMascotAnimationMode.idleOff ||
+            _dashboardMascotFrameIndex != _dashboardMascotIdleFrameIndex ||
+            _dashboardMascotFrameDirection != 1)) {
+      setState(() {
+        _dashboardMascotAnimationMode = _DashboardMascotAnimationMode.idleOff;
+        _dashboardMascotFrameIndex = _dashboardMascotIdleFrameIndex;
+        _dashboardMascotFrameDirection = 1;
+      });
+    }
+  }
+
+  void _advanceDashboardMascotFrame() {
+    if (!mounted) {
+      _dashboardMascotTimer?.cancel();
+      _dashboardMascotTimer = null;
+      return;
+    }
+
+    switch (_dashboardMascotAnimationMode) {
+      case _DashboardMascotAnimationMode.idleOff:
+        _stopDashboardMascotTicker(resetToIdle: true);
+        return;
+      case _DashboardMascotAnimationMode.activePingPong:
+        _advanceDashboardMascotActivePingPong();
+        return;
+      case _DashboardMascotAnimationMode.turningOff:
+        _advanceDashboardMascotShutdown();
+        return;
+    }
+  }
+
+  void _advanceDashboardMascotActivePingPong() {
+    var nextFrameIndex = _dashboardMascotFrameIndex;
+    var nextDirection = _dashboardMascotFrameDirection;
+
+    if (nextFrameIndex < _dashboardMascotMinActiveFrameIndex) {
+      nextDirection = 1;
+      nextFrameIndex += 1;
+    } else {
+      if (nextFrameIndex >= _dashboardMascotMaxActiveFrameIndex) {
+        nextDirection = -1;
+      } else if (nextFrameIndex <= _dashboardMascotMinActiveFrameIndex) {
+        nextDirection = 1;
+      }
+      nextFrameIndex += nextDirection;
+    }
+
+    nextFrameIndex = nextFrameIndex.clamp(
+      _dashboardMascotIdleFrameIndex,
+      _dashboardMascotMaxActiveFrameIndex,
+    );
+
+    setState(() {
+      _dashboardMascotFrameIndex = nextFrameIndex;
+      _dashboardMascotFrameDirection = nextDirection;
+    });
+  }
+
+  void _advanceDashboardMascotShutdown() {
+    final nextFrameIndex = (_dashboardMascotFrameIndex - 1).clamp(
+      _dashboardMascotIdleFrameIndex,
+      _dashboardMascotMaxActiveFrameIndex,
+    );
+
+    final reachedIdle = nextFrameIndex == _dashboardMascotIdleFrameIndex;
+    setState(() {
+      _dashboardMascotFrameIndex = nextFrameIndex;
+      _dashboardMascotFrameDirection = -1;
+      if (reachedIdle) {
+        _dashboardMascotAnimationMode = _DashboardMascotAnimationMode.idleOff;
+        _dashboardMascotFrameDirection = 1;
+      }
+    });
+
+    if (reachedIdle) {
+      _dashboardMascotTimer?.cancel();
+      _dashboardMascotTimer = null;
+    }
   }
 
   Future<bool> _waitForMonitoringRunningState({
@@ -336,13 +556,6 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
       return;
     }
     _issueReportSheetOpen = true;
-    final titleController = TextEditingController();
-    final descriptionController = TextEditingController();
-    String? screenshotPath;
-    bool includeDebugReport = false;
-    bool submitting = false;
-    String? formError;
-    DateTime? lastSubmitAttemptAt;
 
     try {
       await showModalBottomSheet<void>(
@@ -353,197 +566,71 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
             top: Radius.circular(_cardRadius),
           ),
         ),
-        builder: (context) {
-          final theme = Theme.of(context);
-          return StatefulBuilder(
-            builder: (context, setSheetState) {
-              Future<void> pickScreenshot() async {
-                final picked = await FilePicker.platform.pickFiles(
-                  type: FileType.custom,
-                  allowedExtensions: const ['png', 'jpg', 'jpeg', 'webp'],
-                  withData: false,
-                );
-                final path = picked?.files.single.path;
-                if (path == null || path.trim().isEmpty) {
-                  return;
-                }
-                setSheetState(() => screenshotPath = path);
-              }
-
-              Future<void> submit() async {
-                if (submitting) {
-                  return;
-                }
-                final now = DateTime.now();
-                if (lastSubmitAttemptAt != null &&
-                    now.difference(lastSubmitAttemptAt!) <
-                        const Duration(milliseconds: 800)) {
-                  return;
-                }
-                lastSubmitAttemptAt = now;
-
-                final title = titleController.text.trim();
-                final description = descriptionController.text.trim();
-                if (title.isEmpty || description.isEmpty) {
-                  setSheetState(() {
-                    formError =
-                        'Title and description are required to report an issue.';
-                  });
-                  return;
-                }
-
-                setSheetState(() {
-                  submitting = true;
-                  formError = null;
-                });
-
-                try {
-                  await IssueReportService.submitIssueReport(
-                    title: title,
-                    description: description,
-                    screenshotPath: screenshotPath,
-                    includeDebugReport: includeDebugReport,
-                  );
-                  if (!mounted) {
-                    return;
-                  }
-                  if (context.mounted) {
-                    Navigator.of(context).pop();
-                  }
-                  ScaffoldMessenger.of(this.context).showSnackBar(
-                    const SnackBar(
-                      content: Text(
-                        'Your issue has been reported successfully.',
-                      ),
-                    ),
-                  );
-                } on IssueReportRateLimitException catch (error) {
-                  setSheetState(() {
-                    submitting = false;
-                    formError = error.message;
-                  });
-                } catch (_) {
-                  setSheetState(() {
-                    submitting = false;
-                    formError =
-                        'Could not send the issue report. Please try again.';
-                  });
-                }
-              }
-
-              return SafeArea(
-                child: Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    16,
-                    14,
-                    16,
-                    16 + MediaQuery.of(context).viewInsets.bottom,
-                  ),
-                  child: ListView(
-                    shrinkWrap: true,
-                    children: [
-                      Text('Report Issue', style: theme.textTheme.titleLarge),
-                      const SizedBox(height: 8),
-                      Text(
-                        'Reports are sent to ${IssueReportService.targetEmail}.',
-                      ),
-                      const SizedBox(height: 12),
-                      TextField(
-                        controller: titleController,
-                        decoration: const InputDecoration(
-                          labelText: 'Issue title',
-                          border: OutlineInputBorder(),
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      TextField(
-                        controller: descriptionController,
-                        minLines: 4,
-                        maxLines: 6,
-                        decoration: const InputDecoration(
-                          labelText: 'Describe the issue',
-                          hintText:
-                              'What happened? What did you expect? Steps to reproduce.',
-                          border: OutlineInputBorder(),
-                          alignLabelWithHint: true,
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          OutlinedButton.icon(
-                            onPressed: submitting ? null : pickScreenshot,
-                            icon: const Icon(Icons.attachment_rounded),
-                            label: Text(
-                              screenshotPath == null
-                                  ? 'Attach screenshot (optional)'
-                                  : 'Screenshot attached',
-                            ),
-                          ),
-                          if (screenshotPath != null)
-                            TextButton(
-                              onPressed: submitting
-                                  ? null
-                                  : () => setSheetState(
-                                      () => screenshotPath = null,
-                                    ),
-                              child: const Text('Remove attachment'),
-                            ),
-                        ],
-                      ),
-                      ExpansionTile(
-                        tilePadding: EdgeInsets.zero,
-                        childrenPadding: EdgeInsets.zero,
-                        title: const Text('Advanced options'),
-                        subtitle: const Text(
-                          'Enable only when support asks for diagnostics.',
-                        ),
-                        children: [
-                          CheckboxListTile.adaptive(
-                            contentPadding: EdgeInsets.zero,
-                            value: includeDebugReport,
-                            onChanged: submitting
-                                ? null
-                                : (value) => setSheetState(
-                                    () => includeDebugReport = value ?? false,
-                                  ),
-                            title: const Text('Include debug report'),
-                            subtitle: const Text(
-                              'Adds internal diagnostics only when you request it.',
-                            ),
-                          ),
-                        ],
-                      ),
-                      if (formError != null) ...[
-                        const SizedBox(height: 8),
-                        Text(
-                          formError!,
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            color: theme.colorScheme.error,
-                          ),
-                        ),
-                      ],
-                      const SizedBox(height: 12),
-                      FilledButton.icon(
-                        onPressed: submitting ? null : submit,
-                        icon: const Icon(Icons.send_rounded),
-                        label: Text(submitting ? 'Sending...' : 'Report issue'),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            },
-          );
-        },
+        builder: (context) => _IssueReportSheet(
+          onSubmit:
+              ({
+                required BuildContext sheetContext,
+                required String title,
+                required String description,
+                String? screenshotPath,
+                required bool includeDebugReport,
+              }) => _submitIssueReportFromSheet(
+                sheetContext: sheetContext,
+                title: title,
+                description: description,
+                screenshotPath: screenshotPath,
+                includeDebugReport: includeDebugReport,
+              ),
+        ),
       );
     } finally {
-      titleController.dispose();
-      descriptionController.dispose();
       _issueReportSheetOpen = false;
     }
+  }
+
+  Future<String?> _submitIssueReportFromSheet({
+    required BuildContext sheetContext,
+    required String title,
+    required String description,
+    String? screenshotPath,
+    required bool includeDebugReport,
+  }) async {
+    _issueReportLaunchInFlight = true;
+    _issueReportSuccessMessagePending = false;
+
+    try {
+      await IssueReportService.submitIssueReport(
+        title: title,
+        description: description,
+        screenshotPath: screenshotPath,
+        includeDebugReport: includeDebugReport,
+      );
+    } on IssueReportRateLimitException catch (error) {
+      _issueReportLaunchInFlight = false;
+      return error.message;
+    } catch (_) {
+      _issueReportLaunchInFlight = false;
+      return 'Could not send the issue report. Please try again.';
+    }
+
+    if (!mounted) {
+      return null;
+    }
+    if (sheetContext.mounted && Navigator.of(sheetContext).canPop()) {
+      Navigator.of(sheetContext).pop();
+    }
+    if (!mounted) {
+      return null;
+    }
+
+    _issueReportSuccessMessagePending = true;
+    final lifecycleState = WidgetsBinding.instance.lifecycleState;
+    if (lifecycleState == AppLifecycleState.resumed || lifecycleState == null) {
+      _issueReportLaunchInFlight = false;
+      _showIssueReportSuccessMessageIfPending();
+    }
+
+    return null;
   }
 
   Future<void> _loadPermissions() async {
@@ -598,6 +685,38 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
       return 'Enable Usage Access and Overlay.';
     }
     return 'Turn on protection when you are ready.';
+  }
+
+  String get _protectionButtonLabel {
+    if (_startingMonitor) {
+      return _startingTargetRunning ? 'Starting...' : 'Stopping...';
+    }
+    if (_isProtectionActive) {
+      return 'Protection on';
+    }
+    if (_isProtectionRunning) {
+      return 'Starting protection...';
+    }
+    return 'Start protection';
+  }
+
+  IconData get _protectionButtonIcon {
+    if (_startingMonitor || (_isProtectionRunning && !_isProtectionActive)) {
+      return Icons.sync_rounded;
+    }
+    if (_isProtectionActive) {
+      return Icons.verified_user_rounded;
+    }
+    return Icons.play_circle_fill_rounded;
+  }
+
+  String get _currentDashboardMascotAsset {
+    final safeIndex = _dashboardMascotFrameIndex < 0
+        ? 0
+        : (_dashboardMascotFrameIndex >= _dashboardMascotFrames.length
+              ? _dashboardMascotFrames.length - 1
+              : _dashboardMascotFrameIndex);
+    return _dashboardMascotFrames[safeIndex];
   }
 
   List<String> get _missingPermissions => _permissionTitles.keys
@@ -982,75 +1101,345 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     final IconData stateIcon = isTransitioning
         ? Icons.sync_rounded
         : (isProtected ? Icons.verified_user_rounded : Icons.gpp_bad_rounded);
-    return AppHeroPanel(
-      title: _protectionStatusLabel,
-      subtitle: _protectionStatusSubtitle,
-      icon: stateIcon,
-      accentColor: theme.colorScheme.primary,
-      progress: _onboardingProgress.completedSteps / 3,
-      metrics: [
-        AppHeroMetric(
-          label: 'Protection',
-          value: isProtected ? 'Enabled' : (isRunning ? 'Starting' : 'Off'),
-          icon: Icons.verified_user_rounded,
-          color: stateAccent,
+    final panelColor = AppTheme.primaryPanelColorFor(context);
+    final tileColor = Color.alphaBlend(
+      Colors.white.withValues(
+        alpha: theme.brightness == Brightness.dark ? 0.1 : 0.12,
+      ),
+      panelColor,
+    );
+    final shadowColor = theme.colorScheme.primary.withValues(
+      alpha: theme.brightness == Brightness.dark ? 0.22 : 0.14,
+    );
+    final List<_ProtectionMetricData> metrics = <_ProtectionMetricData>[
+      _ProtectionMetricData(
+        label: 'Protection',
+        value: isProtected ? 'On' : (isRunning ? 'Starting' : 'Off'),
+        icon: Icons.shield_rounded,
+        accent: stateAccent,
+      ),
+      _ProtectionMetricData(
+        label: 'Permissions',
+        value: _hasAllRequiredPermissions
+            ? 'Ready'
+            : '${_missingPermissions.length} left',
+        icon: Icons.tune_rounded,
+        accent: AppTheme.highlightColor,
+      ),
+      _ProtectionMetricData(
+        label: 'Setup',
+        value: _onboardingProgress.isComplete
+            ? 'Complete'
+            : '${_onboardingProgress.completedSteps}/3',
+        icon: Icons.flag_rounded,
+        accent: AppTheme.highlightColor,
+      ),
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _buildProtectionBanner(
+          theme: theme,
+          panelColor: panelColor,
+          shadowColor: shadowColor,
+          canToggle: canToggle,
+          isProtected: isProtected,
         ),
-        AppHeroMetric(
-          label: 'Permissions',
-          value: _hasAllRequiredPermissions
-              ? 'Ready'
-              : '${_missingPermissions.length} left',
-          icon: Icons.tune_rounded,
-        ),
-        AppHeroMetric(
-          label: 'Setup',
-          value: _onboardingProgress.isComplete
-              ? 'Complete'
-              : '${_onboardingProgress.completedSteps}/3',
-          icon: Icons.flag_rounded,
+        const SizedBox(height: 14),
+        _buildProtectionStatusCard(
+          theme: theme,
+          panelColor: panelColor,
+          tileColor: tileColor,
+          shadowColor: shadowColor,
+          stateIcon: stateIcon,
+          metrics: metrics,
         ),
       ],
-      primaryAction: FilledButton.icon(
-        onPressed: canToggle
-            ? () {
-                if (isProtected) {
-                  _stopMonitoring();
-                } else {
-                  _startMonitoring();
-                }
-              }
-            : null,
-        style: FilledButton.styleFrom(
-          minimumSize: const Size(210, _buttonHeight),
-          backgroundColor: Colors.white,
-          foregroundColor: theme.colorScheme.primary,
-        ),
-        icon: Icon(
-          (_startingMonitor || (isRunning && !isProtected))
-              ? Icons.sync_rounded
-              : (isProtected
-                    ? Icons.verified_user_rounded
-                    : Icons.play_circle_rounded),
-        ),
-        label: Text(
-          _startingMonitor
-              ? (_startingTargetRunning ? 'Starting...' : 'Stopping...')
-              : (isProtected
-                    ? 'Protection on'
-                    : (isRunning
-                          ? 'Starting protection...'
-                          : 'Start protection')),
-        ),
-      ),
-      secondaryAction: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 320),
-        child: Text(
-          'Stay focused with fewer taps.',
-          style: theme.textTheme.bodySmall?.copyWith(
-            color: Colors.white.withValues(alpha: 0.8),
-            height: 1.35,
+    );
+  }
+
+  Widget _buildProtectionBanner({
+    required ThemeData theme,
+    required Color panelColor,
+    required Color shadowColor,
+    required bool canToggle,
+    required bool isProtected,
+  }) {
+    return Container(
+      key: const ValueKey<String>('home-protection-hero'),
+      height: 128,
+      decoration: BoxDecoration(
+        color: panelColor,
+        borderRadius: BorderRadius.circular(AppLayoutTokens.sectionRadius + 2),
+        boxShadow: [
+          BoxShadow(
+            color: shadowColor,
+            blurRadius: 24,
+            offset: const Offset(0, 12),
           ),
-        ),
+        ],
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final bool compact = constraints.maxWidth < 340;
+          final double mascotSize = compact ? 98 : 108;
+          final double mascotShadowWidth = mascotSize * (compact ? 0.58 : 0.62);
+          final double mascotShadowHeight = mascotSize * (compact ? 0.09 : 0.1);
+          final double buttonWidth = compact
+              ? (constraints.maxWidth - mascotSize - 38).clamp(148.0, 190.0)
+              : (constraints.maxWidth - mascotSize - 42).clamp(166.0, 204.0);
+          return Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Positioned(
+                left: compact ? 14 : 16,
+                top: compact ? 16 : 18,
+                child: SizedBox(
+                  width: buttonWidth.toDouble(),
+                  height: _buttonHeight,
+                  child: FilledButton(
+                    onPressed: canToggle
+                        ? () {
+                            if (isProtected) {
+                              _stopMonitoring();
+                            } else {
+                              _startMonitoring();
+                            }
+                          }
+                        : null,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Colors.white,
+                      disabledBackgroundColor: Colors.white.withValues(
+                        alpha: 0.84,
+                      ),
+                      foregroundColor: panelColor,
+                      disabledForegroundColor: panelColor.withValues(
+                        alpha: 0.58,
+                      ),
+                      elevation: 0,
+                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                    ),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(_protectionButtonIcon, size: 18),
+                          const SizedBox(width: 8),
+                          Text(
+                            _protectionButtonLabel,
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              color: panelColor,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              Positioned(
+                left: compact ? 16 : 22,
+                right: mascotSize + (compact ? 18 : 22),
+                bottom: compact ? 16 : 17,
+                child: Text(
+                  'Stay focused with fewer taps.',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: Colors.white.withValues(alpha: 0.82),
+                    fontWeight: FontWeight.w600,
+                    height: 1.1,
+                  ),
+                ),
+              ),
+              Positioned(
+                right: compact ? 8 : 10,
+                bottom: compact ? 8 : 6,
+                child: SizedBox(
+                  width: mascotSize,
+                  height: mascotSize,
+                  child: IgnorePointer(
+                    child: Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        Positioned(
+                          left: 0,
+                          right: 0,
+                          bottom: mascotSize * 0.01,
+                          child: Center(
+                            child: SizedBox(
+                              width: mascotShadowWidth,
+                              height: mascotShadowHeight,
+                              child: DecoratedBox(
+                                key: const ValueKey<String>(
+                                  'home-protection-mascot-shadow',
+                                ),
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(999),
+                                  gradient: RadialGradient(
+                                    center: Alignment.center,
+                                    radius: 1.12,
+                                    colors: [
+                                      Colors.black.withValues(
+                                        alpha:
+                                            theme.brightness == Brightness.dark
+                                            ? 0.34
+                                            : 0.28,
+                                      ),
+                                      Colors.black.withValues(
+                                        alpha:
+                                            theme.brightness == Brightness.dark
+                                            ? 0.18
+                                            : 0.12,
+                                      ),
+                                      Colors.black.withValues(alpha: 0),
+                                    ],
+                                    stops: const [0, 0.46, 1],
+                                  ),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: Colors.black.withValues(
+                                        alpha:
+                                            theme.brightness == Brightness.dark
+                                            ? 0.22
+                                            : 0.18,
+                                      ),
+                                      blurRadius: mascotSize * 0.16,
+                                      spreadRadius: mascotSize * 0.012,
+                                      offset: Offset(0, mascotSize * 0.024),
+                                    ),
+                                    BoxShadow(
+                                      color: Colors.black.withValues(
+                                        alpha:
+                                            theme.brightness == Brightness.dark
+                                            ? 0.12
+                                            : 0.09,
+                                      ),
+                                      blurRadius: mascotSize * 0.24,
+                                      spreadRadius: mascotSize * 0.018,
+                                      offset: Offset(0, mascotSize * 0.055),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        Positioned.fill(
+                          child: Image.asset(
+                            _currentDashboardMascotAsset,
+                            key: ValueKey<String>(
+                              'home-protection-mascot-$_currentDashboardMascotAsset',
+                            ),
+                            fit: BoxFit.contain,
+                            filterQuality: FilterQuality.medium,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildProtectionStatusCard({
+    required ThemeData theme,
+    required Color panelColor,
+    required Color tileColor,
+    required Color shadowColor,
+    required IconData stateIcon,
+    required List<_ProtectionMetricData> metrics,
+  }) {
+    return Container(
+      key: const ValueKey<String>('home-protection-status-card'),
+      decoration: BoxDecoration(
+        color: panelColor,
+        borderRadius: BorderRadius.circular(AppLayoutTokens.sectionRadius + 2),
+        boxShadow: [
+          BoxShadow(
+            color: shadowColor,
+            blurRadius: 28,
+            offset: const Offset(0, 14),
+          ),
+        ],
+      ),
+      padding: const EdgeInsets.fromLTRB(16, 18, 16, 18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 22,
+                height: 22,
+                margin: const EdgeInsets.only(top: 4),
+                decoration: const BoxDecoration(
+                  color: Colors.white,
+                  shape: BoxShape.circle,
+                ),
+                alignment: Alignment.center,
+                child: Icon(stateIcon, size: 14, color: panelColor),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _protectionStatusLabel,
+                      style: theme.textTheme.headlineSmall?.copyWith(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w800,
+                        height: 1.05,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      _protectionStatusSubtitle,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: Colors.white.withValues(alpha: 0.82),
+                        fontWeight: FontWeight.w500,
+                        height: 1.28,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          Container(
+            height: 6,
+            decoration: BoxDecoration(
+              color: AppTheme.highlightColor.withValues(alpha: 0.82),
+              borderRadius: BorderRadius.circular(999),
+            ),
+          ),
+          const SizedBox(height: 16),
+          ...metrics.asMap().entries.map((entry) {
+            return Padding(
+              padding: EdgeInsets.only(
+                bottom: entry.key == metrics.length - 1 ? 0 : 12,
+              ),
+              child: _ProtectionStatusTile(
+                metric: entry.value,
+                backgroundColor: tileColor,
+              ),
+            );
+          }),
+        ],
       ),
     );
   }
@@ -1509,6 +1898,269 @@ class _HeroMetric extends StatelessWidget {
             ).textTheme.bodySmall?.copyWith(color: Colors.white70),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _ProtectionMetricData {
+  const _ProtectionMetricData({
+    required this.label,
+    required this.value,
+    required this.icon,
+    required this.accent,
+  });
+
+  final String label;
+  final String value;
+  final IconData icon;
+  final Color accent;
+}
+
+class _ProtectionStatusTile extends StatelessWidget {
+  const _ProtectionStatusTile({
+    required this.metric,
+    required this.backgroundColor,
+  });
+
+  final _ProtectionMetricData metric;
+  final Color backgroundColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+      decoration: BoxDecoration(
+        color: backgroundColor,
+        borderRadius: BorderRadius.circular(18),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(metric.icon, size: 14, color: metric.accent),
+              const SizedBox(width: 8),
+              Text(
+                metric.label,
+                style: theme.textTheme.labelLarge?.copyWith(
+                  color: Colors.white.withValues(alpha: 0.72),
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            metric.value,
+            style: theme.textTheme.headlineSmall?.copyWith(
+              color: Colors.white,
+              fontWeight: FontWeight.w800,
+              height: 1.05,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+typedef _IssueReportSubmit =
+    Future<String?> Function({
+      required BuildContext sheetContext,
+      required String title,
+      required String description,
+      String? screenshotPath,
+      required bool includeDebugReport,
+    });
+
+class _IssueReportSheet extends StatefulWidget {
+  const _IssueReportSheet({required this.onSubmit});
+
+  final _IssueReportSubmit onSubmit;
+
+  @override
+  State<_IssueReportSheet> createState() => _IssueReportSheetState();
+}
+
+class _IssueReportSheetState extends State<_IssueReportSheet> {
+  final TextEditingController _titleController = TextEditingController();
+  final TextEditingController _descriptionController = TextEditingController();
+
+  String? _screenshotPath;
+  bool _includeDebugReport = false;
+  bool _submitting = false;
+  String? _formError;
+  DateTime? _lastSubmitAttemptAt;
+
+  @override
+  void dispose() {
+    _titleController.dispose();
+    _descriptionController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickScreenshot() async {
+    final picked = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: const ['png', 'jpg', 'jpeg', 'webp'],
+      withData: false,
+    );
+    final path = picked?.files.single.path;
+    if (!mounted || path == null || path.trim().isEmpty) {
+      return;
+    }
+    setState(() => _screenshotPath = path);
+  }
+
+  Future<void> _submit() async {
+    if (_submitting) {
+      return;
+    }
+
+    final now = DateTime.now();
+    if (_lastSubmitAttemptAt != null &&
+        now.difference(_lastSubmitAttemptAt!) <
+            const Duration(milliseconds: 800)) {
+      return;
+    }
+    _lastSubmitAttemptAt = now;
+
+    final title = _titleController.text.trim();
+    final description = _descriptionController.text.trim();
+    if (title.isEmpty || description.isEmpty) {
+      setState(() {
+        _formError = 'Title and description are required to report an issue.';
+      });
+      return;
+    }
+
+    setState(() {
+      _submitting = true;
+      _formError = null;
+    });
+
+    final errorMessage = await widget.onSubmit(
+      sheetContext: context,
+      title: title,
+      description: description,
+      screenshotPath: _screenshotPath,
+      includeDebugReport: _includeDebugReport,
+    );
+
+    if (!mounted || errorMessage == null) {
+      return;
+    }
+
+    setState(() {
+      _submitting = false;
+      _formError = errorMessage;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          16,
+          14,
+          16,
+          16 + MediaQuery.of(context).viewInsets.bottom,
+        ),
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            Text('Report Issue', style: theme.textTheme.titleLarge),
+            const SizedBox(height: 8),
+            Text('Reports are sent to ${IssueReportService.targetEmail}.'),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _titleController,
+              decoration: const InputDecoration(
+                labelText: 'Issue title',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _descriptionController,
+              minLines: 4,
+              maxLines: 6,
+              decoration: const InputDecoration(
+                labelText: 'Describe the issue',
+                hintText:
+                    'What happened? What did you expect? Steps to reproduce.',
+                border: OutlineInputBorder(),
+                alignLabelWithHint: true,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: _submitting ? null : _pickScreenshot,
+                  icon: const Icon(Icons.attachment_rounded),
+                  label: Text(
+                    _screenshotPath == null
+                        ? 'Attach screenshot (optional)'
+                        : 'Screenshot attached',
+                  ),
+                ),
+                if (_screenshotPath != null)
+                  TextButton(
+                    onPressed: _submitting
+                        ? null
+                        : () => setState(() => _screenshotPath = null),
+                    child: const Text('Remove attachment'),
+                  ),
+              ],
+            ),
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              childrenPadding: EdgeInsets.zero,
+              title: const Text('Advanced options'),
+              subtitle: const Text(
+                'Enable only when support asks for diagnostics.',
+              ),
+              children: [
+                CheckboxListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  value: _includeDebugReport,
+                  onChanged: _submitting
+                      ? null
+                      : (value) => setState(
+                          () => _includeDebugReport = value ?? false,
+                        ),
+                  title: const Text('Include debug report'),
+                  subtitle: const Text(
+                    'Adds internal diagnostics only when you request it.',
+                  ),
+                ),
+              ],
+            ),
+            if (_formError != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _formError!,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.error,
+                ),
+              ),
+            ],
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              onPressed: _submitting ? null : _submit,
+              icon: const Icon(Icons.send_rounded),
+              label: Text(_submitting ? 'Sending...' : 'Report issue'),
+            ),
+          ],
+        ),
       ),
     );
   }

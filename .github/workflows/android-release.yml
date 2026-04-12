@@ -43,13 +43,19 @@ jobs:
           profile: pixel_7
           script: |
             cd android
-            ./gradlew :app:connectedDebugAndroidTest --tests "com.lockin.app.data.room.LockInDatabaseMigrationTest"
+            ./gradlew :app:connectedDebugAndroidTest --tests "com.lockin.study.data.room.LockInDatabaseMigrationTest"
 
   build:
     needs: room_migration_verification
     runs-on: ubuntu-latest
     env:
       HAS_ANDROID_KEYSTORE: 'false'
+      # Build verification path uses only signing secrets.
+      # Production runtime secrets are required only in publish_play_store preflight.
+      ANDROID_KEYSTORE_BASE64: ${{ secrets['ANDROID_KEYSTORE_BASE64'] }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets['ANDROID_KEYSTORE_PASSWORD'] }}
+      ANDROID_KEY_ALIAS: ${{ secrets['ANDROID_KEY_ALIAS'] }}
+      ANDROID_KEY_PASSWORD: ${{ secrets['ANDROID_KEY_PASSWORD'] }}
 
     steps:
       - name: Checkout
@@ -97,8 +103,6 @@ jobs:
           echo "build_number=$build_number" >> "$GITHUB_OUTPUT"
 
       - name: Prepare Android release keystore
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         shell: bash
         run: |
           set -euo pipefail
@@ -125,7 +129,7 @@ jobs:
       - name: Run Android stability and quality unit tests
         run: |
           cd android
-          ./gradlew :app:testDebugUnitTest --tests "com.lockin.app.service.LockSafetyTest" --tests "com.lockin.app.util.nlp.NlpQuestionGeneratorTest"
+          ./gradlew :app:testDebugUnitTest --tests "com.lockin.study.service.LockSafetyTest" --tests "com.lockin.study.util.nlp.NlpQuestionGeneratorTest"
 
       - name: Validate monitoring diagnostics snapshot contract
         run: flutter test test/monitoring_diagnostics_snapshot_test.dart
@@ -134,36 +138,12 @@ jobs:
         if: env.HAS_ANDROID_KEYSTORE == 'true'
         env:
           ANDROID_KEYSTORE_PATH: android/ci-release-keystore.jks
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          ADMOB_ANDROID_APP_ID: ${{ secrets.ADMOB_ANDROID_APP_ID }}
-          ADMOB_ANDROID_REWARDED_AD_UNIT_ID: ${{ secrets.ADMOB_ANDROID_REWARDED_AD_UNIT_ID }}
-          ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID: ${{ secrets.ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID }}
-          REMOVE_ADS_PRODUCT_ID: ${{ secrets.REMOVE_ADS_PRODUCT_ID }}
-          BILLING_BACKEND_BASE_URL: ${{ secrets.BILLING_BACKEND_BASE_URL }}
-          BILLING_BACKEND_SIGNING_PUBLIC_KEY_B64: ${{ secrets.BILLING_BACKEND_SIGNING_PUBLIC_KEY_B64 }}
-          BILLING_BACKEND_TLS_PINS: ${{ secrets.BILLING_BACKEND_TLS_PINS }}
-          PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER: ${{ secrets.PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER }}
-          EXPECTED_RELEASE_SIGNING_CERT_SHA256: ${{ secrets.EXPECTED_RELEASE_SIGNING_CERT_SHA256 }}
         run: flutter build appbundle --release --obfuscate --split-debug-info=build/symbols/aab --build-name=${{ steps.app_version.outputs.build_name }} --build-number=${{ steps.app_version.outputs.build_number }}
 
       - name: Build release APK
         if: env.HAS_ANDROID_KEYSTORE == 'true'
         env:
           ANDROID_KEYSTORE_PATH: android/ci-release-keystore.jks
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          ADMOB_ANDROID_APP_ID: ${{ secrets.ADMOB_ANDROID_APP_ID }}
-          ADMOB_ANDROID_REWARDED_AD_UNIT_ID: ${{ secrets.ADMOB_ANDROID_REWARDED_AD_UNIT_ID }}
-          ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID: ${{ secrets.ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID }}
-          REMOVE_ADS_PRODUCT_ID: ${{ secrets.REMOVE_ADS_PRODUCT_ID }}
-          BILLING_BACKEND_BASE_URL: ${{ secrets.BILLING_BACKEND_BASE_URL }}
-          BILLING_BACKEND_SIGNING_PUBLIC_KEY_B64: ${{ secrets.BILLING_BACKEND_SIGNING_PUBLIC_KEY_B64 }}
-          BILLING_BACKEND_TLS_PINS: ${{ secrets.BILLING_BACKEND_TLS_PINS }}
-          PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER: ${{ secrets.PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER }}
-          EXPECTED_RELEASE_SIGNING_CERT_SHA256: ${{ secrets.EXPECTED_RELEASE_SIGNING_CERT_SHA256 }}
         run: flutter build apk --release --obfuscate --split-debug-info=build/symbols/apk --build-name=${{ steps.app_version.outputs.build_name }} --build-number=${{ steps.app_version.outputs.build_number }}
 
       - name: Build unsigned APK fallback (no keystore secret)
@@ -182,10 +162,59 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-latest
+    env:
+      # Public rollout path: these secrets are required and validated by preflight.
+      ANDROID_KEYSTORE_BASE64: ${{ secrets['ANDROID_KEYSTORE_BASE64'] }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets['ANDROID_KEYSTORE_PASSWORD'] }}
+      ANDROID_KEY_ALIAS: ${{ secrets['ANDROID_KEY_ALIAS'] }}
+      ANDROID_KEY_PASSWORD: ${{ secrets['ANDROID_KEY_PASSWORD'] }}
+      ADMOB_ANDROID_APP_ID: ${{ secrets['ADMOB_ANDROID_APP_ID'] }}
+      ADMOB_ANDROID_BANNER_AD_UNIT_ID: ${{ secrets['ADMOB_ANDROID_BANNER_AD_UNIT_ID'] }}
+      ADMOB_ANDROID_REWARDED_AD_UNIT_ID: ${{ secrets['ADMOB_ANDROID_REWARDED_AD_UNIT_ID'] }}
+      ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID: ${{ secrets['ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID'] }}
+      REMOVE_ADS_PRODUCT_ID: ${{ secrets['REMOVE_ADS_PRODUCT_ID'] }}
+      BILLING_BACKEND_BASE_URL: ${{ secrets['BILLING_BACKEND_BASE_URL'] }}
+      BILLING_BACKEND_SIGNING_PUBLIC_KEY_B64: ${{ secrets['BILLING_BACKEND_SIGNING_PUBLIC_KEY_B64'] }}
+      BILLING_BACKEND_TLS_PINS: ${{ secrets['BILLING_BACKEND_TLS_PINS'] }}
+      PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER: ${{ secrets['PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER'] }}
+      EXPECTED_RELEASE_SIGNING_CERT_SHA256: ${{ secrets['EXPECTED_RELEASE_SIGNING_CERT_SHA256'] }}
+      PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets['PLAY_SERVICE_ACCOUNT_JSON'] }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Preflight required secrets for public rollout
+        shell: bash
+        run: |
+          set -euo pipefail
+          required_secrets=(
+            ANDROID_KEYSTORE_BASE64
+            ANDROID_KEYSTORE_PASSWORD
+            ANDROID_KEY_ALIAS
+            ANDROID_KEY_PASSWORD
+            ADMOB_ANDROID_APP_ID
+            ADMOB_ANDROID_BANNER_AD_UNIT_ID
+            ADMOB_ANDROID_REWARDED_AD_UNIT_ID
+            ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID
+            REMOVE_ADS_PRODUCT_ID
+            BILLING_BACKEND_BASE_URL
+            BILLING_BACKEND_SIGNING_PUBLIC_KEY_B64
+            BILLING_BACKEND_TLS_PINS
+            PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER
+            EXPECTED_RELEASE_SIGNING_CERT_SHA256
+            PLAY_SERVICE_ACCOUNT_JSON
+          )
+          missing=()
+          for secret_name in "${required_secrets[@]}"; do
+            if [ -z "${!secret_name:-}" ]; then
+              missing+=("$secret_name")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            printf 'Missing required secrets for publish_play_store: %s\n' "${missing[*]}" >&2
+            exit 1
+          fi
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -229,8 +258,6 @@ jobs:
           echo "build_number=$build_number" >> "$GITHUB_OUTPUT"
 
       - name: Prepare Android release keystore
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         shell: bash
         run: |
           set -euo pipefail
@@ -247,25 +274,13 @@ jobs:
       - name: Build AAB for publishing
         env:
           ANDROID_KEYSTORE_PATH: android/ci-release-keystore.jks
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          ADMOB_ANDROID_APP_ID: ${{ secrets.ADMOB_ANDROID_APP_ID }}
-          ADMOB_ANDROID_REWARDED_AD_UNIT_ID: ${{ secrets.ADMOB_ANDROID_REWARDED_AD_UNIT_ID }}
-          ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID: ${{ secrets.ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID }}
-          REMOVE_ADS_PRODUCT_ID: ${{ secrets.REMOVE_ADS_PRODUCT_ID }}
-          BILLING_BACKEND_BASE_URL: ${{ secrets.BILLING_BACKEND_BASE_URL }}
-          BILLING_BACKEND_SIGNING_PUBLIC_KEY_B64: ${{ secrets.BILLING_BACKEND_SIGNING_PUBLIC_KEY_B64 }}
-          BILLING_BACKEND_TLS_PINS: ${{ secrets.BILLING_BACKEND_TLS_PINS }}
-          PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER: ${{ secrets.PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER }}
-          EXPECTED_RELEASE_SIGNING_CERT_SHA256: ${{ secrets.EXPECTED_RELEASE_SIGNING_CERT_SHA256 }}
         run: flutter build appbundle --release --obfuscate --split-debug-info=build/symbols/publish --build-name=${{ steps.app_version_publish.outputs.build_name }} --build-number=${{ steps.app_version_publish.outputs.build_number }}
 
       - name: Deploy to Google Play (internal)
         uses: r0adkll/upload-google-play@v1
         with:
-          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
-          packageName: com.lockin.app
+          serviceAccountJsonPlainText: ${{ env.PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: com.lockin.study
           releaseFiles: build/app/outputs/bundle/release/app-release.aab
           track: internal
           status: completed

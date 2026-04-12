@@ -567,6 +567,65 @@ void main() {
     expect(five.progressCurrent, 5);
     expect(five.progressTarget, 5);
   });
+
+  test(
+    'locked-app metrics ignore duplicate rows for the same package',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+
+      _mockDatabaseChannel(
+        channel: channel,
+        studyStats: const <Map<String, Object?>>[],
+        studyFiles: const <Map<String, Object?>>[],
+        lockedApps: const <Map<String, Object?>>[
+          {
+            'id': 1,
+            'package_name': 'com.example.alpha',
+            'app_name': 'Alpha',
+            'is_locked': 1,
+            'temporary_unlock_until': null,
+          },
+          {
+            'id': 2,
+            'package_name': 'com.example.alpha',
+            'app_name': 'Alpha',
+            'is_locked': 1,
+            'temporary_unlock_until': null,
+          },
+          {
+            'id': 3,
+            'package_name': 'com.example.beta',
+            'app_name': 'Beta',
+            'is_locked': 1,
+            'temporary_unlock_until': null,
+          },
+        ],
+      );
+
+      final service = AchievementService(
+        assetPathLoader: () async => const [
+          'Locked apps/first_locked_app.png',
+          'Locked apps/5_locked_app.png',
+        ],
+      );
+
+      final snapshot = await service.loadSnapshot();
+      final byId = {
+        for (final badge in snapshot.categories.expand((c) => c.badges))
+          badge.id: badge,
+      };
+
+      final first = byId['locked_apps_first_locked_app'];
+      expect(first, isNotNull);
+      expect(first!.unlocked, isTrue);
+
+      final five = byId['locked_apps_5_locked_app'];
+      expect(five, isNotNull);
+      expect(five!.progressCurrent, 2);
+      expect(five.progressTarget, 5);
+      expect(five.unlocked, isFalse);
+    },
+  );
 }
 
 void _mockDatabaseChannel({

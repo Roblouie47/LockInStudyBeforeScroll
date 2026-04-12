@@ -1,9 +1,13 @@
+import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../../../core/db/database_helper.dart';
 import '../../../core/models/quiz_type.dart';
 import '../../../core/services/available_quiz_set_service.dart';
+import '../../../core/services/quiz_session_service.dart';
 import '../../../core/services/source_file_quiz_set_config_service.dart';
 import '../../../core/theme/layout_tokens.dart';
 import '../../../core/widgets/app_surfaces.dart';
@@ -30,7 +34,9 @@ class TakeQuizSetupScreen extends StatefulWidget {
 
 class _TakeQuizSetupScreenState extends State<TakeQuizSetupScreen> {
   static const int _quizSetChunkSize = 8;
+  static const Duration _countAutoStepInterval = Duration(milliseconds: 90);
 
+  final _db = DatabaseHelper.instance;
   final _quizSetService = AvailableQuizSetService();
   final _configLabels = const SourceFileQuizSetConfigService();
 
@@ -41,6 +47,17 @@ class _TakeQuizSetupScreenState extends State<TakeQuizSetupScreen> {
   Map<QuizType, int> _selectedQuestionCountByType = const <QuizType, int>{};
   PracticeQuizOrderMode _orderMode = PracticeQuizOrderMode.shuffled;
   int _visibleQuizSetCount = _quizSetChunkSize;
+  bool _startingQuiz = false;
+  Timer? _countAutoStepTimer;
+  QuizType? _activeAutoStepType;
+  bool _activeAutoStepIsIncrease = false;
+
+  void _debugLog(String message) {
+    if (!kDebugMode) {
+      return;
+    }
+    debugPrint('TakeQuizSetupScreen: $message');
+  }
 
   String _quizSetKey(AvailableQuizSet quizSet) {
     final id = quizSet.file.id;
@@ -76,7 +93,11 @@ class _TakeQuizSetupScreenState extends State<TakeQuizSetupScreen> {
     if (selectedSet == null) {
       return 0;
     }
-    final total = _availableQuizTypes.fold<int>(
+    final selectedTypes = _selectedQuizTypes;
+    if (selectedTypes.isEmpty) {
+      return 0;
+    }
+    final total = selectedTypes.fold<int>(
       0,
       (sum, type) => sum + selectedSet.countForType(type),
     );
@@ -97,19 +118,31 @@ class _TakeQuizSetupScreenState extends State<TakeQuizSetupScreen> {
   }
 
   void _selectQuizSet(AvailableQuizSet quizSet) {
+    _stopQuizTypeCountAutoStep();
     final nextCounts = <QuizType, int>{
       for (final type in studyQuizTypes().where(
         (type) => quizSet.countForType(type) > 0,
       ))
         type: quizSet.countForType(type),
     };
+    _debugLog(
+      'set_selected=${quizSet.file.fileName} '
+      'generated_count_per_quiz_type=${{
+        for (final entry in quizSet.questionCountByType.entries)
+          entry.key.id: entry.value,
+      }} '
+      'selected_quiz_type_ids=${nextCounts.keys.map((type) => type.id).toList(growable: false)} '
+      'active_session_item_count=${nextCounts.values.fold<int>(0, (sum, value) => sum + value)} '
+      'displayed_count_source_field=available_quiz_set.questionCount '
+      'displayed_count_value=${quizSet.questionCount}',
+    );
     setState(() {
       _selectedSetKey = _quizSetKey(quizSet);
       _selectedQuestionCountByType = nextCounts;
     });
   }
 
-  void _setQuizTypeCount(QuizType type, int value) {
+  void _setQuizTypeCount(QuizType type, int value, {bool log = true}) {
     final selectedSet = _selectedSet;
     if (selectedSet == null) {
       return;
@@ -125,9 +158,95 @@ class _TakeQuizSetupScreenState extends State<TakeQuizSetupScreen> {
       }
       _selectedQuestionCountByType = nextCounts;
     });
+    if (log) {
+      _debugLog(
+        'selected_quiz_type=${type.id} '
+        'active_session_item_count=$_selectedItemCount '
+        'generated_count_per_quiz_type=${{
+          for (final entry in _selectedQuestionCountByType.entries)
+            entry.key.id: entry.value,
+        }} '
+        'displayed_count_source_field=selected_question_count_by_type_sum '
+        'displayed_count_value=$_selectedItemCount',
+      );
+    }
+  }
+
+  bool _canIncreaseQuizTypeCount(QuizType type) {
+    final selectedSet = _selectedSet;
+    if (selectedSet == null) {
+      return false;
+    }
+    final current = _selectedQuestionCountByType[type] ?? 0;
+    return current < selectedSet.countForType(type);
+  }
+
+  bool _canDecreaseQuizTypeCount(QuizType type) {
+    final current = _selectedQuestionCountByType[type] ?? 0;
+    return current > 0;
+  }
+
+  bool _stepQuizTypeCount({required QuizType type, required bool increase}) {
+    final selectedSet = _selectedSet;
+    if (selectedSet == null) {
+      return false;
+    }
+    final current = _selectedQuestionCountByType[type] ?? 0;
+    final maxItems = selectedSet.countForType(type);
+    final next = (increase ? current + 1 : current - 1).clamp(0, maxItems);
+    if (next == current) {
+      return false;
+    }
+    _setQuizTypeCount(type, next, log: false);
+    return true;
+  }
+
+  void _startQuizTypeCountAutoStep({
+    required QuizType type,
+    required bool increase,
+  }) {
+    final canStep = increase
+        ? _canIncreaseQuizTypeCount(type)
+        : _canDecreaseQuizTypeCount(type);
+    if (!canStep) {
+      _stopQuizTypeCountAutoStep();
+      return;
+    }
+
+    _stopQuizTypeCountAutoStep();
+    _activeAutoStepType = type;
+    _activeAutoStepIsIncrease = increase;
+
+    final stepped = _stepQuizTypeCount(type: type, increase: increase);
+    if (!stepped) {
+      _stopQuizTypeCountAutoStep();
+      return;
+    }
+
+    _countAutoStepTimer = Timer.periodic(_countAutoStepInterval, (_) {
+      if (!mounted ||
+          _activeAutoStepType != type ||
+          _activeAutoStepIsIncrease != increase) {
+        _stopQuizTypeCountAutoStep();
+        return;
+      }
+
+      final changed = _stepQuizTypeCount(type: type, increase: increase);
+      if (!changed) {
+        _stopQuizTypeCountAutoStep();
+      }
+    });
+  }
+
+  void _stopQuizTypeCountAutoStep() {
+    _countAutoStepTimer?.cancel();
+    _countAutoStepTimer = null;
+    _activeAutoStepType = null;
+    _activeAutoStepIsIncrease = false;
   }
 
   void _setSelectedQuizTypes(Set<QuizType> types, {bool useMaximum = true}) {
+    _stopQuizTypeCountAutoStep();
     final selectedSet = _selectedSet;
     if (selectedSet == null) {
       return;
@@ -170,7 +289,14 @@ class _TakeQuizSetupScreenState extends State<TakeQuizSetupScreen> {
     _loadQuizSets();
   }
 
+  @override
+  void dispose() {
+    _stopQuizTypeCountAutoStep();
+    super.dispose();
+  }
+
   Future<void> _loadQuizSets() async {
+    _stopQuizTypeCountAutoStep();
     setState(() {
       _loading = true;
       _errorMessage = null;
@@ -210,7 +336,36 @@ class _TakeQuizSetupScreenState extends State<TakeQuizSetupScreen> {
     }
   }
 
+  Future<List<int>> _freezePracticeQuestionIds({
+    required AvailableQuizSet selectedSet,
+    required Map<QuizType, int> selectedQuestionCountByType,
+  }) async {
+    final sourceFile = selectedSet.file.fileName.trim();
+    if (sourceFile.isEmpty) {
+      return const <int>[];
+    }
+
+    final scopedQuestions = await _db.getQuestionsBySourceFiles(<String>[
+      sourceFile,
+    ]);
+    final selectedQuestions = QuizSessionService
+        .preparePracticeQuestionsForTypeCounts(
+          questions: scopedQuestions,
+          questionCountByType: selectedQuestionCountByType,
+          shuffleQuestions: false,
+        );
+    return selectedQuestions
+        .map((question) => question.id)
+        .whereType<int>()
+        .toList(growable: false);
+  }
+
   Future<void> _startQuiz() async {
+    if (_startingQuiz) {
+      return;
+    }
+    _startingQuiz = true;
+
     final selectedSet = _selectedSet;
     final selectedQuestionCountByType = <QuizType, int>{
       for (final entry in _selectedQuestionCountByType.entries)
@@ -220,43 +375,84 @@ class _TakeQuizSetupScreenState extends State<TakeQuizSetupScreen> {
       0,
       (sum, value) => sum + value,
     );
-    if (selectedSet == null ||
-        itemCount <= 0 ||
-        selectedQuestionCountByType.isEmpty) {
-      return;
-    }
+    try {
+      if (selectedSet == null ||
+          itemCount <= 0 ||
+          selectedQuestionCountByType.isEmpty) {
+        return;
+      }
 
-    final onStartQuiz = widget.onStartQuiz;
-    if (onStartQuiz != null) {
-      await onStartQuiz(
-        context,
-        selectedSet,
-        selectedQuestionCountByType,
-        _orderMode,
-        itemCount,
+      _debugLog(
+        'start_quiz '
+        'selected_set=${selectedSet.file.fileName} '
+        'selected_quiz_type_ids=${selectedQuestionCountByType.keys.map((type) => type.id).toList(growable: false)} '
+        'active_session_item_count=$itemCount '
+        'displayed_count_source_field=selected_question_count_by_type_sum '
+        'displayed_count_value=$itemCount',
       );
-      return;
-    }
 
-    await Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => QuizUnlockScreen(
-          packageName: 'manual.quick_action.quiz',
-          requiredCorrectAnswers: 0,
-          initialDifficulty: selectedSet.difficulty,
-          initialSourceFile: selectedSet.file.fileName,
-          initialQuizTypeIds: selectedQuestionCountByType.keys
-              .map((type) => type.id)
-              .toList(growable: false),
-          enforceAssignedQuiz: true,
-          practiceMode: true,
-          shuffleQuestions: _orderMode == PracticeQuizOrderMode.shuffled,
-          practiceQuizSetTitle: selectedSet.file.fileName,
-          practiceQuestionCountByType: selectedQuestionCountByType,
-          practiceQuestionLimit: itemCount,
+      final onStartQuiz = widget.onStartQuiz;
+      if (onStartQuiz != null) {
+        await onStartQuiz(
+          context,
+          selectedSet,
+          selectedQuestionCountByType,
+          _orderMode,
+          itemCount,
+        );
+        return;
+      }
+
+      final selectedQuestionIdsBeforeStart = await _freezePracticeQuestionIds(
+        selectedSet: selectedSet,
+        selectedQuestionCountByType: selectedQuestionCountByType,
+      );
+      if (selectedQuestionIdsBeforeStart.isEmpty) {
+        _debugLog('selected_question_ids_before_start=[]; aborted_start=true');
+        return;
+      }
+      if (selectedQuestionIdsBeforeStart.length != itemCount) {
+        _debugLog(
+          'selected_question_ids_before_start=$selectedQuestionIdsBeforeStart '
+          'expected_item_count=$itemCount '
+          'aborted_start=true',
+        );
+        return;
+      }
+      _debugLog(
+        'selected_question_ids_before_start=$selectedQuestionIdsBeforeStart',
+      );
+
+      final frozenQuestionIds = List<int>.of(
+        selectedQuestionIdsBeforeStart,
+        growable: false,
+      );
+      _debugLog('frozen_question_ids=$frozenQuestionIds');
+
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => QuizUnlockScreen(
+            packageName: 'manual.quick_action.quiz',
+            requiredCorrectAnswers: 0,
+            initialDifficulty: selectedSet.difficulty,
+            initialSourceFile: selectedSet.file.fileName,
+            initialQuizTypeIds: selectedQuestionCountByType.keys
+                .map((type) => type.id)
+                .toList(growable: false),
+            enforceAssignedQuiz: true,
+            practiceMode: true,
+            shuffleQuestions: _orderMode == PracticeQuizOrderMode.shuffled,
+            practiceQuizSetTitle: selectedSet.file.fileName,
+            practiceQuestionCountByType: selectedQuestionCountByType,
+            practiceQuestionLimit: itemCount,
+            frozenPracticeQuestionIds: frozenQuestionIds,
+            resetPersistedSessionOnLoad: true,
+          ),
         ),
-      ),
-    );
+      );
+    } finally {
+      _startingQuiz = false;
+    }
   }
 
   @override
@@ -436,6 +632,9 @@ class _TakeQuizSetupScreenState extends State<TakeQuizSetupScreen> {
     final theme = Theme.of(context);
     final selected = _selectedSetKey == _quizSetKey(quizSet);
     final difficultyLabel = _configLabels.difficultyLabel(quizSet.difficulty);
+    final displayedQuestionCount = selected
+        ? _selectedItemCount.clamp(0, 999)
+        : quizSet.questionCount;
     final sortedQuizTypes = quizSet.quizTypes.toList(growable: false)
       ..sort((left, right) => left.label.compareTo(right.label));
 
@@ -484,7 +683,7 @@ class _TakeQuizSetupScreenState extends State<TakeQuizSetupScreen> {
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        '${quizSet.questionCount} questions - $difficultyLabel',
+                        '$displayedQuestionCount questions - $difficultyLabel',
                         style: theme.textTheme.bodyMedium?.copyWith(
                           color: theme.colorScheme.onSurfaceVariant,
                         ),
@@ -678,6 +877,16 @@ class _TakeQuizSetupScreenState extends State<TakeQuizSetupScreen> {
                   type,
                   (_selectedQuestionCountByType[type] ?? 0) + 1,
                 ),
+                onDecreaseHoldStart: () => _startQuizTypeCountAutoStep(
+                  type: type,
+                  increase: false,
+                ),
+                onDecreaseHoldEnd: _stopQuizTypeCountAutoStep,
+                onIncreaseHoldStart: () => _startQuizTypeCountAutoStep(
+                  type: type,
+                  increase: true,
+                ),
+                onIncreaseHoldEnd: _stopQuizTypeCountAutoStep,
               ),
             ),
           ),
@@ -756,6 +965,10 @@ class _QuizTypeCountCard extends StatelessWidget {
     required this.selectedCount,
     required this.onDecrease,
     required this.onIncrease,
+    required this.onDecreaseHoldStart,
+    required this.onDecreaseHoldEnd,
+    required this.onIncreaseHoldStart,
+    required this.onIncreaseHoldEnd,
   });
 
   final QuizType type;
@@ -763,6 +976,10 @@ class _QuizTypeCountCard extends StatelessWidget {
   final int selectedCount;
   final VoidCallback onDecrease;
   final VoidCallback onIncrease;
+  final VoidCallback onDecreaseHoldStart;
+  final VoidCallback onDecreaseHoldEnd;
+  final VoidCallback onIncreaseHoldStart;
+  final VoidCallback onIncreaseHoldEnd;
 
   @override
   Widget build(BuildContext context) {
@@ -795,11 +1012,18 @@ class _QuizTypeCountCard extends StatelessWidget {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                IconButton(
-                  onPressed: selectedCount > 0 ? onDecrease : null,
-                  icon: const Icon(Icons.remove_rounded),
-                  tooltip: 'Decrease ${type.label} count',
-                  visualDensity: VisualDensity.compact,
+                Listener(
+                  onPointerUp: (_) => onDecreaseHoldEnd(),
+                  onPointerCancel: (_) => onDecreaseHoldEnd(),
+                  child: IconButton(
+                    onPressed: selectedCount > 0 ? onDecrease : null,
+                    onLongPress: selectedCount > 0
+                        ? onDecreaseHoldStart
+                        : null,
+                    icon: const Icon(Icons.remove_rounded),
+                    tooltip: 'Decrease ${type.label} count',
+                    visualDensity: VisualDensity.compact,
+                  ),
                 ),
                 SizedBox(
                   width: 44,
@@ -811,11 +1035,20 @@ class _QuizTypeCountCard extends StatelessWidget {
                     ),
                   ),
                 ),
-                IconButton(
-                  onPressed: selectedCount < availableCount ? onIncrease : null,
-                  icon: const Icon(Icons.add_rounded),
-                  tooltip: 'Increase ${type.label} count',
-                  visualDensity: VisualDensity.compact,
+                Listener(
+                  onPointerUp: (_) => onIncreaseHoldEnd(),
+                  onPointerCancel: (_) => onIncreaseHoldEnd(),
+                  child: IconButton(
+                    onPressed: selectedCount < availableCount
+                        ? onIncrease
+                        : null,
+                    onLongPress: selectedCount < availableCount
+                        ? onIncreaseHoldStart
+                        : null,
+                    icon: const Icon(Icons.add_rounded),
+                    tooltip: 'Increase ${type.label} count',
+                    visualDensity: VisualDensity.compact,
+                  ),
                 ),
               ],
             ),

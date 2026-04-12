@@ -40,66 +40,77 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
-  test('local preference premium flag alone does not suppress banners', () async {
-    SharedPreferences.setMockInitialValues(<String, Object>{
-      'billing_verified_purchase': true,
-      'billing_store_available': true,
-      'billing_status': 'active',
-    });
+  test(
+    'local preference premium flag alone does not suppress banners',
+    () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'billing_verified_purchase': true,
+        'billing_store_available': true,
+        'billing_status': 'active',
+      });
 
-    BillingService.debugSetOnlineOverride(() async => false);
+      BillingService.debugSetOnlineOverride(() async => false);
 
-    final canShow = await BannerAdService.canShowBannerAds();
+      final canShow = await BannerAdService.canShowBannerAds();
 
-    expect(canShow, isTrue);
+      expect(canShow, isTrue);
+    },
+  );
+
+  test('banner ads use the configured runtime ad unit id', () {
+    expect(BannerAdService.bannerAdUnitId, 'prod-banner-id');
   });
 
-  test('trusted offline entitlement suppresses banners for real buyers', () async {
-    SharedPreferences.setMockInitialValues(<String, Object>{
-      'billing_last_purchase_token': 'purchase-token',
-    });
+  test(
+    'trusted offline entitlement suppresses banners for real buyers',
+    () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'billing_last_purchase_token': 'purchase-token',
+      });
 
-    BillingService.debugSetOnlineOverride(() async => false);
-    BillingService.debugSetStoredProofOverride(() async {
-      return <String, String>{
-        'payloadB64': 'payload',
-        'signatureB64': 'signature',
-      };
-    });
-    BillingService.debugSetSignedProofVerificationOverride(
-      ({required String payloadB64, required String signatureB64}) async =>
-          true,
-    );
-    BillingService.debugSetProofClaimValidationOverride(({
-      required String payloadB64,
-      required DateTime now,
-    }) {
-      return <String, Object?>{
-        'trusted': true,
-        'jti': 'proof-jti-banner-1',
-        'purchaseTokenHash': fakePurchaseTokenHash,
-        'accountBindingHash': 'acct-binding-banner-1',
-        'deviceBindingHash': 'device-binding-banner-1',
-        'issuedAtMs': now.millisecondsSinceEpoch,
-        'expiresAtMs':
-            now.add(const Duration(hours: 1)).millisecondsSinceEpoch,
-        'verifiedAtMs': now.millisecondsSinceEpoch,
-      };
-    });
-    BillingService.debugSetSecurityPostureOverride(({
-      required bool forceRefresh,
-    }) async {
-      return <String, dynamic>{
-        'storeInstallerTrusted': true,
-        'signingCertTrusted': true,
-        'deviceBindingHash': 'device-binding-banner-1',
-      };
-    });
+      BillingService.debugSetOnlineOverride(() async => false);
+      BillingService.debugSetStoredProofOverride(() async {
+        return <String, String>{
+          'payloadB64': 'payload',
+          'signatureB64': 'signature',
+        };
+      });
+      BillingService.debugSetSignedProofVerificationOverride(
+        ({required String payloadB64, required String signatureB64}) async =>
+            true,
+      );
+      BillingService.debugSetProofClaimValidationOverride(({
+        required String payloadB64,
+        required DateTime now,
+      }) {
+        return <String, Object?>{
+          'trusted': true,
+          'jti': 'proof-jti-banner-1',
+          'purchaseTokenHash': fakePurchaseTokenHash,
+          'accountBindingHash': 'acct-binding-banner-1',
+          'deviceBindingHash': 'device-binding-banner-1',
+          'issuedAtMs': now.millisecondsSinceEpoch,
+          'expiresAtMs': now
+              .add(const Duration(hours: 1))
+              .millisecondsSinceEpoch,
+          'verifiedAtMs': now.millisecondsSinceEpoch,
+        };
+      });
+      BillingService.debugSetSecurityPostureOverride(({
+        required bool forceRefresh,
+      }) async {
+        return <String, dynamic>{
+          'storeInstallerTrusted': true,
+          'signingCertTrusted': true,
+          'deviceBindingHash': 'device-binding-banner-1',
+        };
+      });
 
-    final canShow = await BannerAdService.canShowBannerAds();
+      final canShow = await BannerAdService.canShowBannerAds();
 
-    expect(canShow, isFalse);
-  });
+      expect(canShow, isFalse);
+    },
+  );
 
   test('suspicious offline proof does not suppress banners', () async {
     SharedPreferences.setMockInitialValues(<String, Object>{
@@ -126,8 +137,7 @@ void main() {
         // Missing anti-replay JTI should invalidate this proof.
         'purchaseTokenHash': fakePurchaseTokenHash,
         'issuedAtMs': now.millisecondsSinceEpoch,
-        'expiresAtMs':
-            now.add(const Duration(hours: 1)).millisecondsSinceEpoch,
+        'expiresAtMs': now.add(const Duration(hours: 1)).millisecondsSinceEpoch,
       };
     });
     BillingService.debugSetSecurityPostureOverride(({

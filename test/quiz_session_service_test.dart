@@ -182,6 +182,47 @@ void main() {
         isNot(equals(second.map((question) => question.id).toList())),
       );
     });
+
+    test('shuffled per-type practice selection keeps membership stable', () {
+      final questions = List<QuestionModel>.generate(
+        6,
+        (index) => buildQuestion(
+          id: index + 1,
+          question: 'Question ${index + 1}',
+          type: index < 3 ? QuizType.identification : QuizType.multipleChoice,
+        ),
+      );
+
+      final first = QuizSessionService.preparePracticeQuestionsForTypeCounts(
+        questions: questions,
+        questionCountByType: const {
+          QuizType.identification: 2,
+          QuizType.multipleChoice: 2,
+        },
+        shuffleQuestions: true,
+        random: math.Random(3),
+      );
+      final second = QuizSessionService.preparePracticeQuestionsForTypeCounts(
+        questions: questions,
+        questionCountByType: const {
+          QuizType.identification: 2,
+          QuizType.multipleChoice: 2,
+        },
+        shuffleQuestions: true,
+        random: math.Random(9),
+      );
+
+      final firstIds = first.map((question) => question.id).whereType<int>().toList()
+        ..sort();
+      final secondIds = second
+          .map((question) => question.id)
+          .whereType<int>()
+          .toList()
+        ..sort();
+
+      expect(firstIds, orderedEquals(secondIds));
+      expect(firstIds, orderedEquals([1, 2, 4, 5]));
+    });
   });
 
   group('QuizSessionService.shouldRequireManualNextReview', () {

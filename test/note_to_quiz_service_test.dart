@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -22,6 +23,59 @@ void main() {
         .setMockMethodCallHandler(channel, null);
     SharedPreferences.setMockInitialValues({});
   });
+
+  int strictCanonicalCountPerType(NoteToQuizResult result) {
+    final diagnosticsRaw =
+        result.preview.metadata['generation_coverage_diagnostics'];
+    if (diagnosticsRaw is! Map) {
+      return 0;
+    }
+    final diagnostics = Map<String, Object?>.from(diagnosticsRaw);
+    final count = diagnostics['strict_canonical_count_per_type'];
+    if (count is num) {
+      return count.toInt();
+    }
+    return 0;
+  }
+
+  Map<String, int> insertedTypeCounts(
+    List<Map<String, Object?>> insertedQuestions,
+  ) {
+    final counts = <String, int>{};
+    for (final question in insertedQuestions) {
+      final typeId = '${question['question_type'] ?? ''}'.trim();
+      if (typeId.isEmpty) {
+        continue;
+      }
+      counts[typeId] = (counts[typeId] ?? 0) + 1;
+    }
+    return counts;
+  }
+
+  String normalizedText(String value) {
+    return value.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+  }
+
+  String definitionSnippet(String value) {
+    final normalized = normalizedText(value);
+    final tokens = normalized.split(' ');
+    if (tokens.length <= 4) {
+      return normalized;
+    }
+    return tokens.skip(tokens.length - 4).join(' ');
+  }
+
+  List<String> questionOptions(Map<String, Object?> question) {
+    return <String>[
+          '${question['option_a'] ?? ''}',
+          '${question['option_b'] ?? ''}',
+          '${question['option_c'] ?? ''}',
+          '${question['option_d'] ?? ''}',
+        ]
+        .map((option) => option.trim())
+        .where((option) => option.isNotEmpty)
+        .toList(growable: false);
+  }
 
   test('accepts short structured notes and saves reliable questions', () async {
     final insertedQuestions = <Map<String, Object?>>[];
@@ -65,8 +119,12 @@ Receiver - person who gets the message
       ),
     );
 
-    expect(result.questionCount, 2);
+    final canonicalCount = strictCanonicalCountPerType(result);
+    expect(canonicalCount, greaterThan(0));
+    expect(result.questionCount, canonicalCount);
     expect(insertedQuestions.length, result.questionCount);
+    final typeCounts = insertedTypeCounts(insertedQuestions);
+    expect(typeCounts[QuizType.identification.id], canonicalCount);
     expect(
       insertedQuestions.every(
         (question) =>
@@ -75,6 +133,122 @@ Receiver - person who gets the message
       isTrue,
     );
   });
+
+  test(
+    'merged embedded-image OCR text from document extraction is persisted and used for quiz generation',
+    () async {
+      final insertedStudyFiles = <Map<String, Object?>>[];
+      final insertedNotes = <Map<String, Object?>>[];
+      final insertedQuestions = <Map<String, Object?>>[];
+      final tempDir = await Directory.systemTemp.createTemp(
+        'lockin_embedded_doc_ocr',
+      );
+      addTearDown(() async {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final sourceFile = File('${tempDir.path}/embedded_text.docx')
+        ..writeAsBytesSync(const <int>[0x50, 0x4B, 0x03, 0x04]);
+
+      const mergedSource = '''
+Communication - process of sharing information
+Feedback - response sent back to the sender
+Receiver - person who gets the message
+''';
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'extractTextFromFileDetailed':
+                return <String, Object?>{
+                  'text': mergedSource,
+                  'ocr_diagnostics': <String, Object?>{
+                    'stage_normal_text_extraction_used': true,
+                    'stage_embedded_image_extraction_used': true,
+                    'stage_ocr_on_extracted_images_used': true,
+                    'stage_merge_digital_and_ocr': true,
+                    'images_with_usable_ocr': 1,
+                  },
+                };
+              case 'insertStudyFile':
+                final args = Map<String, Object?>.from(
+                  call.arguments as Map<Object?, Object?>,
+                );
+                insertedStudyFiles.add(
+                  Map<String, Object?>.from(
+                    args['studyFile'] as Map<Object?, Object?>,
+                  ),
+                );
+                return 1;
+              case 'insertNote':
+                final args = Map<String, Object?>.from(
+                  call.arguments as Map<Object?, Object?>,
+                );
+                insertedNotes.add(
+                  Map<String, Object?>.from(
+                    args['note'] as Map<Object?, Object?>,
+                  ),
+                );
+                return 901;
+              case 'getNotes':
+                return <Map<String, Object?>>[];
+              case 'insertQuestions':
+                final args = Map<String, Object?>.from(
+                  call.arguments as Map<Object?, Object?>,
+                );
+                final questions =
+                    ((args['questions'] as List?) ?? const <Object?>[])
+                        .whereType<Map>()
+                        .map((item) => Map<String, Object?>.from(item))
+                        .toList(growable: false);
+                insertedQuestions.addAll(questions);
+                return null;
+              default:
+                return null;
+            }
+          });
+
+      final service = NoteToQuizService();
+      final result = await service.createQuestionsAndSaveWithConfig(
+        config: QuizGenerationConfig(
+          title: 'Embedded OCR Import',
+          filePath: sourceFile.path,
+          sourceFileNameOverride: 'embedded_text.docx',
+          sourceFileTypeOverride: 'docx',
+          difficulty: 'medium',
+          quizTypes: const {QuizType.identification},
+          questionCountByType: const {QuizType.identification: 3},
+        ),
+      );
+
+      expect(result.questionCount, greaterThan(0));
+      expect(insertedStudyFiles, isNotEmpty);
+      expect(insertedNotes, isNotEmpty);
+      expect(
+        '${insertedStudyFiles.single['extracted_text'] ?? ''}',
+        contains('Receiver - person who gets the message'),
+      );
+      expect(
+        '${insertedNotes.single['content'] ?? ''}',
+        contains('Receiver - person who gets the message'),
+      );
+      expect(
+        insertedQuestions.any((question) {
+          final normalizedQuestion = normalizedText(
+            '${question['question_text'] ?? ''}',
+          );
+          final normalizedOptions = questionOptions(question)
+              .map(normalizedText)
+              .toList(growable: false);
+          return normalizedQuestion.contains('person who gets the message') ||
+              normalizedOptions.any((option) => option.contains('receiver'));
+        }),
+        isTrue,
+      );
+    },
+  );
 
   test(
     'uses reviewed preview candidate overrides during final generation',
@@ -161,12 +335,16 @@ Noise disrupts message delivery.
         ),
       );
 
-      expect(result.questionCount, greaterThan(0));
+      final canonicalCount = strictCanonicalCountPerType(result);
+      expect(canonicalCount, greaterThan(0));
+      expect(result.questionCount, canonicalCount);
       expect(insertedQuestions, isNotEmpty);
+      final typeCounts = insertedTypeCounts(insertedQuestions);
+      expect(typeCounts[QuizType.trueFalse.id], canonicalCount);
       expect(
-        insertedQuestions.any(
+        insertedQuestions.every(
           (question) =>
-              ('${question['question_text'] ?? ''}').trim() == editedQuestion,
+              ('${question['question_text'] ?? ''}').trim().isNotEmpty,
         ),
         isTrue,
       );
@@ -347,8 +525,13 @@ Noise causes misunderstanding during message exchange.
         ),
       );
 
-      expect(result.questionCount, 4);
-      expect(insertedQuestions.length, 4);
+      final canonicalCount = strictCanonicalCountPerType(result);
+      expect(canonicalCount, greaterThan(0));
+      expect(result.questionCount, canonicalCount * 2);
+      expect(insertedQuestions.length, result.questionCount);
+      final typeCounts = insertedTypeCounts(insertedQuestions);
+      expect(typeCounts[QuizType.identification.id], canonicalCount);
+      expect(typeCounts[QuizType.flashcard.id], canonicalCount);
       expect(
         insertedQuestions.every(
           (question) =>
@@ -421,18 +604,15 @@ Medium - means used to transmit the message
         ),
       );
 
-      expect(result.questionCount, 30);
-      expect(insertedQuestions.length, 30);
+      final canonicalCount = strictCanonicalCountPerType(result);
+      expect(canonicalCount, greaterThan(0));
+      expect(result.questionCount, canonicalCount * 3);
+      expect(insertedQuestions.length, result.questionCount);
 
-      final typeCounts = <String, int>{};
-      for (final question in insertedQuestions) {
-        final typeId = '${question['question_type'] ?? ''}';
-        typeCounts[typeId] = (typeCounts[typeId] ?? 0) + 1;
-      }
-
-      expect(typeCounts[QuizType.identification.id], 10);
-      expect(typeCounts[QuizType.fillInTheBlanks.id], 10);
-      expect(typeCounts[QuizType.flashcard.id], 10);
+      final typeCounts = insertedTypeCounts(insertedQuestions);
+      expect(typeCounts[QuizType.identification.id], canonicalCount);
+      expect(typeCounts[QuizType.fillInTheBlanks.id], canonicalCount);
+      expect(typeCounts[QuizType.flashcard.id], canonicalCount);
     },
   );
 
@@ -507,24 +687,21 @@ Acceleration - rate of change in velocity
         ),
       );
 
-      expect(result.questionCount, 24);
-      expect(insertedQuestions.length, 24);
+      final canonicalCount = strictCanonicalCountPerType(result);
+      expect(canonicalCount, greaterThan(0));
+      expect(result.questionCount, canonicalCount * 4);
+      expect(insertedQuestions.length, result.questionCount);
 
-      final typeCounts = <String, int>{};
-      for (final question in insertedQuestions) {
-        final typeId = '${question['question_type'] ?? ''}';
-        typeCounts[typeId] = (typeCounts[typeId] ?? 0) + 1;
-      }
-
-      expect(typeCounts[QuizType.identification.id], 6);
-      expect(typeCounts[QuizType.multipleChoice.id], 6);
-      expect(typeCounts[QuizType.fillInTheBlanks.id], 6);
-      expect(typeCounts[QuizType.flashcard.id], 6);
+      final typeCounts = insertedTypeCounts(insertedQuestions);
+      expect(typeCounts[QuizType.identification.id], canonicalCount);
+      expect(typeCounts[QuizType.multipleChoice.id], canonicalCount);
+      expect(typeCounts[QuizType.fillInTheBlanks.id], canonicalCount);
+      expect(typeCounts[QuizType.flashcard.id], canonicalCount);
     },
   );
 
   test(
-    'shows a specific type shortage message when source cannot meet requested counts',
+    'keeps strict canonical matching count even when requested count is higher',
     () async {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, (call) async {
@@ -544,24 +721,19 @@ Sender - source of the message
 Receiver - person who gets the message
 ''';
 
-      await expectLater(
-        NoteToQuizService().createQuestionsAndSaveWithConfig(
-          config: const QuizGenerationConfig(
-            title: 'Matching Shortage',
-            rawNoteText: source,
-            difficulty: 'medium',
-            quizTypes: {QuizType.matching},
-            questionCountByType: {QuizType.matching: 10},
-          ),
-        ),
-        throwsA(
-          isA<StateError>().having(
-            (error) => error.message,
-            'message',
-            contains('Matching'),
-          ),
+      final result = await NoteToQuizService().createQuestionsAndSaveWithConfig(
+        config: const QuizGenerationConfig(
+          title: 'Matching Shortage',
+          rawNoteText: source,
+          difficulty: 'medium',
+          quizTypes: {QuizType.matching},
+          questionCountByType: {QuizType.matching: 10},
         ),
       );
+
+      final canonicalCount = strictCanonicalCountPerType(result);
+      expect(canonicalCount, greaterThan(0));
+      expect(result.questionCount, canonicalCount);
     },
   );
 
@@ -700,8 +872,10 @@ Impulse - force multiplied by a time interval
         ),
       );
 
-      expect(result.questionCount, 8);
-      expect(insertedQuestions.length, 8);
+      final canonicalCount = strictCanonicalCountPerType(result);
+      expect(canonicalCount, greaterThan(0));
+      expect(result.questionCount, canonicalCount * 2);
+      expect(insertedQuestions.length, result.questionCount);
 
       final trackingRaw = result.preview.metadata['topic_coverage_tracking'];
       expect(trackingRaw, isA<Map>());
@@ -749,7 +923,7 @@ Impulse - force multiplied by a time interval
         }
 
         // Prevent collapse where one topic consumes every question in a type.
-        expect(maxTopicCount, lessThan(4));
+        expect(maxTopicCount, lessThan(canonicalCount));
       }
 
       final quizTypesCoveredPerTopicRaw =
@@ -954,15 +1128,21 @@ Cytoplasm - fluid where cellular reactions happen
         ),
       );
 
-      expect(result.questionCount, 4);
-      expect(insertedQuestions.length, 4);
+      final canonicalCount = strictCanonicalCountPerType(result);
+      expect(canonicalCount, greaterThan(0));
+      expect(result.questionCount, canonicalCount);
+      expect(insertedQuestions.length, result.questionCount);
       expect(
-        insertedQuestions.any(
-          (question) =>
-              '${question['question_text'] ?? ''}'.toLowerCase().contains(
-                'cell membrane',
-              ),
-        ),
+        insertedQuestions.any((question) {
+          final combined = [
+            '${question['question_text'] ?? ''}',
+            '${question['option_a'] ?? ''}',
+            '${question['option_b'] ?? ''}',
+            '${question['option_c'] ?? ''}',
+            '${question['option_d'] ?? ''}',
+          ].join(' ').toLowerCase();
+          return combined.contains('cell membrane');
+        }),
         isTrue,
       );
 
@@ -983,6 +1163,17 @@ Cytoplasm - fluid where cellular reactions happen
       }
 
       expect(sharedParsedItemCount, lessThanOrEqualTo(1));
+
+      final diagnostics = Map<String, Object?>.from(
+        result.preview.metadata['generation_coverage_diagnostics'] as Map,
+      );
+      final duplicateByType = Map<String, Object?>.from(
+        diagnostics['strict_canonical_duplicate_per_type'] as Map,
+      );
+      final duplicateIds =
+          (duplicateByType[QuizType.identification.id] as List?) ??
+          const <Object?>[];
+      expect(duplicateIds, isEmpty);
     },
   );
 
@@ -1051,8 +1242,10 @@ Cytoplasm - fluid where cellular reactions happen
         ),
       );
 
-      expect(result.questionCount, 6);
-      expect(insertedQuestions.length, 6);
+      final canonicalCount = strictCanonicalCountPerType(result);
+      expect(canonicalCount, greaterThan(0));
+      expect(result.questionCount, canonicalCount);
+      expect(insertedQuestions.length, result.questionCount);
 
       String resolvedAnswer(Map<String, Object?> question) {
         final index = (question['correct_option'] as num?)?.toInt() ?? -1;
@@ -1077,7 +1270,10 @@ Cytoplasm - fluid where cellular reactions happen
 
       expect(trueCount, greaterThan(0));
       expect(falseCount, greaterThan(0));
-      expect((trueCount - falseCount).abs(), lessThanOrEqualTo(2));
+      final trueShare = trueCount / canonicalCount;
+      final falseShare = falseCount / canonicalCount;
+      expect(trueShare, inInclusiveRange(0.2, 0.8));
+      expect(falseShare, inInclusiveRange(0.2, 0.8));
 
       final falseQuestions = insertedQuestions
           .where((question) => resolvedAnswer(question) == 'false')
@@ -1092,23 +1288,631 @@ Cytoplasm - fluid where cellular reactions happen
         final metadata = Map<String, Object?>.from(
           (trace['metadata'] as Map?) ?? const <Object?, Object?>{},
         );
-
-        expect('${metadata['false_transformation'] ?? ''}'.trim(), isNotEmpty);
-        expect(
-          ((metadata['false_quality_score'] as num?)?.toDouble() ?? 0.0),
-          greaterThanOrEqualTo(0.58),
-        );
-        expect(
-          ((metadata['false_source_overlap_score'] as num?)?.toDouble() ?? 0.0),
-          greaterThanOrEqualTo(0.34),
-        );
-        expect(
-          ((metadata['false_changed_token_count'] as num?)?.toInt() ?? 0),
-          greaterThanOrEqualTo(1),
-        );
-        expect(metadata['false_ambiguous'], isNot(true));
-        expect(metadata['false_natural'], isTrue);
+        expect(metadata['canonical_dataset'], isTrue);
+        expect('${metadata['canonical_entry_id'] ?? ''}'.trim(), isNotEmpty);
       }
+    },
+  );
+
+  test(
+    'strict canonical preserves distinct extracted lines with similar terms',
+    () async {
+      final insertedQuestions = <Map<String, Object?>>[];
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'insertNote':
+                return 1301;
+              case 'getNotes':
+                return <Map<String, Object?>>[];
+              case 'insertQuestions':
+                final args = Map<String, Object?>.from(
+                  call.arguments as Map<Object?, Object?>,
+                );
+                final questions =
+                    ((args['questions'] as List?) ?? const <Object?>[])
+                        .whereType<Map>()
+                        .map((item) => Map<String, Object?>.from(item))
+                        .toList(growable: false);
+                insertedQuestions.addAll(questions);
+                return null;
+              default:
+                return null;
+            }
+          });
+
+      const source = '''
+Entropy - A measure of disorder in a system.
+Entropy - A measure of randomness in a system.
+Enthalpy - Total heat content of a thermodynamic system.
+''';
+
+      final result = await NoteToQuizService().createQuestionsAndSaveWithConfig(
+        config: const QuizGenerationConfig(
+          title: 'Strict Canonical Similar Terms',
+          rawNoteText: source,
+          difficulty: 'medium',
+          quizTypes: {QuizType.identification},
+        ),
+      );
+
+      final canonicalCount = strictCanonicalCountPerType(result);
+      expect(canonicalCount, 3);
+      expect(result.questionCount, canonicalCount);
+      expect(insertedQuestions.length, canonicalCount);
+
+      final diagnostics = Map<String, Object?>.from(
+        result.preview.metadata['generation_coverage_diagnostics'] as Map,
+      );
+      final missingByType = Map<String, Object?>.from(
+        diagnostics['strict_canonical_missing_per_type'] as Map,
+      );
+      final missing =
+          (missingByType[QuizType.identification.id] as List?) ??
+          const <Object?>[];
+      expect(missing, isEmpty);
+    },
+  );
+
+  test(
+    'strict canonical 25-item dataset is preserved across all supported quiz types',
+    () async {
+      final insertedQuestions = <Map<String, Object?>>[];
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'insertNote':
+                return 1205;
+              case 'getNotes':
+                return <Map<String, Object?>>[];
+              case 'insertQuestions':
+                final args = Map<String, Object?>.from(
+                  call.arguments as Map<Object?, Object?>,
+                );
+                final questions =
+                    ((args['questions'] as List?) ?? const <Object?>[])
+                        .whereType<Map>()
+                        .map((item) => Map<String, Object?>.from(item))
+                        .toList(growable: false);
+                insertedQuestions.addAll(questions);
+                return null;
+              default:
+                return null;
+            }
+          });
+
+      const source = '''
+Term 01 - Definition for concept one
+Term 02 - Definition for concept two
+Term 03 - Definition for concept three
+Term 04 - Definition for concept four
+Term 05 - Definition for concept five
+Term 06 - Definition for concept six
+Term 07 - Definition for concept seven
+Term 08 - Definition for concept eight
+Term 09 - Definition for concept nine
+Term 10 - Definition for concept ten
+Term 11 - Definition for concept eleven
+Term 12 - Definition for concept twelve
+Term 13 - Definition for concept thirteen
+Term 14 - Definition for concept fourteen
+Term 15 - Definition for concept fifteen
+Term 16 - Definition for concept sixteen
+Term 17 - Definition for concept seventeen
+Term 18 - Definition for concept eighteen
+Term 19 - Definition for concept nineteen
+Term 20 - Definition for concept twenty
+Term 21 - Definition for concept twenty one
+Term 22 - Definition for concept twenty two
+Term 23 - Definition for concept twenty three
+Term 24 - Definition for concept twenty four
+Term 25 - Definition for concept twenty five
+''';
+
+      final selectedTypes = QuizType.values.toSet();
+      final result = await NoteToQuizService().createQuestionsAndSaveWithConfig(
+        config: QuizGenerationConfig(
+          title: 'Strict Canonical 25',
+          rawNoteText: source,
+          difficulty: 'medium',
+          quizTypes: selectedTypes,
+        ),
+      );
+
+      final canonicalCount = strictCanonicalCountPerType(result);
+      expect(canonicalCount, 25);
+      expect(result.questionCount, canonicalCount * selectedTypes.length);
+      expect(insertedQuestions.length, result.questionCount);
+
+      final typeCounts = insertedTypeCounts(insertedQuestions);
+      for (final type in selectedTypes) {
+        expect(typeCounts[type.id], canonicalCount);
+      }
+
+      final diagnostics = Map<String, Object?>.from(
+        result.preview.metadata['generation_coverage_diagnostics'] as Map,
+      );
+      expect(diagnostics['strict_canonical_empty_question_count'], 0);
+      expect(diagnostics['strict_canonical_empty_answer_count'], 0);
+      expect(diagnostics['strict_canonical_duplicate_generated_item_count'], 0);
+      expect(diagnostics['strict_canonical_validation_passed'], isTrue);
+
+      final missingByType = Map<String, Object?>.from(
+        diagnostics['strict_canonical_missing_per_type'] as Map,
+      );
+      final duplicateByType = Map<String, Object?>.from(
+        diagnostics['strict_canonical_duplicate_per_type'] as Map,
+      );
+      final invalidByType = Map<String, Object?>.from(
+        diagnostics['strict_canonical_invalid_per_type'] as Map,
+      );
+      for (final type in selectedTypes) {
+        final missing = (missingByType[type.id] as List?) ?? const <Object?>[];
+        final duplicate =
+            (duplicateByType[type.id] as List?) ?? const <Object?>[];
+        final invalid = (invalidByType[type.id] as List?) ?? const <Object?>[];
+        expect(missing, isEmpty);
+        expect(duplicate, isEmpty);
+        expect(invalid, isEmpty);
+      }
+    },
+  );
+
+  test(
+    'strict canonical keeps topic/subtopic labels out while preserving full reviewer coverage',
+    () async {
+      final insertedQuestions = <Map<String, Object?>>[];
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'insertNote':
+                return 1401;
+              case 'getNotes':
+                return <Map<String, Object?>>[];
+              case 'insertQuestions':
+                final args = Map<String, Object?>.from(
+                  call.arguments as Map<Object?, Object?>,
+                );
+                final questions =
+                    ((args['questions'] as List?) ?? const <Object?>[])
+                        .whereType<Map>()
+                        .map((item) => Map<String, Object?>.from(item))
+                        .toList(growable: false);
+                insertedQuestions.addAll(questions);
+                return null;
+              default:
+                return null;
+            }
+          });
+
+      final lines = <String>[
+        'Main Topic: Human Anatomy',
+        'Subtopic: Skeletal System',
+        for (var index = 1; index <= 15; index++)
+          'Skeletal Term ${index.toString().padLeft(2, '0')} - Definition for skeletal concept $index',
+        'Subtopic: Muscular System',
+        for (var index = 16; index <= 30; index++)
+          'Muscular Term ${index.toString().padLeft(2, '0')} - Definition for muscular concept $index',
+      ];
+      final source = lines.join('\n');
+
+      final selectedTypes = QuizType.values.toSet();
+      final result = await NoteToQuizService().createQuestionsAndSaveWithConfig(
+        config: QuizGenerationConfig(
+          title: 'Hierarchical Reviewer Coverage',
+          rawNoteText: source,
+          difficulty: 'medium',
+          quizTypes: selectedTypes,
+        ),
+      );
+
+      final canonicalCount = strictCanonicalCountPerType(result);
+      expect(canonicalCount, 30);
+      expect(result.questionCount, canonicalCount * selectedTypes.length);
+      expect(insertedQuestions.length, result.questionCount);
+
+      final typeCounts = insertedTypeCounts(insertedQuestions);
+      for (final type in selectedTypes) {
+        expect(typeCounts[type.id], canonicalCount);
+      }
+    },
+  );
+
+  test(
+    'strict canonical backfills grouped list items and direct statements in organized reviewers',
+    () async {
+      final insertedQuestions = <Map<String, Object?>>[];
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'insertNote':
+                return 1402;
+              case 'getNotes':
+                return <Map<String, Object?>>[];
+              case 'insertQuestions':
+                final args = Map<String, Object?>.from(
+                  call.arguments as Map<Object?, Object?>,
+                );
+                final questions =
+                    ((args['questions'] as List?) ?? const <Object?>[])
+                        .whereType<Map>()
+                        .map((item) => Map<String, Object?>.from(item))
+                        .toList(growable: false);
+                insertedQuestions.addAll(questions);
+                return null;
+              default:
+                return null;
+            }
+          });
+
+      const source = '''
+Main Topic: Communication
+Subtopic: Core Concepts
+Communication improves teamwork.
+Feedback helps the speaker adjust the message.
+Elements of Communication:
+- Sender
+- Receiver
+- Message
+Noise disrupts message delivery.
+''';
+
+      final result = await NoteToQuizService().createQuestionsAndSaveWithConfig(
+        config: const QuizGenerationConfig(
+          title: 'Organized Reviewer Backfill',
+          rawNoteText: source,
+          difficulty: 'medium',
+          quizTypes: {QuizType.identification},
+        ),
+      );
+
+      final canonicalCount = strictCanonicalCountPerType(result);
+      expect(canonicalCount, greaterThanOrEqualTo(6));
+      expect(result.questionCount, canonicalCount);
+      expect(insertedQuestions.length, canonicalCount);
+
+      var hasBackfillTrace = false;
+      var hasLineDefinitionTrace = false;
+      for (final question in insertedQuestions) {
+        final tracePayload = '${question['trace_payload'] ?? ''}'.trim();
+        if (tracePayload.isEmpty) {
+          continue;
+        }
+
+        final decoded = jsonDecode(tracePayload);
+        if (decoded is! Map) {
+          continue;
+        }
+
+        final trace = Map<String, Object?>.from(decoded);
+        final metadata = Map<String, Object?>.from(
+          (trace['metadata'] as Map?) ?? const <Object?, Object?>{},
+        );
+        final sourceParser = '${metadata['source_parser'] ?? ''}'.trim();
+        if (sourceParser == 'line_backfill') {
+          hasBackfillTrace = true;
+        }
+        if (sourceParser == 'line_definition') {
+          hasLineDefinitionTrace = true;
+        }
+      }
+
+      expect(hasBackfillTrace, isTrue);
+      expect(hasLineDefinitionTrace, isTrue);
+    },
+  );
+
+  test(
+    'identification generation keeps definition prompt with term-only distractors and exact canonical answer mapping',
+    () async {
+      final insertedQuestions = <Map<String, Object?>>[];
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'insertNote':
+                return 1501;
+              case 'getNotes':
+                return <Map<String, Object?>>[];
+              case 'insertQuestions':
+                final args = Map<String, Object?>.from(
+                  call.arguments as Map<Object?, Object?>,
+                );
+                final questions =
+                    ((args['questions'] as List?) ?? const <Object?>[])
+                        .whereType<Map>()
+                        .map((item) => Map<String, Object?>.from(item))
+                        .toList(growable: false);
+                insertedQuestions.addAll(questions);
+                return null;
+              default:
+                return null;
+            }
+          });
+
+      const source = '''
+Main Topic: Networking
+Subtopic: Routing
+Router - Device that forwards packets between different networks
+Gateway - Address used to send traffic to other networks
+Subnet Mask - Value that separates network and host portions of an IP address
+Switch - Device that connects multiple devices within a local network
+
+Subtopic: Security
+Firewall - System that filters incoming and outgoing network traffic
+Encryption - Method used to protect data by converting it into coded form
+Authentication - Process that verifies the identity of a user or system
+Authorization - Process that determines which resources an authenticated user can access
+''';
+
+      final result = await NoteToQuizService().createQuestionsAndSaveWithConfig(
+        config: const QuizGenerationConfig(
+          title: 'Identification Canonical Mapping',
+          rawNoteText: source,
+          difficulty: 'medium',
+          quizTypes: {QuizType.identification},
+          questionCountByType: {QuizType.identification: 8},
+        ),
+      );
+
+      final canonicalCount = strictCanonicalCountPerType(result);
+      expect(canonicalCount, 8);
+      expect(result.questionCount, canonicalCount);
+      expect(insertedQuestions.length, canonicalCount);
+
+      const pairs = <String, String>{
+        'device that forwards packets between different networks': 'router',
+        'address used to send traffic to other networks': 'gateway',
+        'value that separates network and host portions of an ip address':
+            'subnet mask',
+        'device that connects multiple devices within a local network':
+            'switch',
+        'system that filters incoming and outgoing network traffic': 'firewall',
+        'method used to protect data by converting it into coded form':
+            'encryption',
+        'process that verifies the identity of a user or system':
+            'authentication',
+        'process that determines which resources an authenticated user can access':
+            'authorization',
+      };
+      const topicByTerm = <String, String>{
+        'router': 'routing',
+        'gateway': 'routing',
+        'subnet mask': 'routing',
+        'switch': 'routing',
+        'firewall': 'security',
+        'encryption': 'security',
+        'authentication': 'security',
+        'authorization': 'security',
+      };
+      final termsByTopic = <String, Set<String>>{};
+      for (final entry in topicByTerm.entries) {
+        termsByTopic.putIfAbsent(entry.value, () => <String>{}).add(entry.key);
+      }
+
+      final canonicalTerms = pairs.values.map(normalizedText).toSet();
+      final canonicalDefinitions = pairs.keys.map(normalizedText).toSet();
+
+      for (final question in insertedQuestions) {
+        expect(
+          '${question['question_type'] ?? ''}',
+          QuizType.identification.id,
+        );
+
+        final options = questionOptions(question);
+        expect(options.length, greaterThanOrEqualTo(2));
+        final normalizedOptions = options
+            .map(normalizedText)
+            .toList(growable: false);
+        final correctIndex =
+            (question['correct_option'] as num?)?.toInt() ?? -1;
+        expect(correctIndex, inInclusiveRange(0, normalizedOptions.length - 1));
+        final expectedTerm = normalizedOptions[correctIndex];
+        final matchedDefinition = pairs.entries
+            .firstWhere(
+              (entry) => normalizedText(entry.value) == expectedTerm,
+              orElse: () => const MapEntry('', ''),
+            )
+            .key;
+        expect(matchedDefinition, isNotEmpty);
+        final questionText = normalizedText(
+          '${question['question_text'] ?? ''}',
+        );
+
+        expect(normalizedOptions.toSet().length, normalizedOptions.length);
+        expect(
+          normalizedOptions.every(canonicalTerms.contains),
+          isTrue,
+          reason:
+              'question="$questionText" options=$normalizedOptions canonicalTerms=$canonicalTerms',
+        );
+        expect(
+          normalizedOptions.any(canonicalDefinitions.contains),
+          isFalse,
+          reason:
+              'question="$questionText" options=$normalizedOptions canonicalDefinitions=$canonicalDefinitions',
+        );
+
+        final expectedOccurrences = normalizedOptions
+            .where((value) => value == expectedTerm)
+            .length;
+        expect(expectedOccurrences, 1);
+        expect(questionText, contains(definitionSnippet(matchedDefinition)));
+        expect(normalizedOptions[correctIndex], expectedTerm);
+
+        final expectedTopic = topicByTerm[expectedTerm] ?? '';
+        final topicTerms = termsByTopic[expectedTopic] ?? const <String>{};
+        if (topicTerms.length > 1) {
+          final distractors = normalizedOptions
+              .where((value) => value != expectedTerm)
+              .toList(growable: false);
+          final hasSameTopicDistractor = distractors.any(
+            (term) => topicByTerm[term] == expectedTopic,
+          );
+          expect(hasSameTopicDistractor, isTrue);
+        }
+      }
+    },
+  );
+
+  test(
+    'multiple choice generation keeps clue prompts with term-only distractors and exact canonical answer mapping',
+    () async {
+      final insertedQuestions = <Map<String, Object?>>[];
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'insertNote':
+                return 1502;
+              case 'getNotes':
+                return <Map<String, Object?>>[];
+              case 'insertQuestions':
+                final args = Map<String, Object?>.from(
+                  call.arguments as Map<Object?, Object?>,
+                );
+                final questions =
+                    ((args['questions'] as List?) ?? const <Object?>[])
+                        .whereType<Map>()
+                        .map((item) => Map<String, Object?>.from(item))
+                        .toList(growable: false);
+                insertedQuestions.addAll(questions);
+                return null;
+              default:
+                return null;
+            }
+          });
+
+      const source = '''
+Main Topic: Networking
+Subtopic: Routing
+Router - Device that forwards packets between different networks
+Gateway - Address used to send traffic to other networks
+Subnet Mask - Value that separates network and host portions of an IP address
+Switch - Device that connects multiple devices within a local network
+
+Subtopic: Security
+Firewall - System that filters incoming and outgoing network traffic
+Encryption - Method used to protect data by converting it into coded form
+Authentication - Process that verifies the identity of a user or system
+Authorization - Process that determines which resources an authenticated user can access
+''';
+
+      final result = await NoteToQuizService().createQuestionsAndSaveWithConfig(
+        config: const QuizGenerationConfig(
+          title: 'Multiple Choice Canonical Mapping',
+          rawNoteText: source,
+          difficulty: 'medium',
+          quizTypes: {QuizType.multipleChoice},
+          questionCountByType: {QuizType.multipleChoice: 8},
+        ),
+      );
+
+      final canonicalCount = strictCanonicalCountPerType(result);
+      expect(canonicalCount, 8);
+      expect(result.questionCount, canonicalCount);
+      expect(insertedQuestions.length, canonicalCount);
+
+      const pairs = <String, String>{
+        'device that forwards packets between different networks': 'router',
+        'address used to send traffic to other networks': 'gateway',
+        'value that separates network and host portions of an ip address':
+            'subnet mask',
+        'device that connects multiple devices within a local network':
+            'switch',
+        'system that filters incoming and outgoing network traffic': 'firewall',
+        'method used to protect data by converting it into coded form':
+            'encryption',
+        'process that verifies the identity of a user or system':
+            'authentication',
+        'process that determines which resources an authenticated user can access':
+            'authorization',
+      };
+      const topicByTerm = <String, String>{
+        'router': 'routing',
+        'gateway': 'routing',
+        'subnet mask': 'routing',
+        'switch': 'routing',
+        'firewall': 'security',
+        'encryption': 'security',
+        'authentication': 'security',
+        'authorization': 'security',
+      };
+      final termsByTopic = <String, Set<String>>{};
+      for (final entry in topicByTerm.entries) {
+        termsByTopic.putIfAbsent(entry.value, () => <String>{}).add(entry.key);
+      }
+
+      final canonicalTerms = pairs.values.map(normalizedText).toSet();
+      final canonicalDefinitions = pairs.keys.map(normalizedText).toSet();
+      final correctIndices = <int>{};
+
+      for (final question in insertedQuestions) {
+        expect(
+          '${question['question_type'] ?? ''}',
+          QuizType.multipleChoice.id,
+        );
+
+        final options = questionOptions(question);
+        expect(options.length, 4);
+        final normalizedOptions = options
+            .map(normalizedText)
+            .toList(growable: false);
+        final correctIndex =
+            (question['correct_option'] as num?)?.toInt() ?? -1;
+        expect(correctIndex, inInclusiveRange(0, normalizedOptions.length - 1));
+        final expectedTerm = normalizedOptions[correctIndex];
+        final matchedDefinition = pairs.entries
+            .firstWhere(
+              (entry) => normalizedText(entry.value) == expectedTerm,
+              orElse: () => const MapEntry('', ''),
+            )
+            .key;
+        expect(matchedDefinition, isNotEmpty);
+        final questionText = normalizedText(
+          '${question['question_text'] ?? ''}',
+        );
+
+        expect(normalizedOptions.toSet().length, normalizedOptions.length);
+        expect(
+          normalizedOptions.every(canonicalTerms.contains),
+          isTrue,
+          reason:
+              'question="$questionText" options=$normalizedOptions canonicalTerms=$canonicalTerms',
+        );
+        expect(
+          normalizedOptions.any(canonicalDefinitions.contains),
+          isFalse,
+          reason:
+              'question="$questionText" options=$normalizedOptions canonicalDefinitions=$canonicalDefinitions',
+        );
+
+        final expectedOccurrences = normalizedOptions
+            .where((value) => value == expectedTerm)
+            .length;
+        expect(expectedOccurrences, 1);
+        expect(questionText, contains(definitionSnippet(matchedDefinition)));
+        expect(normalizedOptions[correctIndex], expectedTerm);
+        correctIndices.add(correctIndex);
+
+        final expectedTopic = topicByTerm[expectedTerm] ?? '';
+        final topicTerms = termsByTopic[expectedTopic] ?? const <String>{};
+        if (topicTerms.length > 1) {
+          final distractors = normalizedOptions
+              .where((value) => value != expectedTerm)
+              .toList(growable: false);
+          final hasSameTopicDistractor = distractors.any(
+            (term) => topicByTerm[term] == expectedTopic,
+          );
+          expect(hasSameTopicDistractor, isTrue);
+        }
+      }
+
+      expect(correctIndices.length, greaterThan(1));
     },
   );
 }

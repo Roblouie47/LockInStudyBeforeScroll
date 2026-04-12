@@ -13,6 +13,32 @@ subprojects {
     project.evaluationDependsOn(":app")
 }
 
+subprojects { subproject ->
+    subproject.configurations.configureEach {
+        resolutionStrategy.eachDependency { details ->
+            if (details.requested.group == "com.google.android.gms" &&
+                [
+                    "play-services-ads",
+                    "play-services-ads-api",
+                    "play-services-ads-lite",
+                    "play-services-ads-base",
+                ].contains(details.requested.name)
+            ) {
+                details.useVersion "24.8.0"
+                details.because("Cross-module Kotlin metadata compatibility for release builds.")
+            }
+        }
+    }
+}
+
+subprojects { subproject ->
+    subproject.tasks.withType(org.gradle.api.tasks.compile.JavaCompile).configureEach {
+        if (!options.compilerArgs.contains("-Xlint:-options")) {
+            options.compilerArgs.add("-Xlint:-options")
+        }
+    }
+}
+
 // Keep app-level shrinking enabled while preventing plugin/library variants from
 // being independently minified into empty runtime jars.
 subprojects { subproject ->

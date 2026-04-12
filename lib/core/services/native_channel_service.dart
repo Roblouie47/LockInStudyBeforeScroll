@@ -68,6 +68,34 @@ class NativeChannelService {
     await _channel.invokeMethod<void>('openBatteryOptimizationSettings');
   }
 
+  static Future<void> launchIssueReportEmail({
+    required List<String> recipients,
+    required String subject,
+    required String body,
+    List<String> attachmentPaths = const <String>[],
+    bool isHtml = false,
+  }) async {
+    final normalizedRecipients = recipients
+        .map((entry) => _normalizeOptionalText(entry))
+        .whereType<String>()
+        .toList(growable: false);
+    final normalizedSubject =
+        _normalizeOptionalText(subject, maxLength: 500) ?? '';
+    final normalizedBody = _normalizeOptionalText(body, maxLength: 10000) ?? '';
+    final normalizedAttachmentPaths = attachmentPaths
+        .map(_normalizePath)
+        .where((entry) => entry.isNotEmpty)
+        .toList(growable: false);
+
+    await _channel.invokeMethod<void>('launchIssueReportEmail', {
+      'recipients': normalizedRecipients,
+      'subject': normalizedSubject,
+      'body': normalizedBody,
+      'attachmentPaths': normalizedAttachmentPaths,
+      'isHtml': isHtml,
+    });
+  }
+
   static Future<void> startMonitoring() async {
     await _channel.invokeMethod<void>('startMonitoring');
   }
@@ -132,17 +160,23 @@ class NativeChannelService {
   }
 
   static Future<String?> requestPlayIntegrityToken({
-    required String nonce,
+    String? nonce,
+    String? requestHash,
     required int cloudProjectNumber,
   }) async {
-    final normalizedNonce = nonce.trim();
-    if (normalizedNonce.isEmpty || cloudProjectNumber <= 0) {
+    final normalizedNonce = nonce?.trim() ?? '';
+    final normalizedRequestHash = requestHash?.trim() ?? '';
+    if ((normalizedNonce.isEmpty && normalizedRequestHash.isEmpty) ||
+        cloudProjectNumber <= 0) {
       return null;
     }
-    final raw = await _channel.invokeMethod<dynamic>(
-      'requestPlayIntegrityToken',
-      {'nonce': normalizedNonce, 'cloudProjectNumber': cloudProjectNumber},
-    );
+    final raw = await _channel
+        .invokeMethod<dynamic>('requestPlayIntegrityToken', {
+          if (normalizedNonce.isNotEmpty) 'nonce': normalizedNonce,
+          if (normalizedRequestHash.isNotEmpty)
+            'requestHash': normalizedRequestHash,
+          'cloudProjectNumber': cloudProjectNumber,
+        });
     final token = (raw as String?)?.trim();
     if (token == null || token.isEmpty) {
       return null;
@@ -151,12 +185,16 @@ class NativeChannelService {
   }
 
   static Future<Map<String, dynamic>> getMonetizationRuntimeConfig() async {
-    final raw = await _channel.invokeMethod<dynamic>('getMonetizationRuntimeConfig');
+    final raw = await _channel.invokeMethod<dynamic>(
+      'getMonetizationRuntimeConfig',
+    );
     return Map<String, dynamic>.from((raw as Map?) ?? <String, dynamic>{});
   }
 
   static Future<Map<String, dynamic>> getBillingSecurityPosture() async {
-    final raw = await _channel.invokeMethod<dynamic>('getBillingSecurityPosture');
+    final raw = await _channel.invokeMethod<dynamic>(
+      'getBillingSecurityPosture',
+    );
     return Map<String, dynamic>.from((raw as Map?) ?? <String, dynamic>{});
   }
 
@@ -191,7 +229,8 @@ class NativeChannelService {
     final normalizedFileNameHint = _normalizeOptionalText(fileNameHint);
     final raw = await _channel.invokeMethod<String>('extractTextFromFile', {
       'path': normalizedPath,
-      if (normalizedFileNameHint != null) 'fileNameHint': normalizedFileNameHint,
+      if (normalizedFileNameHint != null)
+        'fileNameHint': normalizedFileNameHint,
     });
     return raw ?? '';
   }
@@ -205,10 +244,12 @@ class NativeChannelService {
       return <String, dynamic>{};
     }
     final normalizedFileNameHint = _normalizeOptionalText(fileNameHint);
-    final raw = await _channel.invokeMethod<dynamic>('extractTextFromFileDetailed', {
-      'path': normalizedPath,
-      if (normalizedFileNameHint != null) 'fileNameHint': normalizedFileNameHint,
-    });
+    final raw = await _channel
+        .invokeMethod<dynamic>('extractTextFromFileDetailed', {
+          'path': normalizedPath,
+          if (normalizedFileNameHint != null)
+            'fileNameHint': normalizedFileNameHint,
+        });
     return Map<String, dynamic>.from((raw as Map?) ?? <String, dynamic>{});
   }
 
@@ -225,7 +266,8 @@ class NativeChannelService {
     final normalizedSourceFileName = _normalizeOptionalText(sourceFileName);
     final raw = await _channel.invokeMethod<dynamic>('extractImagesFromFile', {
       'path': normalizedPath,
-      if (normalizedFileNameHint != null) 'fileNameHint': normalizedFileNameHint,
+      if (normalizedFileNameHint != null)
+        'fileNameHint': normalizedFileNameHint,
       if (normalizedSourceFileName != null)
         'sourceFileName': normalizedSourceFileName,
     });

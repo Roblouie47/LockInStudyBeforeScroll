@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
@@ -52,6 +54,10 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   bool _permissionCoachInitialized = false;
   bool _supportSheetOpen = false;
   bool _issueReportSheetOpen = false;
+  bool _issueReportLaunchInFlight = false;
+  bool _skipNextResumeRefreshAfterIssueReport = false;
+  bool _issueReportSuccessMessagePending = false;
+  bool _issueReportResultDialogOpen = false;
   static const List<String> _targetOems = [
     'samsung',
     'xiaomi',
@@ -138,12 +144,56 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      if (_skipNextResumeRefreshAfterIssueReport) {
+        _skipNextResumeRefreshAfterIssueReport = false;
+        _issueReportLaunchInFlight = false;
+        unawaited(_showIssueReportSuccessMessageIfPending());
+        return;
+      }
       _loadPermissions(runCoach: true);
       _loadOnboarding();
       _loadBilling();
       _loadStabilityChecks();
       _refreshMonitoringHealth(runAutoRecover: true);
       _loadSyncStatus();
+      return;
+    }
+
+    if ((state == AppLifecycleState.paused ||
+            state == AppLifecycleState.inactive ||
+            state == AppLifecycleState.detached) &&
+        _issueReportLaunchInFlight) {
+      _skipNextResumeRefreshAfterIssueReport = true;
+    }
+  }
+
+  Future<void> _showIssueReportSuccessMessageIfPending() async {
+    if (!_issueReportSuccessMessagePending ||
+        _issueReportResultDialogOpen ||
+        !mounted) {
+      return;
+    }
+    _issueReportSuccessMessagePending = false;
+    _issueReportResultDialogOpen = true;
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (context) {
+          return AlertDialog(
+            content: const Text(
+              'Please wait for 24–48 hours for the developer to respond with your email. Thank you.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('Continue'),
+              ),
+            ],
+          );
+        },
+      );
+    } finally {
+      _issueReportResultDialogOpen = false;
     }
   }
 
@@ -339,6 +389,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                   submitting = true;
                   formError = null;
                 });
+                _issueReportLaunchInFlight = true;
 
                 try {
                   await IssueReportService.submitIssueReport(
@@ -347,30 +398,44 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                     screenshotPath: screenshotPath,
                     includeDebugReport: includeDebugReport,
                   );
-                  if (!mounted) {
+                } on IssueReportRateLimitException catch (error) {
+                  _issueReportLaunchInFlight = false;
+                  if (!context.mounted) {
                     return;
                   }
-                  if (context.mounted) {
-                    Navigator.of(context).pop();
-                  }
-                  ScaffoldMessenger.of(this.context).showSnackBar(
-                    const SnackBar(
-                      content: Text(
-                        'Your issue has been reported successfully.',
-                      ),
-                    ),
-                  );
-                } on IssueReportRateLimitException catch (error) {
                   setSheetState(() {
                     submitting = false;
                     formError = error.message;
                   });
+                  return;
                 } catch (_) {
+                  _issueReportLaunchInFlight = false;
+                  if (!context.mounted) {
+                    return;
+                  }
                   setSheetState(() {
                     submitting = false;
                     formError =
                         'Issue report could not be sent. Please retry, or check your email app setup.';
                   });
+                  return;
+                }
+
+                if (!mounted) {
+                  return;
+                }
+                if (context.mounted && Navigator.of(context).canPop()) {
+                  Navigator.of(context).pop();
+                }
+                if (!mounted) {
+                  return;
+                }
+                _issueReportSuccessMessagePending = true;
+                final lifecycleState = WidgetsBinding.instance.lifecycleState;
+                if (lifecycleState == AppLifecycleState.resumed ||
+                    lifecycleState == null) {
+                  _issueReportLaunchInFlight = false;
+                  unawaited(_showIssueReportSuccessMessageIfPending());
                 }
               }
 

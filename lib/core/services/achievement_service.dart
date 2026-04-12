@@ -533,9 +533,11 @@ class AchievementService {
             .map((entry) => entry.trim().toLowerCase())
             .where((entry) => entry.isNotEmpty)
             .toSet();
+    final currentlyLockedPackages = <String>{};
     for (final app in lockedApps) {
       final packageName = app.packageName.trim().toLowerCase();
       if (packageName.isNotEmpty) {
+        currentlyLockedPackages.add(packageName);
         trackedLockedPackages.add(packageName);
       }
     }
@@ -556,7 +558,7 @@ class AchievementService {
     }
 
     final observedLockedCount = math.max(
-      math.max(lockedApps.length, trackedLockedPackages.length),
+      math.max(currentlyLockedPackages.length, trackedLockedPackages.length),
       prefs.getInt(_maxLockedAppsCountKey) ?? 0,
     );
     final observedQuizSetCount = math.max(

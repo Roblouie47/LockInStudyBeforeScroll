@@ -26,10 +26,10 @@
 -dontwarn io.flutter.plugins.webviewflutter.WebViewFlutterPlugin
 
 # Android manifest entry points.
--keep class com.lockin.app.MainActivity { *; }
--keep class com.lockin.app.receiver.BootCompletedReceiver { *; }
--keep class com.lockin.app.service.ForegroundAppMonitorService { *; }
--keep class com.lockin.app.service.LockInAccessibilityService { *; }
+-keep class com.lockin.study.MainActivity { *; }
+-keep class com.lockin.study.receiver.BootCompletedReceiver { *; }
+-keep class com.lockin.study.service.ForegroundAppMonitorService { *; }
+-keep class com.lockin.study.service.LockInAccessibilityService { *; }
 
 # Room generated database wiring is reflection-backed.
 -keep class * extends androidx.room.RoomDatabase { *; }

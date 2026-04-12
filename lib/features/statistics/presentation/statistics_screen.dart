@@ -6,6 +6,7 @@ import '../../../../core/db/database_helper.dart';
 import '../../../../core/models/models.dart';
 import '../../../../core/models/quiz_type.dart';
 import '../../../../core/services/achievement_service.dart';
+import '../../../../core/services/annual_focus_streak_service.dart';
 import '../../../../core/services/quiz_personalization_service.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/theme/layout_tokens.dart';
@@ -48,6 +49,7 @@ class _StatisticsScreenState extends State<StatisticsScreen>
   List<WeakTopicPerformance> _weakTopics = const [];
   AchievementSnapshot? _achievementSnapshot;
   int _unseenAchievementCount = 0;
+  int _annualFocusStreak = 0;
   String? _selectedWeakTopic;
   bool _isStatisticsTabActive = true;
   int _loadGeneration = 0;
@@ -130,6 +132,7 @@ class _StatisticsScreenState extends State<StatisticsScreen>
       _db.getDifficultyAnalytics(),
       QuizPersonalizationService.getPerTypePerformance(),
       QuizPersonalizationService.getWeakTopics(),
+      AnnualFocusStreakService.getSnapshot(),
       _achievementService.loadSnapshot(),
     ]);
     if (!mounted ||
@@ -143,7 +146,8 @@ class _StatisticsScreenState extends State<StatisticsScreen>
     final difficultyAnalytics = results[3] as List<DifficultyAnalyticsModel>;
     final quizTypePerformance = results[4] as List<QuizTypePerformance>;
     final weakTopics = results[5] as List<WeakTopicPerformance>;
-    final achievementSnapshot = results[6] as AchievementSnapshot;
+    final annualFocusSnapshot = results[6] as AnnualFocusStreakSnapshot;
+    final achievementSnapshot = results[7] as AchievementSnapshot;
     final yearToDate = _statsForCurrentYear(yearToDateRaw);
     final unseenAchievementCount = await _achievementService
         .getUnreadUnlockedCount(snapshot: achievementSnapshot);
@@ -157,6 +161,7 @@ class _StatisticsScreenState extends State<StatisticsScreen>
       _difficultyAnalytics = difficultyAnalytics;
       _quizTypePerformance = quizTypePerformance;
       _weakTopics = weakTopics;
+      _annualFocusStreak = annualFocusSnapshot.streak;
       _achievementSnapshot = achievementSnapshot;
       _unseenAchievementCount = unseenAchievementCount;
       if (_selectedWeakTopic != null &&
@@ -486,14 +491,6 @@ class _StatisticsScreenState extends State<StatisticsScreen>
                                                 label: const Text(
                                                   'Review notes',
                                                 ),
-                                              ),
-                                              TextButton.icon(
-                                                onPressed: () =>
-                                                    _openWeakTopicActions(item),
-                                                icon: const Icon(
-                                                  Icons.more_horiz_rounded,
-                                                ),
-                                                label: const Text('More'),
                                               ),
                                             ],
                                           ),
@@ -884,10 +881,6 @@ class _StatisticsScreenState extends State<StatisticsScreen>
       0,
       (sum, stat) => sum + stat.questionsAnswered,
     );
-    final annualBestStreak = _yearToDate.fold<int>(
-      0,
-      (best, stat) => stat.streak > best ? stat.streak : best,
-    );
     final annualSavedSeconds = _yearToDate.fold<int>(
       0,
       (sum, stat) => sum + stat.distractionSecondsPrevented,
@@ -959,7 +952,7 @@ class _StatisticsScreenState extends State<StatisticsScreen>
                                 ((constraints.maxWidth - (spacing * 2)) / 3)
                                     .clamp(140.0, 220.0)
                                     .toDouble();
-                            final streakColor = annualBestStreak >= 1
+                            final streakColor = _annualFocusStreak >= 1
                                 ? AppTheme.secondaryColor
                                 : colorScheme.secondary;
                             final cards = [
@@ -971,7 +964,7 @@ class _StatisticsScreenState extends State<StatisticsScreen>
                               ),
                               _StatSummaryCard(
                                 title: 'Streak',
-                                value: '$annualBestStreak',
+                                value: '$_annualFocusStreak',
                                 icon: Icons.local_fire_department_rounded,
                                 color: streakColor,
                               ),

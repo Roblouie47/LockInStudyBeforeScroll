@@ -27,7 +27,6 @@ import '../../../core/services/quiz_action_ad_service.dart';
 import '../../../core/services/quiz_generation_feedback_service.dart';
 import '../../../core/services/quiz_generation_follow_up_service.dart';
 import '../../../core/services/quiz_generation_mode_service.dart';
-import '../../../core/services/quiz_personalization_service.dart';
 import '../../../core/services/source_file_quiz_set_config_service.dart';
 import '../../../core/services/sync_queue_service.dart';
 import 'quiz_set_editor_screen.dart';
@@ -175,14 +174,32 @@ bool _looksLikeNamedFile(String value) {
 }
 
 const String postExtractionHelperPrompt =
-    'Turn the extracted text into a complete plain-text reviewer for all topics using exactly this format throughout: main topic heading, subtopic, then bullet-style entries written as “Term - definition,” but treat the main topic as a heading only and do not repeat that same topic word at the start of every bullet under it unless necessary for meaning; when several points describe the same main topic, rewrite them as direct distinct statements or convert them into more specific subterms instead of repeating the same word, combine duplicate or overlapping entries into one clearer definition when they express the same idea, keep only unique points under each topic, preserve all important details, examples, classifications, processes, comparisons, and supporting information from the source, fix broken extraction issues and obvious duplicates while preserving exact meaning, and output only the reviewer content itself starting immediately with the first topic and ending immediately with the last topic, with no introduction, no conclusion, no notes, no suggestions, no extra explanations, and no bold, italics, markdown, or decorative formatting.';
+    'Turn the extracted text into plain text using exactly one entry per term '
+    'in the format \u201cTerm - definition.\u201d Use each term only once. '
+    'The term must appear exactly as written in the extracted text. Do not '
+    'rename, generalize, invent, or duplicate terms. Write one direct, '
+    'concise definition for each term using the extracted text first. Do not '
+    'use outside knowledge unless a term has no clear meaning or no direct '
+    'definition in the source. If a term does not have a stated meaning or '
+    'definition, give it a short accurate definition based on its immediate '
+    'context and the most likely intended meaning. Include all meaningful '
+    'terms and all supported facts from the source, but combine all facts for '
+    'the same term into one clear definition instead of repeating the term. '
+    'Clean spacing, punctuation, and broken extraction without changing the '
+    'original term. Output only the final entries in plain text with no '
+    'introduction, no conclusion, no headings, no bullets, no numbering, no '
+    'notes, and no extra text.';
 
 class CreateQuizHelpVideoConfig {
   const CreateQuizHelpVideoConfig._();
 
-  // Replace this template MP4 URL with the final tutorial video when ready.
-  static const String improveExtractedTextTemplateMp4Url =
-      'https://flutter.github.io/assets-for-api-docs/assets/videos/bee.mp4';
+  static const String improveExtractedTextMp4AssetPath =
+      'Improve_extracted_text_tutorial/improve_extracted_text.mp4';
+
+  // Backward-compatible alias for older callers/tests that still use the
+  // original config name.
+  static String get improveExtractedTextTemplateMp4Url =>
+      improveExtractedTextMp4AssetPath;
 }
 
 String buildPostExtractionCopyAllText(String extractedText) {
@@ -299,7 +316,6 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
   String? _activeGeneratingSourceFileName;
   String _setupStatus = 'Ready to upload and generate quiz questions.';
   QuizGenerationAvailability? _generationAvailability;
-  List<WeakTopicPerformance> _weakTopics = const [];
   bool _creatingQuizFlow = false;
   int _createQuizStep = _createStepTitle;
   int _guidedStep = _guidedStepTitle;
@@ -312,6 +328,8 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
   String _lastAutoSuggestedTitle = '';
   QuizType? _focusedQuizTypeExample;
   VoidCallback? _refreshCreateQuizWizardUi;
+  bool _allowImmediateCreateQuizWizardPop = false;
+  bool _createQuizExitDialogOpen = false;
   final _createQuizWizardScrollController = ScrollController();
 
   bool get _isAiIntegrationLocked => !AppFeatureConfig.aiIntegrationUnlocked;
@@ -337,7 +355,6 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
     _initializeQuizTypeDefaults();
     _loadFiles();
     _refreshGenerationEnvironment();
-    _loadWeakTopics();
   }
 
   Future<void> _setAiOnlyMode(bool value) async {
@@ -1819,7 +1836,13 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
                 textInputAction: TextInputAction.search,
                 decoration: InputDecoration(
                   hintText: 'Search saved quiz sets',
+                  filled: false,
                   border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  errorBorder: InputBorder.none,
+                  focusedErrorBorder: InputBorder.none,
+                  disabledBorder: InputBorder.none,
                   isDense: true,
                   prefixIcon: const Icon(Icons.search_rounded),
                   suffixIcon: hasQuery
@@ -1926,14 +1949,6 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
       _generationAvailability = availability;
       _aiOnlyMode = effectiveAiOnlyMode;
     });
-  }
-
-  Future<void> _loadWeakTopics() async {
-    final weakTopics = await QuizPersonalizationService.getWeakTopics();
-    if (!mounted) {
-      return;
-    }
-    setState(() => _weakTopics = weakTopics);
   }
 
   String _aiIntegrationSubtitle() {
@@ -2065,7 +2080,6 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
       await _db.deleteSourceFileQuizSet(file.fileName);
       await _sourceFileQuizSetConfigService.removeForFile(file);
       await _loadFiles();
-      await _loadWeakTopics();
 
       // Sync failure should not block local deletion UX.
       try {
@@ -3071,7 +3085,6 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
         action: 'create',
         payload: syncPayload,
       ),
-      'reload_weak_topics': _loadWeakTopics,
       if (mounted && (ModalRoute.of(context)?.isCurrent ?? false))
         'show_generation_report': () => _showGenerationReportCard(result),
     };
@@ -3394,6 +3407,76 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
     });
   }
 
+  bool _shouldConfirmDiscardCreateQuizFlow() {
+    return _createQuizStep != _createStepTitle ||
+        _selectedQuizTypes.isNotEmpty ||
+        _quizTypeQuestionCounts.isNotEmpty ||
+        _focusedQuizTypeExample != null ||
+        _titleController.text.trim().isNotEmpty ||
+        _textController.text.trim().isNotEmpty ||
+        _isExtracting ||
+        _isGenerateFlowBusy;
+  }
+
+  Future<bool> _showCreateQuizDiscardDialog(BuildContext context) async {
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: const Text('Discard quiz creation?'),
+          content: const Text(
+            'If you leave now, your current quiz creation progress will be discarded.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Continue'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Discard'),
+            ),
+          ],
+        );
+      },
+    );
+    return result ?? false;
+  }
+
+  Future<void> _popCreateQuizWizard(BuildContext wizardContext) async {
+    if (!mounted) {
+      return;
+    }
+    setState(() => _allowImmediateCreateQuizWizardPop = true);
+    await WidgetsBinding.instance.endOfFrame;
+    if (wizardContext.mounted) {
+      Navigator.of(wizardContext).pop();
+    }
+  }
+
+  Future<void> _handleCreateQuizWizardBackPressed(
+    BuildContext wizardContext,
+  ) async {
+    if (_allowImmediateCreateQuizWizardPop || !wizardContext.mounted) {
+      return;
+    }
+    if (!_shouldConfirmDiscardCreateQuizFlow()) {
+      await _popCreateQuizWizard(wizardContext);
+      return;
+    }
+    if (_createQuizExitDialogOpen) {
+      return;
+    }
+
+    _createQuizExitDialogOpen = true;
+    final shouldDiscard = await _showCreateQuizDiscardDialog(wizardContext);
+    _createQuizExitDialogOpen = false;
+
+    if (shouldDiscard && wizardContext.mounted) {
+      await _popCreateQuizWizard(wizardContext);
+    }
+  }
+
   bool _isCurrentCreateStepReady() {
     final hasTitle =
         _titleInputReady || _hasValidTitleInput(_titleController.text);
@@ -3507,6 +3590,7 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
       _focusedQuizTypeExample = null;
       _createQuizStep = _createStepTitle;
       _setupStatus = 'Step 1: Enter your quiz title.';
+      _allowImmediateCreateQuizWizardPop = false;
     });
 
     try {
@@ -3556,117 +3640,145 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
                   setWizardState(() {});
                 }
 
-                void goBack() {
+                Future<void> goBack() async {
                   if (_createQuizStep == _createStepTitle) {
-                    Navigator.of(wizardContext).pop();
+                    await _handleCreateQuizWizardBackPressed(wizardContext);
                     return;
                   }
                   _previousCreateQuizStep();
                   setWizardState(() {});
                 }
 
-                return Scaffold(
-                  appBar: AppBar(title: const Text('Create a Quiz')),
-                  body: SafeArea(
-                    child: AnimatedPadding(
-                      duration: const Duration(milliseconds: 180),
-                      curve: Curves.easeOut,
-                      padding: EdgeInsets.only(bottom: keyboardVisible ? 4 : 0),
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            if (!(keyboardVisible && isFinalStep)) ...[
-                              _buildJourneyCard(
-                                theme,
-                                title: stepLabel,
-                                subtitle: _setupStatus,
-                                progress: _normalizedCreateFlowProgress(),
-                                icon: isFinalStep
-                                    ? Icons.auto_awesome_rounded
-                                    : Icons.extension_rounded,
-                                accentColor: theme.colorScheme.primary,
-                              ),
-                              const SizedBox(height: 10),
-                            ],
-                            Expanded(
-                              child: AppSectionCard(
-                                accentColor: theme.colorScheme.primary,
-                                child: SingleChildScrollView(
-                                  controller: _createQuizWizardScrollController,
-                                  keyboardDismissBehavior:
-                                      ScrollViewKeyboardDismissBehavior.onDrag,
-                                  padding: EdgeInsets.only(
-                                    bottom: keyboardInset + 16,
-                                  ),
-                                  child: _buildCreateQuizStepContent(
-                                    theme,
-                                    editorHeight,
-                                    onUiChanged: () {
-                                      if (wizardContext.mounted) {
-                                        setWizardState(() {});
-                                      }
-                                    },
+                return PopScope<void>(
+                  canPop: _allowImmediateCreateQuizWizardPop,
+                  onPopInvokedWithResult: (didPop, result) async {
+                    if (didPop) {
+                      return;
+                    }
+                    if (_allowImmediateCreateQuizWizardPop && mounted) {
+                      setState(
+                        () => _allowImmediateCreateQuizWizardPop = false,
+                      );
+                      return;
+                    }
+                    await _handleCreateQuizWizardBackPressed(wizardContext);
+                  },
+                  child: Scaffold(
+                    appBar: AppBar(
+                      leading: BackButton(
+                        onPressed: () {
+                          unawaited(
+                            _handleCreateQuizWizardBackPressed(wizardContext),
+                          );
+                        },
+                      ),
+                      title: const Text('Create a Quiz'),
+                    ),
+                    body: SafeArea(
+                      child: AnimatedPadding(
+                        duration: const Duration(milliseconds: 180),
+                        curve: Curves.easeOut,
+                        padding: EdgeInsets.only(
+                          bottom: keyboardVisible ? 4 : 0,
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (!(keyboardVisible && isFinalStep)) ...[
+                                _buildJourneyCard(
+                                  theme,
+                                  title: stepLabel,
+                                  subtitle: _setupStatus,
+                                  progress: _normalizedCreateFlowProgress(),
+                                  icon: isFinalStep
+                                      ? Icons.auto_awesome_rounded
+                                      : Icons.extension_rounded,
+                                  accentColor: theme.colorScheme.primary,
+                                ),
+                                const SizedBox(height: 10),
+                              ],
+                              Expanded(
+                                child: AppSectionCard(
+                                  accentColor: theme.colorScheme.primary,
+                                  child: SingleChildScrollView(
+                                    controller:
+                                        _createQuizWizardScrollController,
+                                    keyboardDismissBehavior:
+                                        ScrollViewKeyboardDismissBehavior
+                                            .onDrag,
+                                    padding: EdgeInsets.only(
+                                      bottom: keyboardInset + 16,
+                                    ),
+                                    child: _buildCreateQuizStepContent(
+                                      theme,
+                                      editorHeight,
+                                      onUiChanged: () {
+                                        if (wizardContext.mounted) {
+                                          setWizardState(() {});
+                                        }
+                                      },
+                                    ),
                                   ),
                                 ),
                               ),
-                            ),
-                            if (!collapseActionRow) ...[
-                              SizedBox(height: keyboardVisible ? 6 : 10),
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: OutlinedButton(
-                                      onPressed:
-                                          (_isExtracting ||
-                                          _isGenerateFlowBusy)
-                                          ? null
-                                          : goBack,
-                                      style: OutlinedButton.styleFrom(
-                                        minimumSize: const Size(
-                                          0,
-                                          _buttonHeight,
+                              if (!collapseActionRow) ...[
+                                SizedBox(height: keyboardVisible ? 6 : 10),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: OutlinedButton(
+                                        onPressed:
+                                            (_isExtracting ||
+                                                _isGenerateFlowBusy)
+                                            ? null
+                                            : goBack,
+                                        style: OutlinedButton.styleFrom(
+                                          minimumSize: const Size(
+                                            0,
+                                            _buttonHeight,
+                                          ),
                                         ),
-                                      ),
-                                      child: Text(
-                                        _createQuizStep == _createStepTitle
-                                            ? 'Back'
-                                            : 'Previous',
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: FilledButton.icon(
-                                      onPressed:
-                                          (_isExtracting ||
-                                          _isGenerateFlowBusy ||
-                                              !_isCurrentCreateStepReady())
-                                          ? null
-                                          : goNext,
-                                      icon: Icon(
-                                        isFinalStep
-                                            ? Icons.auto_awesome_rounded
-                                            : Icons.arrow_forward_rounded,
-                                      ),
-                                      label: Text(
-                                        isFinalStep
-                                            ? _generateButtonLabel()
-                                            : 'Next',
-                                      ),
-                                      style: FilledButton.styleFrom(
-                                        minimumSize: const Size(
-                                          0,
-                                          _buttonHeight,
+                                        child: Text(
+                                          _createQuizStep == _createStepTitle
+                                              ? 'Back'
+                                              : 'Previous',
                                         ),
                                       ),
                                     ),
-                                  ),
-                                ],
-                              ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: FilledButton.icon(
+                                        onPressed:
+                                            (_isExtracting ||
+                                                _isGenerateFlowBusy ||
+                                                !_isCurrentCreateStepReady())
+                                            ? null
+                                            : goNext,
+                                        icon: Icon(
+                                          isFinalStep
+                                              ? Icons.auto_awesome_rounded
+                                              : Icons.arrow_forward_rounded,
+                                        ),
+                                        label: Text(
+                                          isFinalStep
+                                              ? _generateButtonLabel()
+                                              : 'Next',
+                                        ),
+                                        style: FilledButton.styleFrom(
+                                          minimumSize: const Size(
+                                            0,
+                                            _buttonHeight,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
                             ],
-                          ],
+                          ),
                         ),
                       ),
                     ),
@@ -3679,6 +3791,8 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
       );
     } finally {
       _refreshCreateQuizWizardUi = null;
+      _createQuizExitDialogOpen = false;
+      _allowImmediateCreateQuizWizardPop = false;
     }
 
     if (generatedQuiz && mounted) {
@@ -4299,9 +4413,7 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
                     SizedBox(
                       width: double.infinity,
                       child: FilledButton.icon(
-                        onPressed:
-                            (_isExtracting ||
-                            _isGenerateFlowBusy)
+                        onPressed: (_isExtracting || _isGenerateFlowBusy)
                             ? null
                             : _handleCreateQuizPressed,
                         icon: const Icon(Icons.add_circle_outline_rounded),
@@ -4364,8 +4476,7 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
                 breakpoint: 420,
                 children: [
                   OutlinedButton(
-                    onPressed:
-                        (_isExtracting || _isGenerateFlowBusy)
+                    onPressed: (_isExtracting || _isGenerateFlowBusy)
                         ? null
                         : _previousCreateQuizStep,
                     style: OutlinedButton.styleFrom(
@@ -4378,7 +4489,7 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
                   FilledButton.icon(
                     onPressed:
                         (_isExtracting ||
-                        _isGenerateFlowBusy ||
+                            _isGenerateFlowBusy ||
                             !_isCurrentCreateStepReady())
                         ? null
                         : _nextCreateQuizStep,
@@ -4522,24 +4633,11 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     _buildLiveStatusCard(theme),
-                    if (_weakTopics.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 10),
-                        child: Align(
-                          alignment: Alignment.centerLeft,
-                          child: Text(
-                            'Weak topics: ${_weakTopics.map((e) => e.topic).join(', ')}',
-                            style: theme.textTheme.bodySmall,
-                          ),
-                        ),
-                      ),
                     const SizedBox(height: 10),
                     SizedBox(
                       width: double.infinity,
                       child: FilledButton.icon(
-                        onPressed:
-                            (_isExtracting ||
-                            _isGenerateFlowBusy)
+                        onPressed: (_isExtracting || _isGenerateFlowBusy)
                             ? null
                             : _handleCreateQuizPressed,
                         icon: const Icon(Icons.add_circle_outline_rounded),
@@ -4709,17 +4807,6 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
                         ),
                         const SizedBox(height: 10),
                         _buildLiveStatusCard(theme),
-                        if (_weakTopics.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 10),
-                            child: Align(
-                              alignment: Alignment.centerLeft,
-                              child: Text(
-                                'Weak topics: ${_weakTopics.map((e) => e.topic).join(', ')}',
-                                style: theme.textTheme.bodySmall,
-                              ),
-                            ),
-                          ),
                         const SizedBox(height: 10),
                         _GuidedStepOutline(
                           highlighted: highlightedContent,
@@ -4740,13 +4827,13 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
                                     onPressed:
                                         _isExtracting ||
                                             _isGenerateFlowBusy ||
-                                              !_hasSelectedQuizItemCount ||
-                                              !_hasValidTitleInput(
-                                                _titleController.text,
-                                              ) ||
-                                              !_hasUsableSourceText(
-                                                _textController.text,
-                                              )
+                                            !_hasSelectedQuizItemCount ||
+                                            !_hasValidTitleInput(
+                                              _titleController.text,
+                                            ) ||
+                                            !_hasUsableSourceText(
+                                              _textController.text,
+                                            )
                                         ? null
                                         : () => _generate(
                                             guidedStep:
@@ -5385,8 +5472,8 @@ class _ImproveTextHelpVideoDialogState
   }
 
   Future<void> _initializeVideo() async {
-    final controller = VideoPlayerController.networkUrl(
-      Uri.parse(CreateQuizHelpVideoConfig.improveExtractedTextTemplateMp4Url),
+    final controller = VideoPlayerController.asset(
+      CreateQuizHelpVideoConfig.improveExtractedTextMp4AssetPath,
     );
     _controller = controller;
     controller.addListener(_syncPlaybackState);
@@ -5480,154 +5567,210 @@ class _ImproveTextHelpVideoDialogState
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final controller = _controller;
-    final aspectRatio = (controller != null && controller.value.isInitialized)
-        ? controller.value.aspectRatio.clamp(1.2, 2.1)
-        : (16 / 9);
+    const fallbackAspectRatio = 908 / 1920;
+    final controllerAspectRatio =
+        controller != null && controller.value.isInitialized
+        ? controller.value.aspectRatio
+        : 0.0;
+    final aspectRatio =
+        controllerAspectRatio.isFinite && controllerAspectRatio > 0
+        ? controllerAspectRatio
+        : fallbackAspectRatio;
 
     return Dialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
       child: LayoutBuilder(
         builder: (context, constraints) {
+          const dialogMaxWidth = 700.0;
+          const dialogHorizontalPadding = 20.0;
+          const dialogVerticalPadding = 16.0;
+          const minContentWidth = 280.0;
+          const estimatedDialogChromeHeight = 260.0;
           final maxDialogHeight = MediaQuery.of(context).size.height * 0.88;
+          final availableDialogWidth = math.min(
+            constraints.maxWidth,
+            dialogMaxWidth,
+          );
+          final availableContentWidth = math.max(
+            0.0,
+            availableDialogWidth - (dialogHorizontalPadding * 2),
+          );
+          final maxVideoHeight = math.max(
+            180.0,
+            maxDialogHeight - estimatedDialogChromeHeight,
+          );
+          final videoWidth = math.min(
+            availableContentWidth,
+            maxVideoHeight * aspectRatio,
+          );
+          final contentWidth = math.min(
+            availableContentWidth,
+            math.max(minContentWidth, videoWidth),
+          );
+
           return ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: 700, maxHeight: maxDialogHeight),
+            constraints: BoxConstraints(
+              maxWidth: availableDialogWidth,
+              maxHeight: maxDialogHeight,
+            ),
             child: SingleChildScrollView(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
+              child: Center(
+                child: SizedBox(
+                  width: contentWidth + (dialogHorizontalPadding * 2),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      dialogHorizontalPadding,
+                      dialogVerticalPadding,
+                      dialogHorizontalPadding,
+                      dialogVerticalPadding,
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Container(
-                          width: 38,
-                          height: 38,
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFF0932B).withValues(alpha: 0.18),
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: const Icon(
-                            Icons.ondemand_video_rounded,
-                            color: Color(0xFFE47D11),
-                          ),
+                        Row(
+                          children: [
+                            Container(
+                              width: 38,
+                              height: 38,
+                              decoration: BoxDecoration(
+                                color: const Color(
+                                  0xFFF0932B,
+                                ).withValues(alpha: 0.18),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: const Icon(
+                                Icons.ondemand_video_rounded,
+                                color: Color(0xFFE47D11),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                'Improve Text Video Guide',
+                                style: theme.textTheme.titleMedium?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: 'Close help video',
+                              onPressed: () => Navigator.of(context).pop(),
+                              icon: const Icon(Icons.close_rounded),
+                            ),
+                          ],
                         ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            'Improve Text Video Guide',
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.w700,
+                        const SizedBox(height: 10),
+                        Center(
+                          child: SizedBox(
+                            width: videoWidth,
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(18),
+                              child: Container(
+                                width: double.infinity,
+                                color: Colors.black,
+                                child: AspectRatio(
+                                  aspectRatio: aspectRatio,
+                                  child: _isLoading
+                                      ? const Center(
+                                          child: CircularProgressIndicator(),
+                                        )
+                                      : _errorMessage != null
+                                      ? Padding(
+                                          padding: const EdgeInsets.all(18),
+                                          child: Center(
+                                            child: Text(
+                                              _errorMessage!,
+                                              textAlign: TextAlign.center,
+                                              style: theme.textTheme.bodyMedium
+                                                  ?.copyWith(
+                                                    color: Colors.white,
+                                                    height: 1.35,
+                                                  ),
+                                            ),
+                                          ),
+                                        )
+                                      : VideoPlayer(controller!),
+                                ),
+                              ),
                             ),
                           ),
                         ),
-                        IconButton(
-                          tooltip: 'Close help video',
-                          onPressed: () => Navigator.of(context).pop(),
-                          icon: const Icon(Icons.close_rounded),
+                        if (!_isLoading &&
+                            _errorMessage == null &&
+                            controller != null) ...[
+                          const SizedBox(height: 10),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(8),
+                            child: VideoProgressIndicator(
+                              controller,
+                              allowScrubbing: true,
+                              colors: VideoProgressColors(
+                                playedColor: colorScheme.primary,
+                                backgroundColor: colorScheme.outlineVariant
+                                    .withValues(alpha: 0.35),
+                                bufferedColor: colorScheme.primary.withValues(
+                                  alpha: 0.45,
+                                ),
+                              ),
+                              padding: const EdgeInsets.symmetric(vertical: 4),
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Row(
+                            children: [
+                              IconButton(
+                                tooltip: 'Replay video',
+                                onPressed: _restartVideo,
+                                icon: const Icon(Icons.replay_rounded),
+                              ),
+                              FilledButton.tonalIcon(
+                                onPressed: _togglePlayPause,
+                                icon: Icon(
+                                  _isPlaying
+                                      ? Icons.pause_circle_rounded
+                                      : Icons.play_circle_rounded,
+                                ),
+                                label: Text(_isPlaying ? 'Pause' : 'Play'),
+                              ),
+                              const Spacer(),
+                              Text(
+                                '${_formatDuration(_position)} / ${_formatDuration(_duration)}',
+                                style: theme.textTheme.bodySmall,
+                              ),
+                            ],
+                          ),
+                        ],
+                        const SizedBox(height: 8),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
+                          decoration: BoxDecoration(
+                            color: colorScheme.surfaceContainerHighest,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            'This is a template MP4 help video for the Improve extracted text step.',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              height: 1.35,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: OutlinedButton.icon(
+                            onPressed: () => Navigator.of(context).pop(),
+                            icon: const Icon(Icons.check_rounded),
+                            label: const Text('Close'),
+                          ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 10),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(18),
-                      child: Container(
-                        width: double.infinity,
-                        color: Colors.black,
-                        child: AspectRatio(
-                          aspectRatio: aspectRatio,
-                          child: _isLoading
-                              ? const Center(child: CircularProgressIndicator())
-                              : _errorMessage != null
-                              ? Padding(
-                                  padding: const EdgeInsets.all(18),
-                                  child: Center(
-                                    child: Text(
-                                      _errorMessage!,
-                                      textAlign: TextAlign.center,
-                                      style: theme.textTheme.bodyMedium?.copyWith(
-                                        color: Colors.white,
-                                        height: 1.35,
-                                      ),
-                                    ),
-                                  ),
-                                )
-                              : VideoPlayer(controller!),
-                        ),
-                      ),
-                    ),
-                    if (!_isLoading &&
-                        _errorMessage == null &&
-                        controller != null) ...[
-                      const SizedBox(height: 10),
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
-                        child: VideoProgressIndicator(
-                          controller,
-                          allowScrubbing: true,
-                          colors: VideoProgressColors(
-                            playedColor: colorScheme.primary,
-                            backgroundColor: colorScheme.outlineVariant.withValues(
-                              alpha: 0.35,
-                            ),
-                            bufferedColor: colorScheme.primary.withValues(
-                              alpha: 0.45,
-                            ),
-                          ),
-                          padding: const EdgeInsets.symmetric(vertical: 4),
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Row(
-                        children: [
-                          IconButton(
-                            tooltip: 'Replay video',
-                            onPressed: _restartVideo,
-                            icon: const Icon(Icons.replay_rounded),
-                          ),
-                          FilledButton.tonalIcon(
-                            onPressed: _togglePlayPause,
-                            icon: Icon(
-                              _isPlaying
-                                  ? Icons.pause_circle_rounded
-                                  : Icons.play_circle_rounded,
-                            ),
-                            label: Text(_isPlaying ? 'Pause' : 'Play'),
-                          ),
-                          const Spacer(),
-                          Text(
-                            '${_formatDuration(_position)} / ${_formatDuration(_duration)}',
-                            style: theme.textTheme.bodySmall,
-                          ),
-                        ],
-                      ),
-                    ],
-                    const SizedBox(height: 8),
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 10,
-                      ),
-                      decoration: BoxDecoration(
-                        color: colorScheme.surfaceContainerHighest,
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Text(
-                        'This is a template MP4 help video for the Improve extracted text step.',
-                        style: theme.textTheme.bodySmall?.copyWith(height: 1.35),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: OutlinedButton.icon(
-                        onPressed: () => Navigator.of(context).pop(),
-                        icon: const Icon(Icons.check_rounded),
-                        label: const Text('Close'),
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
               ),
             ),

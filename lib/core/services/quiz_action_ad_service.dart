@@ -7,13 +7,18 @@ import 'package:flutter/material.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'admob_runtime_diagnostics_service.dart';
 import 'billing_service.dart';
+import 'ad_timing_policy.dart';
 import 'issue_report_service.dart';
 import 'monetization_runtime_config_service.dart';
 
 enum QuizAdAction { createQuiz, generateQuiz }
 
 extension QuizAdActionX on QuizAdAction {
+  int get _displayWatchSeconds =>
+      QuizActionAdService._displayWatchDurationForAction(this).inSeconds;
+
   String get label {
     switch (this) {
       case QuizAdAction.createQuiz:
@@ -26,18 +31,18 @@ extension QuizAdActionX on QuizAdAction {
   String get statusMessage {
     switch (this) {
       case QuizAdAction.createQuiz:
-        return 'Loading the 10-second ad before the create-quiz flow starts...';
+        return 'Loading the ${_displayWatchSeconds}-second ad before the create-quiz flow starts...';
       case QuizAdAction.generateQuiz:
-        return 'Loading the 10-second ad before quiz generation starts...';
+        return 'Loading the ${_displayWatchSeconds}-second ad before quiz generation starts...';
     }
   }
 
   String get helperMessage {
     switch (this) {
       case QuizAdAction.createQuiz:
-        return 'Watch a ${QuizActionAdService.rewardedAdDuration.inSeconds}-second rewarded ad to start Create Quiz.';
+        return 'Watch a ${_displayWatchSeconds}-second rewarded ad to start Create Quiz.';
       case QuizAdAction.generateQuiz:
-        return 'Watch a ${QuizActionAdService.rewardedAdDuration.inSeconds}-second rewarded ad to start Generate Quiz.';
+        return 'Watch a ${_displayWatchSeconds}-second rewarded ad to start Generate Quiz.';
     }
   }
 }
@@ -72,10 +77,84 @@ class QuizAdGateResult {
   final int requiredAds;
 }
 
+class _RewardedAdWatchSession {
+  _RewardedAdWatchSession({required this.timingRule})
+    : sessionId =
+          'rewarded-${DateTime.now().microsecondsSinceEpoch}-${_nextId++}',
+      startedAt = DateTime.now();
+
+  static int _nextId = 0;
+
+  final RewardedAdTimingRule timingRule;
+  final String sessionId;
+  final DateTime startedAt;
+
+  final Stopwatch _stopwatch = Stopwatch();
+  Timer? _thresholdTimer;
+
+  Duration watchedDuration = Duration.zero;
+  bool thresholdReached = false;
+  bool continuationGranted = false;
+  bool rewardEarned = false;
+
+  void start() {
+    _stopwatch.start();
+    _thresholdTimer = Timer(
+      timingRule.minimumWatchDurationToContinue,
+      syncProgress,
+    );
+  }
+
+  Duration syncProgress() {
+    watchedDuration = _stopwatch.elapsed;
+    if (!thresholdReached &&
+        watchedDuration >= timingRule.minimumWatchDurationToContinue) {
+      thresholdReached = true;
+    }
+    return watchedDuration;
+  }
+
+  void markRewardEarned() {
+    rewardEarned = true;
+    syncProgress();
+  }
+
+  bool get canContinue {
+    final currentWatchedDuration = syncProgress();
+    return QuizActionAdService._canGrantContinuation(
+      timingRule: timingRule,
+      watchedDuration: currentWatchedDuration,
+      rewardEarned: rewardEarned,
+    );
+  }
+
+  Duration get remainingToThreshold {
+    final remaining =
+        timingRule.minimumWatchDurationToContinue - syncProgress();
+    return remaining > Duration.zero ? remaining : Duration.zero;
+  }
+
+  bool markContinuationGranted() {
+    if (continuationGranted) {
+      return false;
+    }
+    continuationGranted = true;
+    return true;
+  }
+
+  void stop() {
+    syncProgress();
+    _thresholdTimer?.cancel();
+    _thresholdTimer = null;
+    _stopwatch.stop();
+  }
+}
+
 class QuizActionAdService {
   QuizActionAdService._();
 
-  static const Duration rewardedAdDuration = Duration(seconds: 10);
+  static const Duration rewardedAdDuration =
+      AdTimingPolicy.createQuizInitialRequiredWatchDuration;
   static const String _googleTestAndroidRewardedAdUnitId =
       'ca-app-pub-3940256099942544/5224354917';
   static const String _supportResponseSla =
@@ -98,19 +177,27 @@ class QuizActionAdService {
   static bool _debugSkipSdkInitialization = false;
   static Future<bool> Function()? _debugOnlineOverride;
   static Future<bool> Function({required bool forceRefresh})?
-      _debugEntitlementAccessOverride;
+  _debugEntitlementAccessOverride;
   static Future<QuizAdGateResult> Function({
     required QuizAdAction action,
     required int attemptIndex,
     required int requiredCompletions,
   })?
   _debugRewardedAttemptOverride;
+  static bool _billingListenerAttached = false;
+  static bool _adsSuppressedByEntitlement = false;
+
+  static const RewardedAdTimingRule _createQuizTimingRule =
+      AdTimingPolicy.createQuizInitialRewarded;
+  static const RewardedAdTimingRule _generateQuizTimingRule =
+      AdTimingPolicy.createQuizStep4Rewarded;
 
   static String get _androidAppId =>
       MonetizationRuntimeConfigService.instance.config.admobAndroidAppId;
   static String get _androidRewardedAdUnitId =>
       MonetizationRuntimeConfigService.instance.config.rewardedAdUnitId;
   static String get androidAppId => _androidAppId;
+  static String get rewardedAdUnitId => _androidRewardedAdUnitId;
   static String get rewardedAdDurationLabel =>
       '${rewardedAdDuration.inSeconds}-second rewarded ad';
   static String get supportEmail => IssueReportService.targetEmail;
@@ -121,16 +208,66 @@ class QuizActionAdService {
   static bool get _isProductionAdConfigMissing =>
       kReleaseMode && !_hasConfiguredRewardedAdUnit;
   static bool get _testingOverridesEnabled => !kReleaseMode;
-  static bool get _isAndroidPlatform =>
-      _testingOverridesEnabled
+  static bool get _isAndroidPlatform => _testingOverridesEnabled
       ? (_debugAndroidPlatformOverride ?? Platform.isAndroid)
       : Platform.isAndroid;
+
+  static RewardedAdTimingRule _timingRuleForAction(QuizAdAction action) {
+    switch (action) {
+      case QuizAdAction.createQuiz:
+        return _createQuizTimingRule;
+      case QuizAdAction.generateQuiz:
+        return _generateQuizTimingRule;
+    }
+  }
+
+  static Duration _displayWatchDurationForAction(QuizAdAction action) {
+    return _timingRuleForAction(action).displayWatchDuration;
+  }
+
+  @visibleForTesting
+  static Duration requiredWatchDurationForAction(QuizAdAction action) {
+    return _timingRuleForAction(action).minimumWatchDurationToContinue;
+  }
+
+  @visibleForTesting
+  static bool requiresRewardForAction(QuizAdAction action) {
+    return _timingRuleForAction(action).requireRewardToContinue;
+  }
+
+  static bool _canGrantContinuation({
+    required RewardedAdTimingRule timingRule,
+    required Duration watchedDuration,
+    required bool rewardEarned,
+  }) {
+    if (watchedDuration < timingRule.minimumWatchDurationToContinue) {
+      return false;
+    }
+    if (timingRule.requireRewardToContinue && !rewardEarned) {
+      return false;
+    }
+    return true;
+  }
+
+  @visibleForTesting
+  static bool canContinueAfterDismissForTesting({
+    required QuizAdAction action,
+    required Duration watchedDuration,
+    required bool rewardEarned,
+  }) {
+    return _canGrantContinuation(
+      timingRule: _timingRuleForAction(action),
+      watchedDuration: watchedDuration,
+      rewardEarned: rewardEarned,
+    );
+  }
 
   static Future<bool> _hasEntitlementAccess({
     required bool forceRefresh,
   }) async {
-    final override =
-        _testingOverridesEnabled ? _debugEntitlementAccessOverride : null;
+    final override = _testingOverridesEnabled
+        ? _debugEntitlementAccessOverride
+        : null;
     if (override != null) {
       try {
         return await override(forceRefresh: forceRefresh);
@@ -187,7 +324,8 @@ class QuizActionAdService {
       required QuizAdAction action,
       required int attemptIndex,
       required int requiredCompletions,
-    })? value,
+    })?
+    value,
   ) {
     if (!_testingOverridesEnabled) {
       return;
@@ -200,27 +338,33 @@ class QuizActionAdService {
     if (!_testingOverridesEnabled) {
       return;
     }
+    _detachBillingSnapshotListener();
     _initialized = false;
     _initializing = false;
     _showingAd = false;
     _loadingAd = false;
     _lastLoadError = null;
-    _rewardedAd?.dispose();
-    _rewardedAd = null;
+    _disposeRewardedAd();
     _debugAndroidPlatformOverride = null;
     _debugSkipSdkInitialization = false;
     _debugOnlineOverride = null;
     _debugEntitlementAccessOverride = null;
     _debugRewardedAttemptOverride = null;
+    _adsSuppressedByEntitlement = false;
     MonetizationRuntimeConfigService.instance.debugReset();
   }
 
   static Future<void> initialize() async {
     await MonetizationRuntimeConfigService.instance.ensureLoaded();
+    _attachBillingSnapshotListener();
     if (_initialized ||
         _initializing ||
         !_isAndroidPlatform ||
         _isProductionAdConfigMissing) {
+      return;
+    }
+    if (_adsSuppressedByEntitlement) {
+      _disposeRewardedAd();
       return;
     }
 
@@ -228,14 +372,69 @@ class QuizActionAdService {
     try {
       if (_testingOverridesEnabled && _debugSkipSdkInitialization) {
         _initialized = true;
+        AdMobRuntimeDiagnosticsService.instance.logAdUnitSelection(
+          format: 'rewarded',
+          adUnitId: rewardedAdUnitId,
+        );
         return;
       }
       await MobileAds.instance.initialize();
       _initialized = true;
+      await AdMobRuntimeDiagnosticsService.instance
+          .ensureReleaseSafeRequestConfiguration(caller: 'rewarded');
+      AdMobRuntimeDiagnosticsService.instance.logAdUnitSelection(
+        format: 'rewarded',
+        adUnitId: rewardedAdUnitId,
+      );
       unawaited(_primeRewardedAd());
     } finally {
       _initializing = false;
     }
+  }
+
+  static void _attachBillingSnapshotListener() {
+    if (_billingListenerAttached) {
+      return;
+    }
+    BillingService.snapshotListenable.addListener(
+      _handleBillingSnapshotChanged,
+    );
+    _billingListenerAttached = true;
+    _handleBillingSnapshotChanged();
+  }
+
+  static void _detachBillingSnapshotListener() {
+    if (!_billingListenerAttached) {
+      return;
+    }
+    BillingService.snapshotListenable.removeListener(
+      _handleBillingSnapshotChanged,
+    );
+    _billingListenerAttached = false;
+  }
+
+  static void _handleBillingSnapshotChanged() {
+    final active = BillingService.currentSnapshot?.adFreeActive ?? false;
+    if (_adsSuppressedByEntitlement == active) {
+      if (active) {
+        _disposeRewardedAd();
+      }
+      return;
+    }
+
+    _adsSuppressedByEntitlement = active;
+    if (active) {
+      _disposeRewardedAd();
+      return;
+    }
+    if (_initialized && !_loadingAd && !_showingAd) {
+      unawaited(_primeRewardedAd());
+    }
+  }
+
+  static void _disposeRewardedAd() {
+    _rewardedAd?.dispose();
+    _rewardedAd = null;
   }
 
   static Future<QuizAdGateStatus> getStatus() async {
@@ -289,11 +488,12 @@ class QuizActionAdService {
 
     final ready = _rewardedAd != null;
     if (ready) {
-      return const QuizAdGateStatus(
+      return QuizAdGateStatus(
         isOnline: true,
         adReady: true,
         statusLabel: 'Ad ready',
-        statusMessage: 'A 10-second ad is ready. Finish it to continue.',
+        statusMessage:
+            'A ${rewardedAdDuration.inSeconds}-second ad is ready. Finish it to continue.',
       );
     }
 
@@ -309,7 +509,10 @@ class QuizActionAdService {
 
   static Future<void> primeAdIfNeeded() async {
     await MonetizationRuntimeConfigService.instance.ensureLoaded();
-    if (_rewardedAd != null || _loadingAd || !_isAndroidPlatform) {
+    if (_rewardedAd != null ||
+        _loadingAd ||
+        !_isAndroidPlatform ||
+        _adsSuppressedByEntitlement) {
       return;
     }
     await initialize();
@@ -391,13 +594,16 @@ class QuizActionAdService {
 
         final ad = _rewardedAd ?? await _loadRewardedAd();
         if (ad == null) {
+          final requiredSeconds = _displayWatchDurationForAction(
+            action,
+          ).inSeconds;
           final dynamicReason = _lastLoadError?.trim();
           return _handleAdUnavailable(
             context,
             action: action,
             reason: dynamicReason == null || dynamicReason.isEmpty
                 ? (online
-                  ? 'AdMob could not provide a 10-second rewarded ad for this action right now.'
+                      ? 'AdMob could not provide a $requiredSeconds-second rewarded ad for this action right now.'
                       : _offlineAdRequiredReason(action))
                 : dynamicReason,
           );
@@ -523,6 +729,10 @@ class QuizActionAdService {
   }
 
   static Future<RewardedAd?> _loadRewardedAd() async {
+    if (_adsSuppressedByEntitlement) {
+      _disposeRewardedAd();
+      return null;
+    }
     if (_isProductionAdConfigMissing) {
       _lastLoadError =
           'Rewarded ads are not configured for this release build.';
@@ -541,14 +751,18 @@ class QuizActionAdService {
     final online = await _isOnline();
     if (!online) {
       _lastLoadError =
-          'No internet connection for 10-second rewarded ad loading.';
+          'No internet connection for ${rewardedAdDuration.inSeconds}-second rewarded ad loading.';
       return null;
     }
 
     _loadingAd = true;
     final completer = Completer<RewardedAd?>();
+    AdMobRuntimeDiagnosticsService.instance.logAdUnitSelection(
+      format: 'rewarded',
+      adUnitId: rewardedAdUnitId,
+    );
     RewardedAd.load(
-      adUnitId: _androidRewardedAdUnitId,
+      adUnitId: rewardedAdUnitId,
       request: const AdRequest(),
       rewardedAdLoadCallback: RewardedAdLoadCallback(
         onAdLoaded: (ad) {
@@ -570,10 +784,16 @@ class QuizActionAdService {
       final ad = await completer.future.timeout(
         const Duration(seconds: 12),
         onTimeout: () {
-          _lastLoadError = '10-second rewarded ad load timed out.';
+          _lastLoadError =
+              '${rewardedAdDuration.inSeconds}-second rewarded ad load timed out.';
           return null;
         },
       );
+      if (ad != null && _adsSuppressedByEntitlement) {
+        ad.dispose();
+        _rewardedAd = null;
+        return null;
+      }
       _rewardedAd = ad;
       return ad;
     } finally {
@@ -582,7 +802,7 @@ class QuizActionAdService {
   }
 
   static Future<void> _primeRewardedAd() async {
-    if (_rewardedAd != null || _loadingAd) {
+    if (_rewardedAd != null || _loadingAd || _adsSuppressedByEntitlement) {
       return;
     }
     await _loadRewardedAd();
@@ -593,11 +813,27 @@ class QuizActionAdService {
     RewardedAd ad, {
     required QuizAdAction action,
   }) async {
+    final timingRule = _timingRuleForAction(action);
+    final watchSession = _RewardedAdWatchSession(timingRule: timingRule)
+      ..start();
     final completer = Completer<QuizAdGateResult>();
-    var rewardEarned = false;
     var disposed = false;
     Timer? rewardEarnedFallbackTimer;
     _showingAd = true;
+
+    bool canGrantCurrentAttempt() {
+      return watchSession.canContinue;
+    }
+
+    String deniedAttemptMessage() {
+      watchSession.syncProgress();
+      final requiredSeconds =
+          timingRule.minimumWatchDurationToContinue.inSeconds;
+      if (timingRule.requireRewardToContinue && !watchSession.rewardEarned) {
+        return 'The ad was closed before completion, so ${action.label} did not continue.';
+      }
+      return 'The ad was closed too early. Continue watching for at least $requiredSeconds seconds to continue ${action.label}.';
+    }
 
     void safeDispose() {
       if (disposed) {
@@ -607,15 +843,16 @@ class QuizActionAdService {
       ad.dispose();
     }
 
-    void completeIfPending(
-      QuizAdGateResult result, {
-      bool disposeAd = true,
-    }) {
+    void completeIfPending(QuizAdGateResult result, {bool disposeAd = true}) {
       if (completer.isCompleted) {
         return;
       }
       rewardEarnedFallbackTimer?.cancel();
       rewardEarnedFallbackTimer = null;
+      if (result.granted && !watchSession.markContinuationGranted()) {
+        return;
+      }
+      watchSession.stop();
       if (disposeAd) {
         safeDispose();
       }
@@ -626,16 +863,17 @@ class QuizActionAdService {
 
     ad.fullScreenContentCallback = FullScreenContentCallback(
       onAdDismissedFullScreenContent: (ad) async {
-        if (!rewardEarned) {
+        if (!watchSession.rewardEarned) {
           await Future<void>.delayed(_rewardStateSettleAfterDismiss);
         }
+        final granted = canGrantCurrentAttempt();
         completeIfPending(
           QuizAdGateResult(
-            granted: rewardEarned,
+            granted: granted,
             usedFallback: false,
-            message: rewardEarned
+            message: granted
                 ? _rewardedAttemptCompletedMessage()
-                : 'The ad was closed before completion, so ${action.label} did not continue.',
+                : deniedAttemptMessage(),
           ),
         );
       },
@@ -653,9 +891,17 @@ class QuizActionAdService {
     try {
       ad.show(
         onUserEarnedReward: (_, __) {
-          rewardEarned = true;
+          watchSession.markRewardEarned();
           rewardEarnedFallbackTimer?.cancel();
-          rewardEarnedFallbackTimer = Timer(_rewardEarnedDismissFallback, () {
+          final remainingWatchDuration = watchSession.remainingToThreshold;
+          final fallbackDelay =
+              remainingWatchDuration > _rewardEarnedDismissFallback
+              ? remainingWatchDuration
+              : _rewardEarnedDismissFallback;
+          rewardEarnedFallbackTimer = Timer(fallbackDelay, () {
+            if (!canGrantCurrentAttempt()) {
+              return;
+            }
             completeIfPending(
               QuizAdGateResult(
                 granted: true,
@@ -678,11 +924,12 @@ class QuizActionAdService {
     return completer.future.timeout(
       _adShowTimeout,
       onTimeout: () {
-        if (!rewardEarned) {
+        final granted = canGrantCurrentAttempt();
+        if (!granted) {
           _lastLoadError =
               'Rewarded ad did not finish within the expected time window.';
         }
-        final result = rewardEarned
+        final result = granted
             ? QuizAdGateResult(
                 granted: true,
                 usedFallback: false,
@@ -691,8 +938,7 @@ class QuizActionAdService {
             : QuizAdGateResult(
                 granted: false,
                 usedFallback: false,
-                message:
-                    '${action.label} was blocked because the rewarded ad did not complete.',
+                message: deniedAttemptMessage(),
               );
         completeIfPending(result);
         return result;
@@ -705,6 +951,7 @@ class QuizActionAdService {
     required QuizAdAction action,
     required String reason,
   }) async {
+    final requiredSeconds = _displayWatchDurationForAction(action).inSeconds;
     final friendlyReason = _friendlyAdFailureReason(
       action: action,
       rawReason: reason,
@@ -734,7 +981,7 @@ class QuizActionAdService {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                '${action.label} requires a completed 10-second rewarded ad or an active Remove Ads purchase.',
+                '${action.label} requires a completed $requiredSeconds-second rewarded ad or an active Remove Ads purchase.',
               ),
               const SizedBox(height: 12),
               Container(

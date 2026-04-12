@@ -30,6 +30,19 @@ void main() {
   const isolatedSourcePackageA = 'com.example.progression.isolated_source_a';
   const isolatedSourcePackageB = 'com.example.progression.isolated_source_b';
 
+  Future<void> expectNoOverflow(WidgetTester tester) async {
+    await tester.pump();
+    final exception = tester.takeException();
+    if (exception == null) {
+      return;
+    }
+    expect(
+      exception.toString(),
+      isNot(contains('overflowed')),
+      reason: exception.toString(),
+    );
+  }
+
   setUp(() {
     final config = LockedAppQuizConfig(
       requiredCorrectAnswers: 2,
@@ -536,6 +549,117 @@ void main() {
   );
 
   testWidgets(
+    'retry wrong answers session survives recreation and still retries only wrong items',
+    (tester) async {
+      tester.view.physicalSize = const Size(1080, 2200);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      var temporaryUnlockCalls = 0;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(nativeChannel, (call) async {
+            switch (call.method) {
+              case 'getStudyFiles':
+                return <Map<String, Object?>>[
+                  _studyFileRow(id: 1, name: 'lesson-a'),
+                ];
+              case 'getQuestionsBySourceFile':
+                return _lockedQuestionRows();
+              case 'recordStudyStat':
+              case 'recordStudyAttempt':
+              case 'recordQuizSessionDuration':
+                return null;
+              case 'setTemporaryUnlock':
+                temporaryUnlockCalls += 1;
+                return null;
+              case 'launchAppByPackage':
+              case 'moveTaskToBack':
+                return false;
+              default:
+                return null;
+            }
+          });
+
+      Future<void> pumpHost() async {
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: _LockedQuizHost(packageName: fullSetPackageName),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> openLockedQuiz() async {
+        await tester.tap(
+          find.byKey(const ValueKey<String>('open-locked-quiz')),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await pumpHost();
+      await openLockedQuiz();
+
+      final firstTrueButton = find.widgetWithText(FilledButton, 'True').first;
+      await tester.ensureVisible(firstTrueButton);
+      await tester.tap(firstTrueButton);
+      await tester.pump();
+      await tester.pumpAndSettle();
+
+      expect(temporaryUnlockCalls, 1);
+
+      await openLockedQuiz();
+
+      final secondFalseButton = find
+          .widgetWithText(FilledButton, 'False')
+          .first;
+      await tester.ensureVisible(secondFalseButton);
+      await tester.tap(secondFalseButton);
+      await tester.pump();
+      await tester.pumpAndSettle();
+
+      expect(find.text('Quiz set completed'), findsOneWidget);
+      expect(
+        find.widgetWithText(FilledButton, 'Retry Wrong Answers'),
+        findsOneWidget,
+      );
+
+      await tester.tap(
+        find.widgetWithText(FilledButton, 'Retry Wrong Answers'),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Question 1/1'), findsOneWidget);
+      expect(find.textContaining('Statement 2'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+
+      await pumpHost();
+      await openLockedQuiz();
+
+      expect(find.textContaining('Question 1/1'), findsOneWidget);
+      expect(find.textContaining('Statement 2'), findsOneWidget);
+
+      final retryTrueButton = find.widgetWithText(FilledButton, 'True').first;
+      await tester.ensureVisible(retryTrueButton);
+      await tester.tap(retryTrueButton);
+      await tester.pump();
+      await tester.pumpAndSettle();
+
+      expect(find.text('Quiz set completed'), findsNothing);
+      expect(temporaryUnlockCalls, 2);
+      expect(find.textContaining('Last result: true'), findsOneWidget);
+
+      await tester.pump(const Duration(milliseconds: 3000));
+      await tester.pumpAndSettle();
+
+      await SyncQueueService.instance.clearQueueForTesting();
+    },
+  );
+
+  testWidgets(
     'final score Close action still works when Retry Wrong Answers is available',
     (tester) async {
       tester.view.physicalSize = const Size(1080, 2200);
@@ -701,6 +825,19 @@ void main() {
       expect(beforeRequest.requestedNewQuizItems, isFalse);
 
       await tester.tap(find.widgetWithText(FilledButton, 'Get New Quiz Items'));
+      await tester.pumpAndSettle();
+      final trueFalseChoice = find.byWidgetPredicate(
+        (widget) =>
+            widget is ChoiceChip &&
+            widget.label is Text &&
+            (((widget.label as Text).data ?? '').contains('True/False')),
+      );
+      expect(trueFalseChoice, findsOneWidget);
+      await tester.tap(trueFalseChoice);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Continue'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Add Quiz Items'));
       await tester.pumpAndSettle();
 
       expect(find.textContaining('Question 1/'), findsOneWidget);
@@ -912,18 +1049,63 @@ void main() {
       await openLockedQuiz();
 
       expect(find.text('Current Quiz Types Exhausted'), findsOneWidget);
-      expect(find.text('Get New Quiz Items'), findsNothing);
+      expect(find.text('Get New Quiz Items'), findsOneWidget);
       expect(find.text('Add Other Quiz Types'), findsOneWidget);
       expect(find.text('Reset Progress'), findsOneWidget);
 
-      await tester.tap(
-        find.widgetWithText(FilledButton, 'Add Other Quiz Types'),
-      );
+      tester.view.physicalSize = const Size(390, 780);
       await tester.pumpAndSettle();
+      await expectNoOverflow(tester);
 
-      expect(find.text('Add Selected Types'), findsOneWidget);
-      await tester.tap(find.widgetWithText(FilledButton, 'Add Selected Types'));
+      final addOtherButton = find.widgetWithText(
+        FilledButton,
+        'Add Other Quiz Types',
+      );
+      await tester.scrollUntilVisible(
+        addOtherButton,
+        120,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.ensureVisible(addOtherButton);
       await tester.pumpAndSettle();
+      await tester.tap(addOtherButton);
+      await tester.pumpAndSettle();
+      await expectNoOverflow(tester);
+
+      final chips = tester.widgetList<ChoiceChip>(find.byType(ChoiceChip));
+      expect(chips, isNotEmpty);
+      expect(chips.every((chip) => chip.selected == false), isTrue);
+
+      final continueButtonFinder = find.widgetWithText(
+        FilledButton,
+        'Continue',
+      );
+      expect(continueButtonFinder, findsOneWidget);
+      expect(
+        tester.widget<FilledButton>(continueButtonFinder).onPressed,
+        isNull,
+      );
+
+      final identificationChipFinder = find.byWidgetPredicate(
+        (widget) =>
+            widget is ChoiceChip &&
+            widget.label is Text &&
+            (((widget.label as Text).data ?? '').contains('Identification (')),
+      );
+      expect(identificationChipFinder, findsOneWidget);
+      await tester.ensureVisible(identificationChipFinder);
+      await tester.tap(identificationChipFinder);
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<FilledButton>(continueButtonFinder).onPressed,
+        isNotNull,
+      );
+
+      await tester.tap(continueButtonFinder);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Add Quiz Items'));
+      await tester.pumpAndSettle();
+      await expectNoOverflow(tester);
 
       expect(find.textContaining('Identification 1'), findsOneWidget);
       expect(find.textContaining('Question 1/'), findsOneWidget);

@@ -5,7 +5,7 @@ class AppFeatureConfig {
   static const int maxQuizSourceTextChars = 160000;
   static const int maxQuizQuestionGenerationCount = 40;
   static const int maxNativeMethodPathChars = 4096;
-  static const String playStorePackageId = 'com.lockin.app';
+  static const String playStorePackageId = 'com.lockin.study';
   static const String playStoreUrl =
       'https://play.google.com/store/apps/details?id=$playStorePackageId';
   static const bool aiIntegrationUnlocked = bool.fromEnvironment(

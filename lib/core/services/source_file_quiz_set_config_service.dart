@@ -92,8 +92,9 @@ class SourceFileQuizSetValidationResult {
 
 class SourceFileQuizSetConfigService {
   static const String _keyPrefix = 'source_file_quiz_set_config_v1_';
+  static const String _manualOverrideKeyPrefix =
+      'source_file_quiz_set_manual_override_v1_';
   static const int _defaultCountPerType = 3;
-  static const int _maximumCountPerType = 25;
 
   const SourceFileQuizSetConfigService();
 
@@ -151,6 +152,20 @@ class SourceFileQuizSetConfigService {
   Future<void> removeForFile(StudyFileModel file) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_keyForFile(file));
+    await prefs.remove(_manualOverrideKeyForFile(file));
+  }
+
+  Future<bool> hasManualQuestionOverrides(StudyFileModel file) async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_manualOverrideKeyForFile(file)) ?? false;
+  }
+
+  Future<void> setManualQuestionOverrides(
+    StudyFileModel file, {
+    required bool value,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_manualOverrideKeyForFile(file), value);
   }
 
   SourceFileQuizSetConfig resolveForFile({
@@ -217,14 +232,14 @@ class SourceFileQuizSetConfigService {
     for (final type in quizTypes) {
       final rawCount = rawCounts[type];
       if (rawCount != null && rawCount > 0) {
-        normalized[type] = rawCount.clamp(1, _maximumCountPerType);
+        normalized[type] = rawCount;
         continue;
       }
       final existingCount = questions
           .where((question) => inferQuizType(question) == type)
           .length;
       normalized[type] = existingCount > 0
-          ? existingCount.clamp(1, _maximumCountPerType)
+          ? existingCount
           : _defaultCountPerType;
     }
     return normalized;
@@ -279,6 +294,14 @@ class SourceFileQuizSetConfigService {
       return '$_keyPrefix$fileId';
     }
     return '$_keyPrefix${file.fileName.trim().toLowerCase()}';
+  }
+
+  String _manualOverrideKeyForFile(StudyFileModel file) {
+    final fileId = file.id;
+    if (fileId != null) {
+      return '$_manualOverrideKeyPrefix$fileId';
+    }
+    return '$_manualOverrideKeyPrefix${file.fileName.trim().toLowerCase()}';
   }
 
   static String _normalizeDifficulty(String difficulty) {

@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 
+import 'admob_runtime_diagnostics_service.dart';
 import 'billing_service.dart';
 import 'monetization_runtime_config_service.dart';
 
@@ -13,22 +15,26 @@ class BannerAdService {
       'ca-app-pub-3940256099942544/6300978111';
 
   static bool _initialized = false;
-  static bool _initializing = false;
+  static Future<void>? _initializationFuture;
   static bool? _debugAndroidPlatformOverride;
   static bool _debugSkipSdkInitialization = false;
 
+  static void _log(String message) {
+    if (!kDebugMode) {
+      return;
+    }
+    debugPrint('BannerAdService: $message');
+  }
+
   static bool get _testingOverridesEnabled => !kReleaseMode;
-  static bool get _isAndroidPlatform =>
-      _testingOverridesEnabled
+  static bool get _isAndroidPlatform => _testingOverridesEnabled
       ? (_debugAndroidPlatformOverride ?? Platform.isAndroid)
       : Platform.isAndroid;
 
   static String get _androidBannerAdUnitId =>
       MonetizationRuntimeConfigService.instance.config.bannerAdUnitId;
 
-    static String get bannerAdUnitId => kDebugMode
-      ? _googleTestAndroidBannerAdUnitId
-      : _androidBannerAdUnitId;
+  static String get bannerAdUnitId => _androidBannerAdUnitId;
 
   static bool get _hasConfiguredBannerAdUnit =>
       _androidBannerAdUnitId.trim().isNotEmpty &&
@@ -39,24 +45,55 @@ class BannerAdService {
 
   static Future<void> initialize() async {
     await MonetizationRuntimeConfigService.instance.ensureLoaded();
-    if (_initialized ||
-        _initializing ||
-        !_isAndroidPlatform ||
-        _isProductionAdConfigMissing) {
+    if (_initialized || !_isAndroidPlatform || _isProductionAdConfigMissing) {
       return;
     }
 
     if (_testingOverridesEnabled && _debugSkipSdkInitialization) {
       _initialized = true;
+      AdMobRuntimeDiagnosticsService.instance.logAdUnitSelection(
+        format: 'banner',
+        adUnitId: bannerAdUnitId,
+      );
+      _log('SDK initialize skipped by test override.');
       return;
     }
 
-    _initializing = true;
+    if (_initializationFuture != null) {
+      _log('Awaiting in-flight MobileAds initialization.');
+      await _initializationFuture;
+      await AdMobRuntimeDiagnosticsService.instance
+          .ensureReleaseSafeRequestConfiguration(caller: 'banner');
+      AdMobRuntimeDiagnosticsService.instance.logAdUnitSelection(
+        format: 'banner',
+        adUnitId: bannerAdUnitId,
+      );
+      return;
+    }
+
+    _log('Starting MobileAds initialization.');
+    _initializationFuture = _initializeSdk();
+    try {
+      await _initializationFuture;
+      await AdMobRuntimeDiagnosticsService.instance
+          .ensureReleaseSafeRequestConfiguration(caller: 'banner');
+      AdMobRuntimeDiagnosticsService.instance.logAdUnitSelection(
+        format: 'banner',
+        adUnitId: bannerAdUnitId,
+      );
+    } finally {
+      _initializationFuture = null;
+    }
+  }
+
+  static Future<void> _initializeSdk() async {
     try {
       await MobileAds.instance.initialize();
       _initialized = true;
-    } finally {
-      _initializing = false;
+      _log('MobileAds initialization completed.');
+    } catch (error) {
+      _log('MobileAds initialization failed: $error');
+      rethrow;
     }
   }
 
@@ -102,7 +139,7 @@ class BannerAdService {
       return;
     }
     _initialized = false;
-    _initializing = false;
+    _initializationFuture = null;
     _debugAndroidPlatformOverride = null;
     _debugSkipSdkInitialization = false;
     MonetizationRuntimeConfigService.instance.debugReset();

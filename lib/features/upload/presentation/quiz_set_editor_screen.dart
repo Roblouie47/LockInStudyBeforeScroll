@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
@@ -27,6 +28,24 @@ class _PreparedQuizSetDraft {
 
   final StudyFileModel updatedFile;
   final SourceFileQuizSetConfig config;
+}
+
+enum _UnsavedQuizSetExitAction { discard, saveAndRegenerate }
+
+class _QuizSetEditorSavedSnapshot {
+  const _QuizSetEditorSavedSnapshot({
+    required this.file,
+    required this.comparisonConfig,
+    required this.persistedConfig,
+    required this.hasManualQuestionOverrides,
+    required this.questions,
+  });
+
+  final StudyFileModel file;
+  final SourceFileQuizSetConfig comparisonConfig;
+  final SourceFileQuizSetConfig? persistedConfig;
+  final bool hasManualQuestionOverrides;
+  final List<QuestionModel> questions;
 }
 
 class QuizSetEditorScreen extends StatefulWidget {
@@ -65,10 +84,14 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
   final TextEditingController _searchController = TextEditingController();
 
   bool _loading = true;
+  bool _saveAndRegenerateInProgress = false;
+  bool _allowImmediatePop = false;
+  bool _dirtyHint = false;
   bool _savingSet = false;
   bool _regeneratingSet = false;
   bool _didChange = false;
   bool _configLoaded = false;
+  bool _hasManualQuestionOverrides = false;
   bool _showValidationErrors = false;
   bool _quizTypeSelectionTouched = false;
 
@@ -80,6 +103,7 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
   String _difficulty = 'medium';
   Set<QuizType> _enabledQuizTypes = <QuizType>{};
   Map<QuizType, int> _questionCountByType = <QuizType, int>{};
+  _QuizSetEditorSavedSnapshot? _lastSavedSnapshot;
 
   @override
   void initState() {
@@ -109,8 +133,12 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
       _currentFile.fileName,
     );
     SourceFileQuizSetConfig? storedConfig;
+    bool? storedManualOverrides;
     if (!_configLoaded) {
       storedConfig = await _configService.loadForFile(_currentFile);
+      storedManualOverrides = await _configService.hasManualQuestionOverrides(
+        _currentFile,
+      );
     }
     if (!mounted) {
       return;
@@ -129,8 +157,21 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
         _applyStoredConfig(resolvedConfig);
         _configLoaded = true;
       }
+      if (storedManualOverrides != null) {
+        _hasManualQuestionOverrides = storedManualOverrides;
+      }
       _loading = false;
     });
+    if (_lastSavedSnapshot == null) {
+      _captureSavedSnapshot(
+        comparisonConfig:
+            resolvedConfig ?? _currentQuizSetConfig(forPersistence: true),
+        persistedConfig: storedConfig,
+        hasManualQuestionOverrides:
+            storedManualOverrides ?? _hasManualQuestionOverrides,
+        questions: rows,
+      );
+    }
   }
 
   void _applyStoredConfig(SourceFileQuizSetConfig config) {
@@ -138,6 +179,172 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
     _enabledQuizTypes = Set<QuizType>.from(config.quizTypes);
     _questionCountByType = Map<QuizType, int>.from(config.questionCountByType);
     _quizTypeSelectionTouched = false;
+  }
+
+  String _normalizedFileType(String value) {
+    final trimmed = value.trim();
+    return trimmed.isEmpty ? 'text' : trimmed;
+  }
+
+  StudyFileModel _pendingFileFromControllers() {
+    return StudyFileModel(
+      id: _currentFile.id,
+      fileName: _fileNameController.text.trim(),
+      fileType: _normalizedFileType(_fileTypeController.text),
+      extractedText: _extractedTextController.text.trim(),
+      createdAt: _currentFile.createdAt,
+      extractedImages: _currentFile.extractedImages,
+    );
+  }
+
+  Object? _canonicalJsonValue(Object? value) {
+    if (value is Map) {
+      final sortedKeys = value.keys.map((key) => '$key').toList(growable: false)
+        ..sort();
+      return <String, Object?>{
+        for (final key in sortedKeys)
+          key: _canonicalJsonValue(value[key] ?? value['$key']),
+      };
+    }
+    if (value is List) {
+      return value.map(_canonicalJsonValue).toList(growable: false);
+    }
+    return value;
+  }
+
+  String _questionSnapshotKey(QuestionModel question) {
+    return jsonEncode(<String, Object?>{
+      'note_id': question.noteId,
+      'question': question.question.trim(),
+      'options': question.options.map((option) => option.trim()).toList(),
+      'correct_index': question.correctIndex,
+      'difficulty': question.difficulty.trim().toLowerCase(),
+      'source_file': (question.sourceFile ?? '').trim(),
+      'question_type': question.questionTypeId ?? inferQuizType(question).id,
+      'answer_payload': _canonicalJsonValue(question.answerPayload),
+      'trace_payload': _canonicalJsonValue(question.traceability?.toMap()),
+    });
+  }
+
+  List<String> _questionSnapshotKeys(Iterable<QuestionModel> questions) {
+    final keys = questions.map(_questionSnapshotKey).toList(growable: false)
+      ..sort();
+    return keys;
+  }
+
+  bool _configsEqual(
+    SourceFileQuizSetConfig left,
+    SourceFileQuizSetConfig right,
+  ) {
+    if (left.difficulty != right.difficulty) {
+      return false;
+    }
+
+    final leftTypes =
+        left.quizTypes.map((type) => type.id).toList(growable: false)..sort();
+    final rightTypes =
+        right.quizTypes.map((type) => type.id).toList(growable: false)..sort();
+    if (leftTypes.length != rightTypes.length) {
+      return false;
+    }
+    for (var i = 0; i < leftTypes.length; i++) {
+      if (leftTypes[i] != rightTypes[i]) {
+        return false;
+      }
+    }
+
+    final allTypes = <QuizType>{
+      ...left.questionCountByType.keys,
+      ...right.questionCountByType.keys,
+    };
+    for (final type in allTypes) {
+      if ((left.questionCountByType[type] ?? 0) !=
+          (right.questionCountByType[type] ?? 0)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool _savedSnapshotMatchesCurrent(_QuizSetEditorSavedSnapshot snapshot) {
+    final pendingFile = _pendingFileFromControllers();
+    if (snapshot.file.fileName.trim() != pendingFile.fileName ||
+        _normalizedFileType(snapshot.file.fileType) != pendingFile.fileType ||
+        snapshot.file.extractedText.trim() != pendingFile.extractedText) {
+      return false;
+    }
+    if (!_configsEqual(
+      snapshot.comparisonConfig,
+      _currentQuizSetConfig(forPersistence: true),
+    )) {
+      return false;
+    }
+    final savedKeys = _questionSnapshotKeys(snapshot.questions);
+    final currentKeys = _questionSnapshotKeys(_questions);
+    if (savedKeys.length != currentKeys.length) {
+      return false;
+    }
+    for (var i = 0; i < savedKeys.length; i++) {
+      if (savedKeys[i] != currentKeys[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool get _hasUnsavedChanges {
+    final snapshot = _lastSavedSnapshot;
+    if (_loading || !_dirtyHint || snapshot == null) {
+      return false;
+    }
+    return !_savedSnapshotMatchesCurrent(snapshot);
+  }
+
+  bool get _saveAndRegenerateBusy =>
+      _saveAndRegenerateInProgress || _savingSet || _regeneratingSet;
+
+  bool get _canSaveAndRegenerate =>
+      _hasUnsavedChanges && !_saveAndRegenerateBusy;
+
+  void _captureSavedSnapshot({
+    required SourceFileQuizSetConfig comparisonConfig,
+    required SourceFileQuizSetConfig? persistedConfig,
+    required bool hasManualQuestionOverrides,
+    required List<QuestionModel> questions,
+  }) {
+    _lastSavedSnapshot = _QuizSetEditorSavedSnapshot(
+      file: _currentFile,
+      comparisonConfig: SourceFileQuizSetConfig(
+        difficulty: comparisonConfig.difficulty,
+        quizTypes: Set<QuizType>.from(comparisonConfig.quizTypes),
+        questionCountByType: Map<QuizType, int>.from(
+          comparisonConfig.questionCountByType,
+        ),
+      ),
+      persistedConfig: persistedConfig == null
+          ? null
+          : SourceFileQuizSetConfig(
+              difficulty: persistedConfig.difficulty,
+              quizTypes: Set<QuizType>.from(persistedConfig.quizTypes),
+              questionCountByType: Map<QuizType, int>.from(
+                persistedConfig.questionCountByType,
+              ),
+            ),
+      hasManualQuestionOverrides: hasManualQuestionOverrides,
+      questions: List<QuestionModel>.from(questions),
+    );
+    _dirtyHint = false;
+  }
+
+  void _markDirty() {
+    if (_dirtyHint) {
+      return;
+    }
+    if (mounted) {
+      setState(() => _dirtyHint = true);
+    } else {
+      _dirtyHint = true;
+    }
   }
 
   Set<QuizType> _effectiveQuizTypesForPersistence() {
@@ -171,8 +378,423 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
     );
   }
 
+  SourceFileQuizSetConfig _canonicalQuestionBackedConfig() {
+    final currentCounts = _questionTypeCounts;
+    return SourceFileQuizSetConfig(
+      difficulty: _difficulty,
+      quizTypes: currentCounts.keys.toSet(),
+      questionCountByType: currentCounts,
+    );
+  }
+
+  Future<void> _persistQuestionSetAsCanonicalSource() async {
+    final canonicalConfig = _canonicalQuestionBackedConfig();
+    if (mounted) {
+      setState(() {
+        _enabledQuizTypes = Set<QuizType>.from(canonicalConfig.quizTypes);
+        _questionCountByType = Map<QuizType, int>.from(
+          canonicalConfig.questionCountByType,
+        );
+        _quizTypeSelectionTouched = true;
+        _hasManualQuestionOverrides = true;
+      });
+    } else {
+      _enabledQuizTypes = Set<QuizType>.from(canonicalConfig.quizTypes);
+      _questionCountByType = Map<QuizType, int>.from(
+        canonicalConfig.questionCountByType,
+      );
+      _quizTypeSelectionTouched = true;
+      _hasManualQuestionOverrides = true;
+    }
+    await _configService.saveForFile(_currentFile, canonicalConfig);
+    await _configService.setManualQuestionOverrides(_currentFile, value: true);
+  }
+
+  QuestionModel _questionForPersistence(
+    QuestionModel question, {
+    int? id,
+    String? sourceFile,
+  }) {
+    return QuestionModel(
+      id: id,
+      noteId: question.noteId,
+      question: question.question,
+      options: List<String>.from(question.options),
+      correctIndex: question.correctIndex,
+      difficulty: question.difficulty,
+      sourceFile: sourceFile ?? question.sourceFile,
+      traceability: question.traceability,
+      questionTypeId: question.questionTypeId,
+      answerPayload: question.answerPayload == null
+          ? null
+          : Map<String, Object?>.from(question.answerPayload!),
+    );
+  }
+
+  Future<bool> _restoreLastSavedSnapshot() async {
+    final snapshot = _lastSavedSnapshot;
+    if (snapshot == null) {
+      return true;
+    }
+
+    try {
+      final currentFileId = _currentFile.id ?? snapshot.file.id;
+      if (currentFileId != null) {
+        final restored = await _db.updateStudyFileQuizSet(
+          id: currentFileId,
+          oldFileName: _currentFile.fileName,
+          fileName: snapshot.file.fileName,
+          fileType: snapshot.file.fileType,
+          extractedText: snapshot.file.extractedText,
+        );
+        if (!restored) {
+          _showEditorMessage(
+            "We couldn't discard these quiz set changes right now. Please try again.",
+            isError: true,
+          );
+          return false;
+        }
+      }
+
+      final sourceFile = snapshot.file.fileName;
+      final currentQuestions = await _db.getQuestionsBySourceFile(sourceFile);
+      final currentById = <int, QuestionModel>{
+        for (final question in currentQuestions)
+          if (question.id != null) question.id!: question,
+      };
+      final savedById = <int, QuestionModel>{
+        for (final question in snapshot.questions)
+          if (question.id != null) question.id!: question,
+      };
+
+      for (final entry in currentById.entries) {
+        if (savedById.containsKey(entry.key)) {
+          continue;
+        }
+        final deleted = await _db.deleteQuestionById(
+          entry.key,
+          sourceFile: sourceFile,
+        );
+        if (!deleted) {
+          _showEditorMessage(
+            "We couldn't discard these quiz set changes right now. Please try again.",
+            isError: true,
+          );
+          return false;
+        }
+      }
+
+      for (final question in snapshot.questions) {
+        final id = question.id;
+        if (id != null && currentById.containsKey(id)) {
+          final restoredQuestion = _questionForPersistence(
+            question,
+            id: id,
+            sourceFile: sourceFile,
+          );
+          if (_questionSnapshotKey(currentById[id]!) ==
+              _questionSnapshotKey(restoredQuestion)) {
+            continue;
+          }
+          final updated = await _db.updateQuestion(restoredQuestion);
+          if (!updated) {
+            _showEditorMessage(
+              "We couldn't discard these quiz set changes right now. Please try again.",
+              isError: true,
+            );
+            return false;
+          }
+          continue;
+        }
+
+        await _db.insertQuestions([
+          _questionForPersistence(question, sourceFile: sourceFile),
+        ]);
+      }
+
+      if (snapshot.persistedConfig != null) {
+        await _configService.saveForFile(
+          snapshot.file,
+          snapshot.persistedConfig!,
+        );
+      } else {
+        await _configService.removeForFile(snapshot.file);
+      }
+      await _configService.setManualQuestionOverrides(
+        snapshot.file,
+        value: snapshot.hasManualQuestionOverrides,
+      );
+
+      if (!mounted) {
+        return true;
+      }
+
+      setState(() {
+        _currentFile = snapshot.file;
+        _fileNameController.text = snapshot.file.fileName;
+        _fileTypeController.text = snapshot.file.fileType;
+        _extractedTextController.text = snapshot.file.extractedText;
+        _questions = List<QuestionModel>.from(snapshot.questions);
+        _applyStoredConfig(snapshot.comparisonConfig);
+        _hasManualQuestionOverrides = snapshot.hasManualQuestionOverrides;
+        _dirtyHint = false;
+        _showValidationErrors = false;
+      });
+      return true;
+    } catch (error, stackTrace) {
+      await _logUnexpectedEditorFailure(
+        stage: 'discard_quiz_set_changes',
+        error: error,
+        stackTrace: stackTrace,
+      );
+      if (mounted) {
+        _showEditorMessage(
+          "We couldn't discard these quiz set changes right now. Please try again.",
+          isError: true,
+        );
+      }
+      return false;
+    }
+  }
+
+  Future<_UnsavedQuizSetExitAction?> _showUnsavedChangesDialog() {
+    return showDialog<_UnsavedQuizSetExitAction>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: const Text('Unsaved changes'),
+          content: const Text(
+            'Do you want to discard these changes or save and regenerate this quiz set first?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(
+                dialogContext,
+              ).pop(_UnsavedQuizSetExitAction.discard),
+              child: const Text('Discard'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(
+                dialogContext,
+              ).pop(_UnsavedQuizSetExitAction.saveAndRegenerate),
+              child: const Text('Save and Regenerate'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Future<bool> _resolveExitRequest() async {
+    if (_saveAndRegenerateBusy) {
+      return false;
+    }
+    if (!_hasUnsavedChanges) {
+      return true;
+    }
+
+    final action = await _showUnsavedChangesDialog();
+    switch (action) {
+      case _UnsavedQuizSetExitAction.discard:
+        return _restoreLastSavedSnapshot();
+      case _UnsavedQuizSetExitAction.saveAndRegenerate:
+        return _regenerateQuizSet();
+      case null:
+        return false;
+    }
+  }
+
+  Future<void> _handleBackButtonPressed() async {
+    final shouldPop = await _resolveExitRequest();
+    if (!shouldPop || !mounted) {
+      return;
+    }
+    await _popEditor();
+  }
+
+  Future<void> _popEditor() async {
+    if (!mounted) {
+      return;
+    }
+    setState(() => _allowImmediatePop = true);
+    await WidgetsBinding.instance.endOfFrame;
+    if (mounted) {
+      Navigator.of(context).pop(_didChange);
+    }
+  }
+
+  String _normalizedQuestionToken(String value) {
+    return value
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
+  String _questionCorrectAnswer(QuestionModel question) {
+    if (question.correctIndex >= 0 &&
+        question.correctIndex < question.options.length) {
+      return question.options[question.correctIndex];
+    }
+    return '';
+  }
+
+  String _questionContentIdentity(QuestionModel question) {
+    final type = inferQuizType(question);
+    final base = <String>[
+      type.id,
+      _normalizedQuestionToken(question.question),
+      _normalizedQuestionToken(_questionCorrectAnswer(question)),
+      ...question.options.map(_normalizedQuestionToken),
+    ];
+    if (type == QuizType.matching) {
+      base.addAll(
+        question.matchingPairs.map(
+          (pair) =>
+              '${_normalizedQuestionToken(pair['left'] ?? '')}=>${_normalizedQuestionToken(pair['right'] ?? '')}',
+        ),
+      );
+    }
+    if (type == QuizType.multipleResponse) {
+      base.add(question.correctIndices.join(','));
+    }
+    if (type == QuizType.flashcard) {
+      base
+        ..add(_normalizedQuestionToken(question.flashcardFront ?? ''))
+        ..add(_normalizedQuestionToken(question.flashcardBack ?? ''));
+    }
+    if (type == QuizType.fillInTheBlanks) {
+      final acceptableAnswers = question.acceptableAnswers..sort();
+      base.addAll(acceptableAnswers.map(_normalizedQuestionToken));
+    }
+    if (type == QuizType.evaluation) {
+      base.add(
+        _normalizedQuestionToken(question.evaluationReferenceAnswer ?? ''),
+      );
+    }
+    return base.join('|');
+  }
+
+  Set<String> _questionDedupKeys(QuestionModel question) {
+    final keys = <String>{};
+    final typeId = inferQuizType(question).id;
+    final trace = question.traceability;
+    final metadata = trace?.metadata ?? const <String, Object?>{};
+    final stableIds = <String>{
+      '${metadata['canonical_entry_id'] ?? ''}',
+      '${metadata['record_id'] ?? ''}',
+      '${metadata['source_record_id'] ?? ''}',
+      '${metadata['parsed_item_id'] ?? ''}',
+      '${metadata['source_item_id'] ?? ''}',
+      '${trace?.parsedItemId ?? ''}',
+    };
+    for (final value in stableIds) {
+      final normalized = _normalizedQuestionToken(value);
+      if (normalized.isNotEmpty) {
+        keys.add('$typeId|trace|$normalized');
+      }
+    }
+    final contentIdentity = _questionContentIdentity(question);
+    if (contentIdentity.isNotEmpty) {
+      keys.add('$typeId|content|$contentIdentity');
+    }
+    return keys;
+  }
+
+  Future<void> _reconcileManualQuestionOverridesAfterRegenerate({
+    required _PreparedQuizSetDraft draft,
+    required List<QuestionModel> preservedQuestions,
+  }) async {
+    final selectedTypes = Set<QuizType>.from(draft.config.quizTypes);
+    final targetCounts =
+        Map<QuizType, int>.from(draft.config.questionCountByType)..removeWhere(
+          (type, count) => !selectedTypes.contains(type) || count <= 0,
+        );
+    final preservedIds = preservedQuestions
+        .map((question) => question.id)
+        .whereType<int>()
+        .toSet();
+    final allQuestions = await _db.getQuestionsBySourceFile(
+      draft.updatedFile.fileName,
+    );
+    final generatedQuestions = allQuestions
+        .where((question) => !preservedIds.contains(question.id))
+        .toList(growable: false);
+    final keptIds = <int>{};
+    final seenGeneratedKeys = <String>{};
+
+    void rememberQuestion(QuestionModel question) {
+      final id = question.id;
+      if (id != null) {
+        keptIds.add(id);
+      }
+      seenGeneratedKeys.addAll(_questionDedupKeys(question));
+    }
+
+    bool canKeepGeneratedQuestion(QuestionModel question) {
+      final keys = _questionDedupKeys(question);
+      return keys.isEmpty || !keys.any(seenGeneratedKeys.contains);
+    }
+
+    final orderedTypes = <QuizType>[
+      ...studyQuizTypes().where(selectedTypes.contains),
+      ...selectedTypes.where((type) => !studyQuizTypes().contains(type)),
+    ];
+
+    for (final type in orderedTypes) {
+      final targetCount = targetCounts[type] ?? 0;
+      if (targetCount <= 0) {
+        continue;
+      }
+
+      var keptForType = 0;
+      final preservedForType = preservedQuestions
+          .where((question) => inferQuizType(question) == type)
+          .toList(growable: false);
+      for (final question in preservedForType) {
+        if (keptForType >= targetCount) {
+          break;
+        }
+        rememberQuestion(question);
+        keptForType++;
+      }
+
+      if (keptForType >= targetCount) {
+        continue;
+      }
+
+      final generatedForType = generatedQuestions
+          .where((question) => inferQuizType(question) == type)
+          .toList(growable: false);
+      for (final question in generatedForType) {
+        if (keptForType >= targetCount) {
+          break;
+        }
+        if (!canKeepGeneratedQuestion(question)) {
+          continue;
+        }
+        rememberQuestion(question);
+        keptForType++;
+      }
+    }
+
+    for (final question in allQuestions) {
+      final id = question.id;
+      if (id == null || keptIds.contains(id)) {
+        continue;
+      }
+      await _db.deleteQuestionById(id, sourceFile: draft.updatedFile.fileName);
+    }
+  }
+
   void _toggleQuizType(QuizType type, bool enabled) {
     setState(() {
+      _dirtyHint = true;
       _quizTypeSelectionTouched = true;
       if (enabled) {
         _enabledQuizTypes.add(type);
@@ -183,15 +805,6 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
         _enabledQuizTypes.remove(type);
         _questionCountByType.remove(type);
       }
-    });
-  }
-
-  void _updateQuestionCountForType(QuizType type, int delta) {
-    final currentCount = _questionCountByType[type] ?? 1;
-    final nextCount = (currentCount + delta).clamp(1, 25);
-    setState(() {
-      _quizTypeSelectionTouched = true;
-      _questionCountByType[type] = nextCount;
     });
   }
 
@@ -213,8 +826,12 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
     });
   }
 
-  Future<_PreparedQuizSetDraft?> _prepareQuizSetDraft() async {
-    if (_savingSet || _regeneratingSet) {
+  Future<_PreparedQuizSetDraft?> _prepareQuizSetDraft({
+    bool ignoreUnifiedFlowGuard = false,
+  }) async {
+    if (_savingSet ||
+        _regeneratingSet ||
+        (_saveAndRegenerateInProgress && !ignoreUnifiedFlowGuard)) {
       return null;
     }
 
@@ -229,11 +846,10 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
       return null;
     }
 
-    final nextFileName = _fileNameController.text.trim();
-    final nextFileType = _fileTypeController.text.trim().isEmpty
-        ? 'text'
-        : _fileTypeController.text.trim();
-    final nextExtractedText = _extractedTextController.text.trim();
+    final pendingFile = _pendingFileFromControllers();
+    final nextFileName = pendingFile.fileName;
+    final nextFileType = pendingFile.fileType;
+    final nextExtractedText = pendingFile.extractedText;
     final config = _currentQuizSetConfig(forPersistence: true);
     _syncRecoveredConfigIfNeeded(config);
 
@@ -356,7 +972,6 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
 
       setState(() {
         _currentFile = draft.updatedFile;
-        _didChange = true;
       });
       await AchievementService.instance.recordQuizSetEditedSaved();
       if (mounted) {
@@ -438,28 +1053,23 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
     return missing;
   }
 
-  Future<void> _regenerateQuizSet() async {
-    if (_regeneratingSet || _savingSet) {
-      return;
+  Future<bool> _regenerateQuizSet() async {
+    if (_saveAndRegenerateBusy || !_hasUnsavedChanges) {
+      return false;
     }
 
-    final draft = await _prepareQuizSetDraft();
-    if (draft == null) {
-      return;
+    if (mounted) {
+      setState(() => _saveAndRegenerateInProgress = true);
+    } else {
+      _saveAndRegenerateInProgress = true;
     }
-
-    final saved = await _persistQuizSetInfo(
-      showSuccessMessage: false,
-      preparedDraft: draft,
-      reloadQuestionsAfterSave: false,
-    );
-    if (!saved || !mounted) {
-      return;
-    }
-
-    setState(() => _regeneratingSet = true);
 
     try {
+      final draft = await _prepareQuizSetDraft(ignoreUnifiedFlowGuard: true);
+      if (draft == null) {
+        return false;
+      }
+
       final gateResult = widget.adGateOverride != null
           ? await widget.adGateOverride!(context, QuizAdAction.generateQuiz)
           : await QuizActionAdService.requireAccess(
@@ -468,8 +1078,27 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
             );
       if (!gateResult.granted) {
         _showEditorMessage(gateResult.message, isError: true);
-        return;
+        return false;
       }
+
+      final saved = await _persistQuizSetInfo(
+        showSuccessMessage: false,
+        preparedDraft: draft,
+        reloadQuestionsAfterSave: false,
+      );
+      if (!saved || !mounted) {
+        return false;
+      }
+
+      final preserveManualOverrides = _hasManualQuestionOverrides;
+      final preservedQuestions = preserveManualOverrides
+          ? await _db.getQuestionsBySourceFile(draft.updatedFile.fileName)
+          : const <QuestionModel>[];
+      if (!mounted) {
+        return false;
+      }
+
+      setState(() => _regeneratingSet = true);
 
       final preview = _previewGenerator.buildPreviewSync(
         noteText: draft.updatedFile.extractedText,
@@ -491,7 +1120,7 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
         quizTypes: draft.config.quizTypes,
         questionCountByType: draft.config.questionCountByType,
         preparedPreview: preview,
-        replaceExistingSourceQuestions: true,
+        replaceExistingSourceQuestions: !preserveManualOverrides,
       );
 
       if (widget.onRegenerateQuizSet != null) {
@@ -502,14 +1131,27 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
         );
       }
 
+      if (preserveManualOverrides) {
+        await _reconcileManualQuestionOverridesAfterRegenerate(
+          draft: draft,
+          preservedQuestions: preservedQuestions,
+        );
+      }
+
       final refreshHadError = await _runEditorFollowUpSteps(
         stagePrefix: 'regenerate_quiz_set',
         steps: {'reload_questions': _loadQuestions},
       );
       if (!mounted) {
-        return;
+        return false;
       }
 
+      _captureSavedSnapshot(
+        comparisonConfig: draft.config,
+        persistedConfig: draft.config,
+        hasManualQuestionOverrides: _hasManualQuestionOverrides,
+        questions: _questions,
+      );
       setState(() => _didChange = true);
       await AchievementService.instance.recordQuizSetRegenerated();
       if (mounted) {
@@ -526,11 +1168,13 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
             ? 'Quiz set regenerated. Reopen this screen if the latest questions are not visible yet.'
             : 'Quiz set updated and regenerated.',
       );
+      return true;
     } on StateError catch (error) {
       _showEditorMessage(
         QuizGenerationFeedbackService.messageForError(error),
         isError: true,
       );
+      return false;
     } catch (error, stackTrace) {
       await _logUnexpectedEditorFailure(
         stage: 'regenerate_quiz_set',
@@ -541,9 +1185,16 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
         QuizGenerationFeedbackService.messageForUnexpectedError(error),
         isError: true,
       );
+      return false;
     } finally {
       if (mounted) {
-        setState(() => _regeneratingSet = false);
+        setState(() {
+          _saveAndRegenerateInProgress = false;
+          _regeneratingSet = false;
+        });
+      } else {
+        _saveAndRegenerateInProgress = false;
+        _regeneratingSet = false;
       }
     }
   }
@@ -553,6 +1204,7 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
     required String label,
     required IconData icon,
     required VoidCallback? onPressed,
+    bool loading = false,
   }) {
     final theme = Theme.of(context);
     return SizedBox(
@@ -572,7 +1224,19 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(icon, size: 20),
+            if (loading)
+              SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2.2,
+                  valueColor: AlwaysStoppedAnimation<Color>(
+                    theme.colorScheme.onPrimary,
+                  ),
+                ),
+              )
+            else
+              Icon(icon, size: 20),
             const SizedBox(width: 8),
             Flexible(
               child: Text(
@@ -589,33 +1253,350 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
   }
 
   Widget _buildEditorActionButtons(BuildContext context) {
-    final disabled = _savingSet || _regeneratingSet;
+    final disabled = _saveAndRegenerateBusy;
+    final regenerateDisabled = !_canSaveAndRegenerate;
+    final addQuizButton = _buildEditorActionButton(
+      context: context,
+      onPressed: disabled ? null : _startAddQuizFlow,
+      icon: Icons.add_circle_outline_rounded,
+      label: 'Add Quiz',
+    );
     final regenerateButton = _buildEditorActionButton(
       context: context,
-      onPressed: disabled ? null : _regenerateQuizSet,
+      onPressed: regenerateDisabled ? null : _regenerateQuizSet,
       icon: Icons.refresh_rounded,
       label: _regeneratingSet
           ? 'Regenerating...'
-          : _savingSet
+          : _saveAndRegenerateBusy
           ? 'Saving changes...'
           : 'Save Changes and Regenerate',
+      loading: _saveAndRegenerateBusy,
     );
 
     return LayoutBuilder(
       builder: (context, constraints) {
         if (constraints.maxWidth < 560) {
-          return SizedBox(width: double.infinity, child: regenerateButton);
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              addQuizButton,
+              const SizedBox(height: 10),
+              regenerateButton,
+            ],
+          );
         }
 
         return Align(
           alignment: Alignment.centerRight,
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 440),
-            child: SizedBox(width: double.infinity, child: regenerateButton),
+            constraints: const BoxConstraints(maxWidth: 620),
+            child: Row(
+              children: [
+                Expanded(child: addQuizButton),
+                const SizedBox(width: 10),
+                Expanded(child: regenerateButton),
+              ],
+            ),
           ),
         );
       },
     );
+  }
+
+  Future<int?> _resolveQuizSetNoteId() async {
+    if (_questions.isNotEmpty && _questions.first.noteId > 0) {
+      return _questions.first.noteId;
+    }
+
+    final normalizedFileName = _currentFile.fileName.trim().toLowerCase();
+    final notes = await _db.getNotes();
+    if (notes.isNotEmpty) {
+      final matched = notes
+          .where((note) => note.id != null)
+          .firstWhere(
+            (note) => note.title.trim().toLowerCase() == normalizedFileName,
+            orElse: () => notes.first,
+          );
+      if (matched.id != null && matched.id! > 0) {
+        return matched.id;
+      }
+    }
+
+    final insertedId = await _db.insertNote(
+      NoteModel(
+        title: _currentFile.fileName,
+        content: _currentFile.extractedText,
+        sourceType: 'manual',
+        createdAt: DateTime.now(),
+      ),
+    );
+    return insertedId > 0 ? insertedId : null;
+  }
+
+  QuestionModel _buildQuestionTemplateForType({
+    required QuizType type,
+    required int noteId,
+  }) {
+    final sourceFile = _currentFile.fileName;
+
+    switch (type) {
+      case QuizType.trueFalse:
+        return QuestionModel(
+          noteId: noteId,
+          question: 'New true or false statement.',
+          options: const ['True', 'False'],
+          correctIndex: 0,
+          difficulty: _difficulty,
+          sourceFile: sourceFile,
+          questionTypeId: type.id,
+          answerPayload: const {'response_mode': 'true_false'},
+        );
+      case QuizType.identification:
+        return QuestionModel(
+          noteId: noteId,
+          question: 'Identify the correct term.',
+          options: const ['Term A', 'Term B', 'Term C', 'Term D'],
+          correctIndex: 0,
+          difficulty: _difficulty,
+          sourceFile: sourceFile,
+          questionTypeId: type.id,
+        );
+      case QuizType.multipleChoice:
+        return QuestionModel(
+          noteId: noteId,
+          question: 'New multiple choice question.',
+          options: const ['Option A', 'Option B', 'Option C', 'Option D'],
+          correctIndex: 0,
+          difficulty: _difficulty,
+          sourceFile: sourceFile,
+          questionTypeId: type.id,
+        );
+      case QuizType.fillInTheBlanks:
+        return QuestionModel(
+          noteId: noteId,
+          question: 'Fill in the blank: _____',
+          options: const ['Sample answer'],
+          correctIndex: 0,
+          difficulty: _difficulty,
+          sourceFile: sourceFile,
+          questionTypeId: type.id,
+          answerPayload: const {
+            'response_mode': 'typed_blank',
+            'acceptable_answers': ['Sample answer'],
+          },
+        );
+      case QuizType.flashcard:
+        const front = 'New concept';
+        const back = 'Definition for the new concept.';
+        return QuestionModel(
+          noteId: noteId,
+          question: 'Flashcard: $front',
+          options: _buildFlashcardSupportOptions(front, back),
+          correctIndex: 0,
+          difficulty: _difficulty,
+          sourceFile: sourceFile,
+          questionTypeId: type.id,
+          answerPayload: const {
+            'flashcard_front': front,
+            'flashcard_back': back,
+          },
+        );
+      case QuizType.matching:
+        final pairs = <Map<String, String>>[
+          {'left': 'Term 1', 'right': 'Definition 1'},
+          {'left': 'Term 2', 'right': 'Definition 2'},
+          {'left': 'Term 3', 'right': 'Definition 3'},
+        ];
+        return QuestionModel(
+          noteId: noteId,
+          question: 'Match each term with its definition.',
+          options: _matchingOptionsFromPairs(pairs),
+          correctIndex: 0,
+          difficulty: _difficulty,
+          sourceFile: sourceFile,
+          questionTypeId: type.id,
+          answerPayload: {
+            'matching_mode': 'pair_match',
+            'matching_pairs': pairs,
+            'left_items': pairs
+                .map((pair) => pair['left'])
+                .toList(growable: false),
+            'right_items': pairs
+                .map((pair) => pair['right'])
+                .toList(growable: false),
+          },
+        );
+      case QuizType.multipleResponse:
+        return QuestionModel(
+          noteId: noteId,
+          question: 'Select all correct statements.',
+          options: const [
+            'Statement A',
+            'Statement B',
+            'Statement C',
+            'Statement D',
+          ],
+          correctIndex: 0,
+          difficulty: _difficulty,
+          sourceFile: sourceFile,
+          questionTypeId: type.id,
+          answerPayload: const {
+            'correct_indices': [0, 1],
+          },
+        );
+      case QuizType.evaluation:
+        const reference = 'Sample reference answer.';
+        return QuestionModel(
+          noteId: noteId,
+          question: 'Explain the concept in your own words.',
+          options: const [reference],
+          correctIndex: 0,
+          difficulty: _difficulty,
+          sourceFile: sourceFile,
+          questionTypeId: type.id,
+          answerPayload: {
+            'response_mode': 'long_text',
+            'reference_answer': reference,
+            'expected_keywords': _keywordsFromReference(reference),
+          },
+        );
+    }
+  }
+
+  IconData _iconForQuizType(QuizType type) {
+    switch (type) {
+      case QuizType.trueFalse:
+        return Icons.toggle_on_rounded;
+      case QuizType.identification:
+        return Icons.badge_rounded;
+      case QuizType.multipleChoice:
+        return Icons.radio_button_checked_rounded;
+      case QuizType.fillInTheBlanks:
+        return Icons.edit_note_rounded;
+      case QuizType.matching:
+        return Icons.link_rounded;
+      case QuizType.flashcard:
+        return Icons.style_rounded;
+      case QuizType.evaluation:
+        return Icons.rate_review_rounded;
+      case QuizType.multipleResponse:
+        return Icons.checklist_rounded;
+    }
+  }
+
+  Future<QuizType?> _pickQuizTypeForAddQuiz() async {
+    return showDialog<QuizType>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: const Text('Add Quiz'),
+          content: SizedBox(
+            width: 360,
+            child: ListView(
+              shrinkWrap: true,
+              children: studyQuizTypes()
+                  .map(
+                    (type) => ListTile(
+                      leading: Icon(_iconForQuizType(type)),
+                      title: Text(type.label),
+                      onTap: () => Navigator.of(dialogContext).pop(type),
+                    ),
+                  )
+                  .toList(growable: false),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Cancel'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Future<void> _startAddQuizFlow() async {
+    final selectedType = await _pickQuizTypeForAddQuiz();
+    if (selectedType == null) {
+      return;
+    }
+
+    final noteId = await _resolveQuizSetNoteId();
+    if (noteId == null || noteId <= 0) {
+      _showEditorMessage(
+        'Unable to prepare a new quiz right now. Please try again.',
+        isError: true,
+      );
+      return;
+    }
+
+    final template = _buildQuestionTemplateForType(
+      type: selectedType,
+      noteId: noteId,
+    );
+    await _openEditQuestionDialog(template, isNew: true);
+  }
+
+  Future<void> _deleteQuizQuestion(QuestionModel question) async {
+    if (question.id == null) {
+      _showEditorMessage(
+        'This quiz could not be deleted because it has no saved id.',
+        isError: true,
+      );
+      return;
+    }
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: const Text('Delete Quiz'),
+          content: const Text('Delete this quiz from the current quiz set?'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Delete Quiz'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (confirmed != true) {
+      return;
+    }
+
+    try {
+      final deleted = await _db.deleteQuestionById(
+        question.id!,
+        sourceFile: _currentFile.fileName,
+      );
+      if (!deleted) {
+        _showEditorMessage(
+          'Unable to delete this quiz right now. Please try again.',
+          isError: true,
+        );
+        return;
+      }
+
+      if (!mounted) {
+        return;
+      }
+      await _loadQuestions();
+      await _persistQuestionSetAsCanonicalSource();
+      _markDirty();
+      _showEditorMessage('Quiz deleted from this set.');
+    } catch (_) {
+      _showEditorMessage(
+        'Unable to delete this quiz right now. Please try again.',
+        isError: true,
+      );
+    }
   }
 
   void _showEditorMessage(String message, {bool isError = false}) {
@@ -789,142 +1770,6 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
         .toList(growable: false);
   }
 
-  // ignore: unused_element
-  Widget _buildQuizTypeCountRow(BuildContext context, QuizType type) {
-    final theme = Theme.of(context);
-    final currentCount = _questionTypeCounts[type] ?? 0;
-    final targetCount = _questionCountByType[type] ?? 1;
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerLowest,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: theme.colorScheme.outlineVariant),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  type.label,
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Current: $currentCount • Target: $targetCount',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          IconButton(
-            tooltip: 'Decrease target count',
-            onPressed: () => _updateQuestionCountForType(type, -1),
-            icon: const Icon(Icons.remove_circle_outline_rounded),
-          ),
-          Text(
-            '$targetCount',
-            style: theme.textTheme.titleSmall?.copyWith(
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          IconButton(
-            tooltip: 'Increase target count',
-            onPressed: () => _updateQuestionCountForType(type, 1),
-            icon: const Icon(Icons.add_circle_outline_rounded),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildResponsiveQuizTypeCountRow(BuildContext context, QuizType type) {
-    final theme = Theme.of(context);
-    final currentCount = _questionTypeCounts[type] ?? 0;
-    final targetCount = _questionCountByType[type] ?? 1;
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerLowest,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: theme.colorScheme.outlineVariant),
-      ),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final compact = constraints.maxWidth < 430;
-          final controls = Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              IconButton(
-                tooltip: 'Decrease target count',
-                onPressed: () => _updateQuestionCountForType(type, -1),
-                icon: const Icon(Icons.remove_circle_outline_rounded),
-              ),
-              Text(
-                '$targetCount',
-                style: theme.textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              IconButton(
-                tooltip: 'Increase target count',
-                onPressed: () => _updateQuestionCountForType(type, 1),
-                icon: const Icon(Icons.add_circle_outline_rounded),
-              ),
-            ],
-          );
-          final details = Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                type.label,
-                style: theme.textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'Current: $currentCount • Target: $targetCount',
-                maxLines: compact ? 2 : 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ],
-          );
-
-          if (compact) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                details,
-                const SizedBox(height: 8),
-                Align(alignment: Alignment.centerLeft, child: controls),
-              ],
-            );
-          }
-
-          return Row(
-            children: [
-              Expanded(child: details),
-              const SizedBox(width: 8),
-              Flexible(child: controls),
-            ],
-          );
-        },
-      ),
-    );
-  }
-
   Widget _buildScoreSummaryCard(BuildContext context) {
     final theme = Theme.of(context);
     final scoredTypes = studyQuizTypes()
@@ -1007,7 +1852,10 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
     );
   }
 
-  Future<void> _openEditQuestionDialog(QuestionModel question) async {
+  Future<void> _openEditQuestionDialog(
+    QuestionModel question, {
+    bool isNew = false,
+  }) async {
     final quizType = inferQuizType(question);
     final questionController = TextEditingController(text: question.question);
     final optionAController = TextEditingController(text: question.options[0]);
@@ -1061,11 +1909,13 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
     var correctIndex = question.correctIndex.clamp(0, 3);
     final selectedMultipleResponseIndices = question.correctIndices.toSet();
     var dialogSaving = false;
+    var shouldRegenerateAfterSave = false;
 
     Future<void> save(
       StateSetter setDialogState,
-      BuildContext dialogContext,
-    ) async {
+      BuildContext dialogContext, {
+      required bool regenerateAfterSave,
+    }) async {
       if (dialogSaving) {
         return;
       }
@@ -1219,20 +2069,37 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
 
       bool updated = false;
       try {
-        updated = await _db.updateQuestion(
-          QuestionModel(
-            id: question.id,
-            noteId: question.noteId,
-            question: nextQuestion,
-            options: nextOptions,
-            correctIndex: nextCorrectIndex,
-            difficulty: question.difficulty,
-            sourceFile: _currentFile.fileName,
-            traceability: question.traceability,
-            questionTypeId: (question.questionTypeId ?? quizType.id),
-            answerPayload: nextAnswerPayload,
-          ),
+        final nextQuestionModel = QuestionModel(
+          id: isNew ? null : question.id,
+          noteId: question.noteId,
+          question: nextQuestion,
+          options: nextOptions,
+          correctIndex: nextCorrectIndex,
+          difficulty: question.difficulty,
+          sourceFile: _currentFile.fileName,
+          traceability: question.traceability,
+          questionTypeId: (question.questionTypeId ?? quizType.id),
+          answerPayload: nextAnswerPayload,
         );
+
+        final questionChanged =
+            isNew ||
+            question.id == null ||
+            _questionSnapshotKey(nextQuestionModel) !=
+                _questionSnapshotKey(question);
+        if (!questionChanged) {
+          if (dialogContext.mounted) {
+            Navigator.of(dialogContext).pop(false);
+          }
+          return;
+        }
+
+        if (isNew || question.id == null) {
+          await _db.insertQuestions([nextQuestionModel]);
+          updated = true;
+        } else {
+          updated = await _db.updateQuestion(nextQuestionModel);
+        }
       } catch (_) {
         if (dialogContext.mounted) {
           setDialogState(() => dialogSaving = false);
@@ -1259,6 +2126,7 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
         return;
       }
 
+      shouldRegenerateAfterSave = regenerateAfterSave;
       if (dialogContext.mounted) {
         Navigator.of(dialogContext).pop(true);
       }
@@ -1270,7 +2138,7 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
         return StatefulBuilder(
           builder: (context, setDialogState) {
             return AlertDialog(
-              title: const Text('Edit question'),
+              title: Text(isNew ? 'Add Quiz' : 'Edit question'),
               content: SingleChildScrollView(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -1535,7 +2403,11 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
                 FilledButton(
                   onPressed: dialogSaving
                       ? null
-                      : () => save(setDialogState, dialogContext),
+                      : () => save(
+                          setDialogState,
+                          dialogContext,
+                          regenerateAfterSave: false,
+                        ),
                   child: Text(dialogSaving ? 'Saving...' : 'Save'),
                 ),
               ],
@@ -1564,10 +2436,12 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
     }
 
     if (saved == true) {
-      if (mounted) {
-        setState(() => _didChange = true);
-      }
       await _loadQuestions();
+      await _persistQuestionSetAsCanonicalSource();
+      _markDirty();
+      if (shouldRegenerateAfterSave && mounted) {
+        await _regenerateQuizSet();
+      }
     }
   }
 
@@ -1576,360 +2450,384 @@ class _QuizSetEditorScreenState extends State<QuizSetEditorScreen> {
     final visibleQuestions = _visibleQuestions;
     final typeCounts = _questionTypeCounts;
 
-    return Scaffold(
-      appBar: AppBar(
-        leading: IconButton(
-          onPressed: () => Navigator.of(context).pop(_didChange),
-          icon: const Icon(Icons.arrow_back_rounded),
+    return PopScope<bool>(
+      canPop: _allowImmediatePop,
+      onPopInvokedWithResult: (didPop, result) async {
+        if (didPop) {
+          return;
+        }
+        if (_allowImmediatePop && mounted) {
+          setState(() => _allowImmediatePop = false);
+          return;
+        }
+        await _handleBackButtonPressed();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          leading: IconButton(
+            onPressed: _handleBackButtonPressed,
+            icon: const Icon(Icons.arrow_back_rounded),
+          ),
+          title: const Text('Quiz Set Manager'),
         ),
-        title: const Text('Quiz Set Manager'),
-      ),
-      body: SafeArea(
-        child: _loading
-            ? const Center(child: CircularProgressIndicator())
-            : LayoutBuilder(
-                builder: (context, constraints) {
-                  final horizontal = constraints.maxWidth >= 980 ? 28.0 : 16.0;
-                  return RefreshIndicator(
-                    onRefresh: _loadQuestions,
-                    child: ListView(
-                      padding: EdgeInsets.fromLTRB(
-                        horizontal,
-                        16,
-                        horizontal,
-                        16,
-                      ),
-                      children: [
-                        Form(
-                          key: _formKey,
-                          autovalidateMode: _showValidationErrors
-                              ? AutovalidateMode.always
-                              : AutovalidateMode.disabled,
-                          child: Card(
+        body: SafeArea(
+          child: _loading
+              ? const Center(child: CircularProgressIndicator())
+              : LayoutBuilder(
+                  builder: (context, constraints) {
+                    final horizontal = constraints.maxWidth >= 980
+                        ? 28.0
+                        : 16.0;
+                    return RefreshIndicator(
+                      onRefresh: _loadQuestions,
+                      child: ListView(
+                        padding: EdgeInsets.fromLTRB(
+                          horizontal,
+                          16,
+                          horizontal,
+                          16,
+                        ),
+                        children: [
+                          Form(
+                            key: _formKey,
+                            autovalidateMode: _showValidationErrors
+                                ? AutovalidateMode.always
+                                : AutovalidateMode.disabled,
+                            child: Card(
+                              child: Padding(
+                                padding: const EdgeInsets.all(12),
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    Text(
+                                      'Quiz set information',
+                                      style: Theme.of(
+                                        context,
+                                      ).textTheme.titleMedium,
+                                    ),
+                                    const SizedBox(height: 10),
+                                    TextFormField(
+                                      controller: _fileNameController,
+                                      onChanged: (_) => _markDirty(),
+                                      decoration: const InputDecoration(
+                                        labelText: 'Quiz set name',
+                                        border: OutlineInputBorder(),
+                                      ),
+                                      validator: (value) {
+                                        if (value == null ||
+                                            value.trim().isEmpty) {
+                                          return 'Enter a quiz set name.';
+                                        }
+                                        return null;
+                                      },
+                                    ),
+                                    const SizedBox(height: 10),
+                                    TextFormField(
+                                      controller: _fileTypeController,
+                                      onChanged: (_) => _markDirty(),
+                                      decoration: const InputDecoration(
+                                        labelText: 'File type',
+                                        border: OutlineInputBorder(),
+                                      ),
+                                    ),
+                                    const SizedBox(height: 10),
+                                    TextFormField(
+                                      controller: _extractedTextController,
+                                      onChanged: (_) => _markDirty(),
+                                      maxLines: 6,
+                                      decoration: const InputDecoration(
+                                        labelText: 'Extracted source text',
+                                        border: OutlineInputBorder(),
+                                        alignLabelWithHint: true,
+                                      ),
+                                      validator: (value) {
+                                        if (value == null ||
+                                            value.trim().isEmpty) {
+                                          return 'Enter extracted source text.';
+                                        }
+                                        return null;
+                                      },
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          _buildScoreSummaryCard(context),
+                          const SizedBox(height: 14),
+                          Card(
                             child: Padding(
                               padding: const EdgeInsets.all(12),
                               child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(
-                                    'Quiz set information',
+                                    'Generation settings',
                                     style: Theme.of(
                                       context,
                                     ).textTheme.titleMedium,
                                   ),
-                                  const SizedBox(height: 10),
-                                  TextFormField(
-                                    controller: _fileNameController,
-                                    decoration: const InputDecoration(
-                                      labelText: 'Quiz set name',
-                                      border: OutlineInputBorder(),
-                                    ),
-                                    validator: (value) {
-                                      if (value == null ||
-                                          value.trim().isEmpty) {
-                                        return 'Enter a quiz set name.';
-                                      }
-                                      return null;
-                                    },
-                                  ),
-                                  const SizedBox(height: 10),
-                                  TextFormField(
-                                    controller: _fileTypeController,
-                                    decoration: const InputDecoration(
-                                      labelText: 'File type',
-                                      border: OutlineInputBorder(),
-                                    ),
-                                  ),
-                                  const SizedBox(height: 10),
-                                  TextFormField(
-                                    controller: _extractedTextController,
-                                    maxLines: 6,
-                                    decoration: const InputDecoration(
-                                      labelText: 'Extracted source text',
-                                      border: OutlineInputBorder(),
-                                      alignLabelWithHint: true,
-                                    ),
-                                    validator: (value) {
-                                      if (value == null ||
-                                          value.trim().isEmpty) {
-                                        return 'Enter extracted source text.';
-                                      }
-                                      return null;
-                                    },
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 14),
-                        _buildScoreSummaryCard(context),
-                        const SizedBox(height: 14),
-                        Card(
-                          child: Padding(
-                            padding: const EdgeInsets.all(12),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Generation settings',
-                                  style: Theme.of(
-                                    context,
-                                  ).textTheme.titleMedium,
-                                ),
-                                const SizedBox(height: 8),
-                                Text(
-                                  'Update quiz types and target counts for this source file.',
-                                  style: Theme.of(context).textTheme.bodySmall,
-                                ),
-                                const SizedBox(height: 14),
-                                Text(
-                                  'Quiz types',
-                                  style: Theme.of(context).textTheme.labelLarge,
-                                ),
-                                const SizedBox(height: 8),
-                                Wrap(
-                                  spacing: 8,
-                                  runSpacing: 8,
-                                  children: studyQuizTypes()
-                                      .map((type) {
-                                        final currentCount =
-                                            typeCounts[type] ?? 0;
-                                        return FilterChip(
-                                          label: Text(
-                                            currentCount > 0
-                                                ? '${type.label} ($currentCount)'
-                                                : type.label,
-                                          ),
-                                          selected: _enabledQuizTypes.contains(
-                                            type,
-                                          ),
-                                          onSelected: (selected) =>
-                                              _toggleQuizType(type, selected),
-                                        );
-                                      })
-                                      .toList(growable: false),
-                                ),
-                                const SizedBox(height: 14),
-                                if (_enabledQuizTypes.isNotEmpty) ...[
+                                  const SizedBox(height: 8),
                                   Text(
-                                    'Target question counts',
+                                    'Update quiz types for this source file.',
+                                    style: Theme.of(
+                                      context,
+                                    ).textTheme.bodySmall,
+                                  ),
+                                  const SizedBox(height: 14),
+                                  Text(
+                                    'Quiz types',
                                     style: Theme.of(
                                       context,
                                     ).textTheme.labelLarge,
                                   ),
                                   const SizedBox(height: 8),
-                                  ...studyQuizTypes()
-                                      .where(_enabledQuizTypes.contains)
-                                      .map(
-                                        (type) => _buildResponsiveQuizTypeCountRow(
-                                          context,
-                                          type,
-                                        ),
-                                      ),
-                                  const SizedBox(height: 4),
-                                ],
-                                Container(
-                                  width: double.infinity,
-                                  padding: const EdgeInsets.all(12),
-                                  decoration: BoxDecoration(
-                                    color: Theme.of(
-                                      context,
-                                    ).colorScheme.surfaceContainerHighest,
-                                    borderRadius: BorderRadius.circular(16),
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 8,
+                                    children: studyQuizTypes()
+                                        .map((type) {
+                                          final currentCount =
+                                              typeCounts[type] ?? 0;
+                                          return FilterChip(
+                                            label: Text(
+                                              currentCount > 0
+                                                  ? '${type.label} ($currentCount)'
+                                                  : type.label,
+                                            ),
+                                            selected: _enabledQuizTypes
+                                                .contains(type),
+                                            onSelected: (selected) =>
+                                                _toggleQuizType(type, selected),
+                                          );
+                                        })
+                                        .toList(growable: false),
                                   ),
-                                  child: Text(
-                                    'Regeneration uses the same source file text and replaces the current question set for this file.',
+                                  const SizedBox(height: 14),
+                                  Container(
+                                    width: double.infinity,
+                                    padding: const EdgeInsets.all(12),
+                                    decoration: BoxDecoration(
+                                      color: Theme.of(
+                                        context,
+                                      ).colorScheme.surfaceContainerHighest,
+                                      borderRadius: BorderRadius.circular(16),
+                                    ),
+                                    child: Text(
+                                      'Regeneration uses the same source file text and replaces the current question set for this file.',
+                                      style: Theme.of(
+                                        context,
+                                      ).textTheme.bodySmall,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 12),
+                                  _buildEditorActionButtons(context),
+                                ],
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          Card(
+                            child: Padding(
+                              padding: const EdgeInsets.all(12),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Questions in this quiz set (${_questions.length})',
+                                    style: Theme.of(
+                                      context,
+                                    ).textTheme.titleMedium,
+                                  ),
+                                  const SizedBox(height: 10),
+                                  Text(
+                                    'Review generated questions and sort them by type.',
                                     style: Theme.of(
                                       context,
                                     ).textTheme.bodySmall,
                                   ),
-                                ),
-                                const SizedBox(height: 12),
-                                _buildEditorActionButtons(context),
-                              ],
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 14),
-                        Card(
-                          child: Padding(
-                            padding: const EdgeInsets.all(12),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Questions in this quiz set (${_questions.length})',
-                                  style: Theme.of(
-                                    context,
-                                  ).textTheme.titleMedium,
-                                ),
-                                const SizedBox(height: 10),
-                                Text(
-                                  'Review generated questions and sort them by type.',
-                                  style: Theme.of(context).textTheme.bodySmall,
-                                ),
-                                const SizedBox(height: 10),
-                                TextField(
-                                  controller: _searchController,
-                                  onChanged: (_) => setState(() {}),
-                                  decoration: const InputDecoration(
-                                    labelText:
-                                        'Search questions, options, or type',
-                                    prefixIcon: Icon(Icons.search_rounded),
-                                    border: OutlineInputBorder(),
-                                  ),
-                                ),
-                                const SizedBox(height: 10),
-                                Wrap(
-                                  spacing: 8,
-                                  runSpacing: 8,
-                                  children: [
-                                    FilterChip(
-                                      label: const Text('All'),
-                                      selected: _selectedType == null,
-                                      onSelected: (_) {
-                                        setState(() => _selectedType = null);
-                                      },
+                                  const SizedBox(height: 10),
+                                  TextField(
+                                    controller: _searchController,
+                                    onChanged: (_) => setState(() {}),
+                                    decoration: const InputDecoration(
+                                      labelText:
+                                          'Search questions, options, or type',
+                                      prefixIcon: Icon(Icons.search_rounded),
+                                      border: OutlineInputBorder(),
                                     ),
-                                    ...studyQuizTypes().map((type) {
-                                      final count = typeCounts[type] ?? 0;
-                                      return FilterChip(
-                                        label: Text('${type.label}: $count'),
-                                        selected: _selectedType == type,
-                                        onSelected: (selected) {
-                                          setState(
-                                            () => _selectedType = selected
-                                                ? type
-                                                : null,
-                                          );
+                                  ),
+                                  const SizedBox(height: 10),
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 8,
+                                    children: [
+                                      FilterChip(
+                                        label: const Text('All'),
+                                        selected: _selectedType == null,
+                                        onSelected: (_) {
+                                          setState(() => _selectedType = null);
                                         },
-                                      );
-                                    }),
-                                  ],
-                                ),
-                                const SizedBox(height: 10),
-                                DropdownButtonFormField<_QuestionSortMode>(
-                                  initialValue: _sortMode,
-                                  decoration: const InputDecoration(
-                                    labelText: 'Sort questions by',
-                                    border: OutlineInputBorder(),
+                                      ),
+                                      ...studyQuizTypes().map((type) {
+                                        final count = typeCounts[type] ?? 0;
+                                        return FilterChip(
+                                          label: Text('${type.label}: $count'),
+                                          selected: _selectedType == type,
+                                          onSelected: (selected) {
+                                            setState(
+                                              () => _selectedType = selected
+                                                  ? type
+                                                  : null,
+                                            );
+                                          },
+                                        );
+                                      }),
+                                    ],
                                   ),
-                                  items: const [
-                                    DropdownMenuItem(
-                                      value: _QuestionSortMode.quizType,
-                                      child: Text('Quiz type (A-Z)'),
+                                  const SizedBox(height: 10),
+                                  DropdownButtonFormField<_QuestionSortMode>(
+                                    initialValue: _sortMode,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Sort questions by',
+                                      border: OutlineInputBorder(),
                                     ),
-                                    DropdownMenuItem(
-                                      value: _QuestionSortMode.questionAZ,
-                                      child: Text('Question text (A-Z)'),
-                                    ),
-                                  ],
-                                  onChanged: (value) {
-                                    if (value == null) {
-                                      return;
-                                    }
-                                    setState(() => _sortMode = value);
-                                  },
-                                ),
-                                const SizedBox(height: 10),
-                                Text(
-                                  'Showing ${visibleQuestions.length} question(s)',
-                                  style: Theme.of(context).textTheme.bodySmall,
-                                ),
-                              ],
+                                    items: const [
+                                      DropdownMenuItem(
+                                        value: _QuestionSortMode.quizType,
+                                        child: Text('Quiz type (A-Z)'),
+                                      ),
+                                      DropdownMenuItem(
+                                        value: _QuestionSortMode.questionAZ,
+                                        child: Text('Question text (A-Z)'),
+                                      ),
+                                    ],
+                                    onChanged: (value) {
+                                      if (value == null) {
+                                        return;
+                                      }
+                                      setState(() => _sortMode = value);
+                                    },
+                                  ),
+                                  const SizedBox(height: 10),
+                                  Text(
+                                    'Showing ${visibleQuestions.length} question(s)',
+                                    style: Theme.of(
+                                      context,
+                                    ).textTheme.bodySmall,
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
-                        ),
-                        const SizedBox(height: 10),
-                        if (visibleQuestions.isEmpty)
-                          const Card(
-                            child: Padding(
-                              padding: EdgeInsets.all(16),
-                              child: Text(
-                                'No questions found for the selected type.',
-                              ),
-                            ),
-                          )
-                        else
-                          ...visibleQuestions.map((q) {
-                            final type = inferQuizType(q);
-                            final labels = ['A', 'B', 'C', 'D'];
-                            final safeCorrectIndex =
-                                q.correctIndex >= 0 &&
-                                    q.correctIndex < q.options.length
-                                ? q.correctIndex
-                                : 0;
-                            final correctAnswer = q.options[safeCorrectIndex];
-                            return Card(
+                          const SizedBox(height: 10),
+                          if (visibleQuestions.isEmpty)
+                            const Card(
                               child: Padding(
-                                padding: const EdgeInsets.all(10),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      children: [
-                                        Expanded(
-                                          child: Text(
-                                            type.label,
-                                            style: Theme.of(
-                                              context,
-                                            ).textTheme.labelLarge,
-                                          ),
-                                        ),
-                                        Semantics(
-                                          button: true,
-                                          label: 'Edit question',
-                                          child: TextButton.icon(
-                                            onPressed: () =>
-                                                _openEditQuestionDialog(q),
-                                            icon: const Icon(
-                                              Icons.edit_outlined,
-                                            ),
-                                            label: const Text('Edit'),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 4),
-                                    Text(q.question),
-                                    const SizedBox(height: 8),
-                                    ...List.generate(q.options.length, (index) {
-                                      final correct = index == safeCorrectIndex;
-                                      return Padding(
-                                        padding: const EdgeInsets.only(
-                                          bottom: 4,
-                                        ),
-                                        child: Text(
-                                          '${labels[index]}. ${q.options[index]}${correct ? '  ✓' : ''}',
-                                          style: TextStyle(
-                                            fontWeight: correct
-                                                ? FontWeight.w600
-                                                : FontWeight.w400,
-                                          ),
-                                        ),
-                                      );
-                                    }),
-                                    const SizedBox(height: 8),
-                                    Text(
-                                      'Correct answer: ${labels[safeCorrectIndex]}. $correctAnswer',
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .bodySmall
-                                          ?.copyWith(
-                                            fontWeight: FontWeight.w700,
-                                          ),
-                                    ),
-                                  ],
+                                padding: EdgeInsets.all(16),
+                                child: Text(
+                                  'No questions found for the selected type.',
                                 ),
                               ),
-                            );
-                          }),
-                      ],
-                    ),
-                  );
-                },
-              ),
+                            )
+                          else
+                            ...visibleQuestions.map((q) {
+                              final type = inferQuizType(q);
+                              final labels = ['A', 'B', 'C', 'D'];
+                              final safeCorrectIndex =
+                                  q.correctIndex >= 0 &&
+                                      q.correctIndex < q.options.length
+                                  ? q.correctIndex
+                                  : 0;
+                              final correctAnswer = q.options[safeCorrectIndex];
+                              return Card(
+                                child: Padding(
+                                  padding: const EdgeInsets.all(10),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: Text(
+                                              type.label,
+                                              style: Theme.of(
+                                                context,
+                                              ).textTheme.labelLarge,
+                                            ),
+                                          ),
+                                          Semantics(
+                                            button: true,
+                                            label: 'Edit question',
+                                            child: TextButton.icon(
+                                              onPressed: () =>
+                                                  _openEditQuestionDialog(q),
+                                              icon: const Icon(
+                                                Icons.edit_outlined,
+                                              ),
+                                              label: const Text('Edit'),
+                                            ),
+                                          ),
+                                          Semantics(
+                                            button: true,
+                                            label: 'Delete quiz',
+                                            child: TextButton.icon(
+                                              onPressed: () =>
+                                                  _deleteQuizQuestion(q),
+                                              icon: const Icon(
+                                                Icons.delete_outline_rounded,
+                                              ),
+                                              label: const Text('Delete Quiz'),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Text(q.question),
+                                      const SizedBox(height: 8),
+                                      ...List.generate(q.options.length, (
+                                        index,
+                                      ) {
+                                        final correct =
+                                            index == safeCorrectIndex;
+                                        return Padding(
+                                          padding: const EdgeInsets.only(
+                                            bottom: 4,
+                                          ),
+                                          child: Text(
+                                            '${labels[index]}. ${q.options[index]}${correct ? '  ✓' : ''}',
+                                            style: TextStyle(
+                                              fontWeight: correct
+                                                  ? FontWeight.w600
+                                                  : FontWeight.w400,
+                                            ),
+                                          ),
+                                        );
+                                      }),
+                                      const SizedBox(height: 8),
+                                      Text(
+                                        'Correct answer: ${labels[safeCorrectIndex]}. $correctAnswer',
+                                        style: Theme.of(context)
+                                            .textTheme
+                                            .bodySmall
+                                            ?.copyWith(
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              );
+                            }),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+        ),
       ),
     );
   }

@@ -69,6 +69,56 @@ void main() {
     );
   });
 
+  test('create-quiz gate continues after the 20-second threshold', () {
+    expect(
+      QuizActionAdService.requiredWatchDurationForAction(
+        QuizAdAction.createQuiz,
+      ),
+      const Duration(seconds: 20),
+    );
+    expect(
+      QuizActionAdService.requiresRewardForAction(QuizAdAction.createQuiz),
+      isFalse,
+    );
+    expect(
+      QuizActionAdService.canContinueAfterDismissForTesting(
+        action: QuizAdAction.createQuiz,
+        watchedDuration: const Duration(seconds: 20),
+        rewardEarned: false,
+      ),
+      isTrue,
+    );
+    expect(
+      QuizActionAdService.canContinueAfterDismissForTesting(
+        action: QuizAdAction.createQuiz,
+        watchedDuration: const Duration(seconds: 19, milliseconds: 999),
+        rewardEarned: true,
+      ),
+      isFalse,
+    );
+  });
+
+  test('generate-quiz gate unlocks skip after 20 seconds', () {
+    expect(
+      QuizActionAdService.requiredWatchDurationForAction(
+        QuizAdAction.generateQuiz,
+      ),
+      const Duration(seconds: 20),
+    );
+    expect(
+      QuizActionAdService.requiresRewardForAction(QuizAdAction.generateQuiz),
+      isFalse,
+    );
+    expect(
+      QuizActionAdService.canContinueAfterDismissForTesting(
+        action: QuizAdAction.generateQuiz,
+        watchedDuration: const Duration(seconds: 20),
+        rewardEarned: false,
+      ),
+      isTrue,
+    );
+  });
+
   testWidgets('ad gate blocks Generate Quiz offline without dialog fallback', (
     tester,
   ) async {
@@ -134,7 +184,10 @@ void main() {
       expect(result.granted, isTrue);
       expect(result.completedAds, 1);
       expect(result.requiredAds, 1);
-      expect(result.message, contains('Create Quiz unlocked after ad completion'));
+      expect(
+        result.message,
+        contains('Create Quiz unlocked after ad completion'),
+      );
       expect(result.message.toLowerCase(), isNot(contains('did not complete')));
     },
   );

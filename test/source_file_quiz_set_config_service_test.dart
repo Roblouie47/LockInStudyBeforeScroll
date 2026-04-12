@@ -79,4 +79,38 @@ void main() {
     expect(config.questionCountByType[QuizType.identification], 1);
     expect(config.questionCountByType[QuizType.flashcard], 1);
   });
+
+  test('keeps per-type counts above the legacy 25-item cap', () {
+    final service = SourceFileQuizSetConfigService();
+
+    final normalized = service.normalizeQuestionCountByType(
+      quizTypes: const {QuizType.multipleChoice, QuizType.identification},
+      rawCounts: const {
+        QuizType.multipleChoice: 94,
+        QuizType.identification: 63,
+      },
+    );
+
+    expect(normalized[QuizType.multipleChoice], 94);
+    expect(normalized[QuizType.identification], 63);
+  });
+
+  test('persists the manual question override flag per source file', () async {
+    final service = SourceFileQuizSetConfigService();
+    final file = StudyFileModel(
+      id: 12,
+      fileName: 'biology-notes.txt',
+      fileType: 'txt',
+      extractedText: 'Cells are the basic unit of life.',
+      createdAt: DateTime(2026, 4, 1),
+    );
+
+    expect(await service.hasManualQuestionOverrides(file), isFalse);
+
+    await service.setManualQuestionOverrides(file, value: true);
+    expect(await service.hasManualQuestionOverrides(file), isTrue);
+
+    await service.removeForFile(file);
+    expect(await service.hasManualQuestionOverrides(file), isFalse);
+  });
 }

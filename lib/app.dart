@@ -7,12 +7,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'core/db/database_helper.dart';
 import 'core/i18n/app_strings.dart';
+import 'core/services/annual_focus_streak_service.dart';
 import 'core/services/app_launch_session_service.dart';
 import 'core/services/app_open_ad_service.dart';
 import 'core/services/achievement_service.dart';
 import 'core/services/achievement_unlock_feedback_service.dart';
 import 'core/services/banner_ad_service.dart';
 import 'core/services/billing_service.dart';
+import 'core/services/lock_overlay_session_router.dart';
 import 'core/services/quiz_action_ad_service.dart';
 import 'core/services/launch_metrics_service.dart';
 import 'core/services/native_channel_service.dart';
@@ -36,7 +38,8 @@ class LockInApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return AnimatedBuilder(
       animation: ThemeModeService.instance,
-      builder: (context, _) {
+      child: const RootNavigationScreen(),
+      builder: (context, child) {
         return MaterialApp(
           debugShowCheckedModeBanner: false,
           locale: const Locale('en'),
@@ -44,6 +47,8 @@ class LockInApp extends StatelessWidget {
           theme: AppTheme.lightTheme,
           darkTheme: AppTheme.darkTheme,
           themeMode: ThemeModeService.instance.themeMode,
+          themeAnimationDuration: const Duration(milliseconds: 180),
+          themeAnimationCurve: Curves.easeOutCubic,
           supportedLocales: AppStrings.supportedLocales,
           localizationsDelegates: const [
             AppStrings.delegate,
@@ -51,7 +56,7 @@ class LockInApp extends StatelessWidget {
             GlobalWidgetsLocalizations.delegate,
             GlobalCupertinoLocalizations.delegate,
           ],
-          home: const RootNavigationScreen(),
+          home: child,
         );
       },
     );
@@ -69,9 +74,11 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
     with WidgetsBindingObserver {
   static const _uploadHintDismissedKey = 'upload_hint_dismissed';
   static const _guidedSetupCompletedKey = 'guided_setup_completed';
-  static const _lockRequestPollInterval = Duration(milliseconds: 1400);
+  static const _lockRequestPollInterval = Duration(milliseconds: 450);
   static const _startupNoticeMinVisible = Duration(milliseconds: 980);
   static const _startupNoticeFadeOutDelay = Duration(milliseconds: 220);
+  static const _startupLockRequestSettleTimeout = Duration(seconds: 10);
+  static const _startupLockRequestPollInterval = Duration(milliseconds: 150);
 
   int _index = 0;
   bool _consumingLockRequest = false;
@@ -83,9 +90,13 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
   final Stopwatch _startupStopwatch = Stopwatch();
   bool _startupLogged = false;
   Timer? _lockRequestPoller;
+  Future<Object?>? _activeLockOverlayRouteFuture;
   final ValueNotifier<int> _activeTabIndexNotifier = ValueNotifier<int>(0);
   final Set<int> _initializedScreenIndexes = <int>{0};
+  final LockOverlaySessionRouter _lockOverlaySessionRouter =
+      LockOverlaySessionRouter();
   final _db = DatabaseHelper.instance;
+  Future<void>? _monetizationInitializationFuture;
   bool _hasQuizSets = false;
   late Widget _homeScreen;
   late Widget _uploadScreen;
@@ -148,8 +159,9 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
     );
     _startupStopwatch.start();
     AppLaunchSessionService.startSessionIfNeeded();
+    unawaited(AnnualFocusStreakService.syncOnAppOpen());
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      unawaited(_initializeMonetizationServices());
+      _monetizationInitializationFuture ??= _initializeMonetizationServices();
       SyncQueueService.instance.initialize();
       unawaited(_loadUploadHintState());
       unawaited(_loadGuidedSetupState());
@@ -170,12 +182,46 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
     try {
       await Future<void>.delayed(_startupNoticeMinVisible);
 
-      if (!mounted || _consumingLockRequest || _guidedSetupActive) {
+      if (!mounted) {
         return;
       }
 
+      if (_guidedSetupActive) {
+        unawaited(
+          OperationalEventService.logEvent(
+            'app_open_ad_skipped_guided_setup_active',
+          ),
+        );
+        return;
+      }
+
+      final lockRequestSettled = await _waitForStartupLockRequestSettle();
+      if (!mounted || !lockRequestSettled) {
+        unawaited(
+          OperationalEventService.logEvent(
+            'app_open_ad_skipped_lock_request_pending',
+            fields: {
+              'timeout_seconds': _startupLockRequestSettleTimeout.inSeconds,
+            },
+          ),
+        );
+        return;
+      }
+
+      await (_monetizationInitializationFuture ??=
+          _initializeMonetizationServices());
+
       final isRootRouteCurrent = ModalRoute.of(context)?.isCurrent ?? false;
       if (!isRootRouteCurrent || _index != 0) {
+        unawaited(
+          OperationalEventService.logEvent(
+            'app_open_ad_skipped_not_home_tab',
+            fields: {
+              'root_route_current': isRootRouteCurrent,
+              'current_tab': _index,
+            },
+          ),
+        );
         return;
       }
 
@@ -199,6 +245,19 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
     }
   }
 
+  Future<bool> _waitForStartupLockRequestSettle() async {
+    if (!_consumingLockRequest) {
+      return true;
+    }
+    final deadline = DateTime.now().add(_startupLockRequestSettleTimeout);
+    while (mounted &&
+        _consumingLockRequest &&
+        DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(_startupLockRequestPollInterval);
+    }
+    return !_consumingLockRequest;
+  }
+
   @override
   void dispose() {
     _stopLockRequestPolling();
@@ -211,7 +270,14 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     AppOpenAdService.onLifecycleStateChanged(state);
     if (state == AppLifecycleState.resumed) {
-      unawaited(_syncBillingOwnership(reason: 'app_foreground'));
+      unawaited(AnnualFocusStreakService.syncOnAppOpen());
+      unawaited(
+        _syncBillingOwnership(
+          reason: 'app_foreground',
+          forceOwnershipQuery: true,
+          forceEntitlementRefresh: true,
+        ),
+      );
       _startLockRequestPolling();
       _consumePendingLockRequest();
       _refreshGuidedSetupEligibility();
@@ -238,14 +304,20 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
   }
 
   Future<void> _initializeMonetizationServices() async {
-    await _syncBillingOwnership(
-      reason: 'app_launch',
-      forceOwnershipQuery: true,
-      forceEntitlementRefresh: true,
-    );
-    await QuizActionAdService.initialize();
-    await BannerAdService.initialize();
-    await AppOpenAdService.initializeForSession();
+    try {
+      await _syncBillingOwnership(
+        reason: 'app_launch',
+        forceOwnershipQuery: true,
+        forceEntitlementRefresh: true,
+      );
+      await QuizActionAdService.initialize();
+      await BannerAdService.initialize();
+      await AppOpenAdService.initializeForSession();
+    } catch (_) {
+      await OperationalEventService.logEvent(
+        'monetization_services_init_failed',
+      );
+    }
   }
 
   Future<void> _syncBillingOwnership({
@@ -517,54 +589,79 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
 
     try {
       final payload = await NativeChannelService.consumePendingLockRequest();
-      if (!mounted || payload == null || payload['showLockOverlay'] != true) {
+      if (!mounted) {
         return;
       }
 
-      final packageName = (payload['lockedPackage'] as String?) ?? '';
-      final requiredCorrectAnswers =
-          (payload['requiredCorrectAnswers'] as int?) ?? 3;
-      final relockIntervalMinutes =
-          (payload['relockIntervalMinutes'] as int?) ?? 10;
-      final quizTypeIds =
-          (payload['quizTypes'] as List<dynamic>? ?? const <dynamic>[])
-              .map((value) => value.toString().trim().toLowerCase())
-              .where((value) => value.isNotEmpty)
-              .toList(growable: false);
-      final sourceFiles =
-          (payload['sourceFiles'] as List<dynamic>? ?? const <dynamic>[])
-              .map((value) => value.toString().trim())
-              .where((value) => value.isNotEmpty)
-              .toList(growable: false);
-
-      if (packageName.isEmpty) {
+      final decision = _lockOverlaySessionRouter.activateFromPayload(payload);
+      final session = decision.session;
+      if (!decision.shouldPresent || session == null) {
         return;
       }
 
-      await OperationalEventService.logEvent(
-        'lock_overlay_shown',
-        fields: {
-          'package_name_hash': packageName.hashCode.abs().toString(),
-          'required_correct_answers': requiredCorrectAnswers,
-        },
+      unawaited(
+        OperationalEventService.logEvent(
+          'lock_overlay_shown',
+          fields: {
+            'package_name_hash': session.packageName.hashCode.abs().toString(),
+            'required_correct_answers': session.requiredCorrectAnswers,
+          },
+        ),
       );
 
-      await Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (_) => QuizUnlockScreen(
-            packageName: packageName,
-            requiredCorrectAnswers: requiredCorrectAnswers,
-            initialUnlockIntervalMinutes: relockIntervalMinutes,
-            initialSourceFiles: sourceFiles,
-            initialQuizTypeIds: quizTypeIds,
-            enforceAssignedQuiz: true,
-          ),
-          fullscreenDialog: true,
-        ),
+      _presentLockOverlaySession(
+        session: session,
+        action: decision.action,
+        routeGeneration: decision.routeGeneration!,
       );
     } finally {
       _consumingLockRequest = false;
     }
+  }
+
+  void _presentLockOverlaySession({
+    required LockOverlaySession session,
+    required LockOverlayRouteAction action,
+    required int routeGeneration,
+  }) {
+    if (!mounted) {
+      return;
+    }
+
+    final route = MaterialPageRoute<Object?>(
+      builder: (_) => QuizUnlockScreen(
+        key: ValueKey<String>('lock-overlay-${session.sessionId}'),
+        packageName: session.packageName,
+        requiredCorrectAnswers: session.requiredCorrectAnswers,
+        initialUnlockIntervalMinutes: session.relockIntervalMinutes,
+        initialSourceFiles: session.sourceFiles,
+        initialQuizTypeIds: session.quizTypeIds,
+        enforceAssignedQuiz: true,
+      ),
+      fullscreenDialog: true,
+    );
+    final navigator = Navigator.of(context);
+    final nextRouteFuture =
+        action == LockOverlayRouteAction.replace &&
+            _activeLockOverlayRouteFuture != null
+        ? navigator.pushReplacement<Object?, Object?>(route)
+        : navigator.push<Object?>(route);
+    _activeLockOverlayRouteFuture = nextRouteFuture;
+    unawaited(
+      nextRouteFuture.whenComplete(() {
+        if (!mounted) {
+          return;
+        }
+        final isCurrentRoute = _lockOverlaySessionRouter.completeDisplayedRoute(
+          routeGeneration: routeGeneration,
+        );
+        if (!isCurrentRoute) {
+          return;
+        }
+        _activeLockOverlayRouteFuture = null;
+        unawaited(_consumePendingLockRequest());
+      }),
+    );
   }
 
   Widget _buildHomeScreen() {

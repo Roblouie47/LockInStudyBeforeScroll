@@ -1241,49 +1241,30 @@ class SmartQuizEngine {
           metadata: {'strategy': 'definition_recall'},
         );
       case QuizType.multipleChoice:
-        if (config.difficulty == 'hard') {
-          final options = distractorBuilder.buildTermOptions(
-            answer: term,
-            source: item,
-            group: group,
-            difficulty: config.difficulty,
-          );
-          if (options.length < 4) {
-            return null;
-          }
-          return _candidate(
-            item: item,
-            question:
-                'Which concept matches this meaning: ${_phraseVariation.apply(definition, item.confidence, item.id, enabled: allowPhraseVariation)}',
-            options: options,
-            answer: term,
-            difficulty: config.difficulty,
-            questionTypeId: questionType.id,
-            confidence: _candidateConfidence(item, options),
-            metadata: {'strategy': 'definition_reverse_mcq'},
-          );
-        }
-        final options = distractorBuilder.buildDefinitionOptions(
-          answer: definition,
+        final options = distractorBuilder.buildTermOptions(
+          answer: term,
           source: item,
           group: group,
           difficulty: config.difficulty,
+          includeFallback: true,
         );
         if (options.length < 4) {
           return null;
         }
-        final prompt = config.difficulty == 'easy'
-            ? 'What does "$term" mean?'
-            : 'Which statement best describes "$term"?';
+        final prompt = config.difficulty == 'hard'
+            ? 'Which concept matches this meaning: ${_phraseVariation.apply(definition, item.confidence, item.id, enabled: allowPhraseVariation)}'
+            : config.difficulty == 'medium'
+            ? 'Which term refers to: ${_phraseVariation.apply(definition, item.confidence, item.id, enabled: allowPhraseVariation)}'
+            : 'Which term means: ${_phraseVariation.apply(definition, item.confidence, item.id, enabled: allowPhraseVariation)}';
         return _candidate(
           item: item,
           question: prompt,
           options: options,
-          answer: definition,
+          answer: term,
           difficulty: config.difficulty,
           questionTypeId: questionType.id,
           confidence: _candidateConfidence(item, options),
-          metadata: {'strategy': 'definition_mcq'},
+          metadata: {'strategy': 'definition_term_mcq'},
         );
       case QuizType.evaluation:
         if (item.confidence < 0.68 ||
@@ -1441,24 +1422,25 @@ class SmartQuizEngine {
           metadata: {'strategy': 'formula_identification', 'exact_mode': true},
         );
       case QuizType.multipleChoice:
-        final options = distractorBuilder.buildDefinitionOptions(
-          answer: formula,
+        final options = distractorBuilder.buildTermOptions(
+          answer: concept,
           source: item,
           group: group,
           difficulty: config.difficulty,
+          includeFallback: true,
         );
         if (options.length < 4) {
           return null;
         }
         return _candidate(
           item: item,
-          question: 'What is the formula for "$concept"?',
+          question: 'Which concept matches this formula: $formula',
           options: options,
-          answer: formula,
+          answer: concept,
           difficulty: config.difficulty,
           questionTypeId: questionType.id,
           confidence: _candidateConfidence(item, options),
-          metadata: {'strategy': 'formula_mcq', 'exact_mode': true},
+          metadata: {'strategy': 'formula_concept_mcq', 'exact_mode': true},
         );
       case QuizType.flashcard:
       case QuizType.evaluation:
@@ -1781,30 +1763,31 @@ class SmartQuizEngine {
           metadata: {'strategy': 'fact_cloze'},
         );
       case QuizType.multipleChoice:
-        final options = distractorBuilder.buildStatementOptions(
-          answer: statement,
+        final options = distractorBuilder.buildTermOptions(
+          answer: keyword,
           source: item,
           group: group,
           difficulty: config.difficulty,
+          includeFallback: true,
         );
         if (options.length < 4) {
           return null;
         }
         return _candidate(
           item: item,
-          question: questionType == QuizType.evaluation
-              ? 'Based on your notes, which statement is accurate about $keyword?'
-              : relationshipKind == 'function_purpose'
-              ? 'Which statement correctly describes the function of $keyword?'
-              : relationshipKind == 'cause_effect'
-              ? 'Which statement correctly describes the cause or effect involving $keyword?'
-              : 'Which statement correctly describes $keyword?',
+          question: masked == null
+              ? relationshipKind == 'function_purpose'
+                    ? 'Which key term is described by this function?'
+                    : relationshipKind == 'cause_effect'
+                    ? 'Which key term is described by this cause or effect statement?'
+                    : 'Which key term is described in this statement?'
+              : 'Which key term completes this statement: $masked',
           options: options,
-          answer: statement,
+          answer: keyword,
           difficulty: config.difficulty,
           questionTypeId: questionType.id,
           confidence: _candidateConfidence(item, options),
-          metadata: {'strategy': 'fact_mcq'},
+          metadata: {'strategy': 'fact_term_mcq'},
         );
       case QuizType.evaluation:
         if (item.confidence < 0.72) {
@@ -1928,24 +1911,27 @@ class SmartQuizEngine {
 
     switch (questionType) {
       case QuizType.multipleChoice:
-        final options = distractorBuilder.buildStatementOptions(
-          answer: statement,
+        final options = distractorBuilder.buildTermOptions(
+          answer: target,
           source: item,
           group: group,
           difficulty: config.difficulty,
+          includeFallback: true,
         );
         if (options.length < 4) {
           return null;
         }
         return _candidate(
           item: item,
-          question: 'Which statement best compares $left and $right?',
+          question: masked == null
+              ? 'Which concept fits this comparison?'
+              : 'Which concept completes this comparison: $masked',
           options: options,
-          answer: statement,
+          answer: target,
           difficulty: config.difficulty,
           questionTypeId: questionType.id,
           confidence: _candidateConfidence(item, options),
-          metadata: {'strategy': 'compare_mcq'},
+          metadata: {'strategy': 'compare_term_mcq'},
         );
       case QuizType.evaluation:
         if (item.confidence < 0.72) {
@@ -2031,6 +2017,26 @@ class SmartQuizEngine {
 
     switch (questionType) {
       case QuizType.multipleChoice:
+        final options = distractorBuilder.buildConceptOptions(
+          answer: concept,
+          source: item,
+          group: group,
+          difficulty: config.difficulty,
+          includeFallback: true,
+        );
+        if (options.length < 4) {
+          return null;
+        }
+        return _candidate(
+          item: item,
+          question: '"$example" is an example of what?',
+          options: options,
+          answer: concept,
+          difficulty: config.difficulty,
+          questionTypeId: questionType.id,
+          confidence: _candidateConfidence(item, options),
+          metadata: {'strategy': 'example_concept_mcq'},
+        );
       case QuizType.flashcard:
         final options = distractorBuilder.buildExampleOptions(
           answer: example,
@@ -2041,36 +2047,24 @@ class SmartQuizEngine {
         if (options.length < 4) {
           return null;
         }
-        if (questionType == QuizType.flashcard) {
-          return _candidate(
-            item: item,
-            question: 'Flashcard: $concept',
-            options: _flashcardSupportOptions(
-              answer: example,
-              front: concept,
-              seed: '${item.id}:example_flashcard',
-            ),
-            answer: example,
-            difficulty: config.difficulty,
-            questionTypeId: questionType.id,
-            confidence: item.confidence.clamp(0.0, 1.0),
-            answerPayload: {
-              'flashcard_front': concept,
-              'flashcard_back': example,
-              'flashcard_mode': 'example',
-            },
-            metadata: {'strategy': 'example_flashcard'},
-          );
-        }
         return _candidate(
           item: item,
-          question: 'Which is an example of "$concept"?',
-          options: options,
+          question: 'Flashcard: $concept',
+          options: _flashcardSupportOptions(
+            answer: example,
+            front: concept,
+            seed: '${item.id}:example_flashcard',
+          ),
           answer: example,
           difficulty: config.difficulty,
           questionTypeId: questionType.id,
-          confidence: _candidateConfidence(item, options),
-          metadata: {'strategy': 'example_mcq'},
+          confidence: item.confidence.clamp(0.0, 1.0),
+          answerPayload: {
+            'flashcard_front': concept,
+            'flashcard_back': example,
+            'flashcard_mode': 'example',
+          },
+          metadata: {'strategy': 'example_flashcard'},
         );
       case QuizType.evaluation:
         if (item.confidence < 0.72) {
@@ -4204,8 +4198,7 @@ class SmartQuizEngine {
       });
     }
     skippedTopicDiagnostics.sort((left, right) {
-      final rightUncovered =
-          (right['uncovered_lines'] as num?)?.toInt() ?? 0;
+      final rightUncovered = (right['uncovered_lines'] as num?)?.toInt() ?? 0;
       final leftUncovered = (left['uncovered_lines'] as num?)?.toInt() ?? 0;
       final byUncovered = rightUncovered.compareTo(leftUncovered);
       if (byUncovered != 0) {
@@ -4222,9 +4215,8 @@ class SmartQuizEngine {
     var traceableRecordCount = 0;
     var definitionReadyRecordCount = 0;
     for (final record in finalRecords) {
-      final topicKey = ((record.topicId ?? record.sectionId ?? 'ungrouped')
-              .trim()
-              .isEmpty)
+      final topicKey =
+          ((record.topicId ?? record.sectionId ?? 'ungrouped').trim().isEmpty)
           ? 'ungrouped'
           : (record.topicId ?? record.sectionId ?? 'ungrouped').trim();
       recordTopicCounts[topicKey] = (recordTopicCounts[topicKey] ?? 0) + 1;
@@ -4346,7 +4338,8 @@ class SmartQuizEngine {
           'recovered_item_count': recoveryDiagnostics.recoveredItemCount,
           'recovered_record_count': recoveryDiagnostics.recoveredRecordCount,
           'reason_counts': {
-            for (final entry in recoveryDiagnostics.recoveryReasonCounts.entries)
+            for (final entry
+                in recoveryDiagnostics.recoveryReasonCounts.entries)
               entry.key: entry.value,
           },
           'candidate_topic_counts': {
@@ -4468,7 +4461,10 @@ class SmartQuizEngine {
           normalized.lines,
           headingPosition + 1,
         );
-        if (_parser._isHeadingCandidate(headingCandidate.text, nextMeaningful)) {
+        if (_parser._isHeadingCandidate(
+          headingCandidate.text,
+          nextMeaningful,
+        )) {
           candidateLineIndexes.add(headingCandidate.index);
           break;
         }
@@ -5314,19 +5310,20 @@ class SmartQuizEngine {
         .replaceAll(RegExp(r'[^a-z0-9=+\-*/^ ]+'), ' ')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
-      final groupId = (item.groupId ?? '').trim().toLowerCase();
-      final topicId =
+    final groupId = (item.groupId ?? '').trim().toLowerCase();
+    final topicId =
         '${item.metadata['record_topic_id'] ?? item.metadata['topic_id'] ?? ''}'
-          .trim()
-          .toLowerCase();
-      final sectionId =
+            .trim()
+            .toLowerCase();
+    final sectionId =
         '${item.metadata['record_section_id'] ?? item.metadata['section_id'] ?? ''}'
-          .trim()
-          .toLowerCase();
-      final parentHeading =
-        '${item.metadata['parent_heading'] ?? ''}'.trim().toLowerCase();
+            .trim()
+            .toLowerCase();
+    final parentHeading = '${item.metadata['parent_heading'] ?? ''}'
+        .trim()
+        .toLowerCase();
     final heading = '${item.metadata['heading'] ?? ''}'.trim().toLowerCase();
-      return '${item.type.id}|${item.sourceIndex}|$groupId|$sectionId|$topicId|$parentHeading|$heading|$normalizedTitle|$normalizedContent';
+    return '${item.type.id}|${item.sourceIndex}|$groupId|$sectionId|$topicId|$parentHeading|$heading|$normalizedTitle|$normalizedContent';
   }
 
   List<ParsedContentItem> _prioritizeItemsForGeneration(
@@ -12454,7 +12451,8 @@ class _SecondaryContentPass {
         .split(RegExp(r'[^a-z0-9]+'))
         .where((token) => token.length >= 4)
         .toSet();
-    final mentionsHeading = headingTokens.isNotEmpty &&
+    final mentionsHeading =
+        headingTokens.isNotEmpty &&
         headingTokens.any((token) => normalizedText.contains(token));
     final explanatorySignalCount = RegExp(
       r'\b(?:involves|requires|consists of|works by|occurs when|happens when|used to|serves to|functions to|helps|allows|enables|is responsible for|is characterized by|defined by|determined by|based on)\b',
@@ -12528,10 +12526,13 @@ class _SecondaryContentPass {
     required List<ParsedContentItem> items,
   }) {
     final parser = const _ContentParser();
-    final headings = items
-        .where((item) => item.type == ParsedContentType.groupedHeading)
-        .toList(growable: false)
-      ..sort((left, right) => left.sourceIndex.compareTo(right.sourceIndex));
+    final headings =
+        items
+            .where((item) => item.type == ParsedContentType.groupedHeading)
+            .toList(growable: false)
+          ..sort(
+            (left, right) => left.sourceIndex.compareTo(right.sourceIndex),
+          );
     if (headings.isEmpty) {
       return const <ParsedContentItem>[];
     }
@@ -12565,8 +12566,8 @@ class _SecondaryContentPass {
             item.sourceIndex - heading.sourceIndex > 8) {
           return false;
         }
-        final relationshipKind =
-            '${item.metadata['relationship_kind'] ?? ''}'.trim();
+        final relationshipKind = '${item.metadata['relationship_kind'] ?? ''}'
+            .trim();
         return relationshipKind == 'formula_explanation' ||
             item.metadata['formula_expression'] != null ||
             item.metadata['variable_meaning'] == true;
@@ -12576,7 +12577,11 @@ class _SecondaryContentPass {
       }
 
       var scannedNonBlank = 0;
-      for (var cursor = startPosition + 1; cursor < nextHeadingStart; cursor++) {
+      for (
+        var cursor = startPosition + 1;
+        cursor < nextHeadingStart;
+        cursor++
+      ) {
         final candidate = lines[cursor];
         if (candidate.isBlank) {
           continue;
@@ -12598,8 +12603,9 @@ class _SecondaryContentPass {
               fallbackConcept: headingTitle,
             ) !=
             null;
-        final variableLike =
-            parser._extractVariableMeaningMatches(candidate.text).isNotEmpty;
+        final variableLike = parser
+            ._extractVariableMeaningMatches(candidate.text)
+            .isNotEmpty;
         final equationLike = parser._looksLikeFormulaExpression(candidate.text);
         if (!formulaLike && !variableLike && !equationLike) {
           continue;
@@ -13096,15 +13102,16 @@ class _DistractorBuilder {
     required ParsedContentItem source,
     required TopicGroup? group,
     required String difficulty,
+    bool includeFallback = false,
   }) {
     return _finalize(
       answer: answer,
-      values: _collect(
+      values: _preferredValues(
         source: source,
         group: group,
-        selector: (item) =>
-            ((item.metadata['term'] as String?) ?? item.title).trim(),
+        selector: _termOptionValue,
         sameCategoryOnly: difficulty == 'hard',
+        includeFallback: includeFallback,
       ),
       seed: '${source.id}:term:$difficulty',
     );
@@ -13172,6 +13179,28 @@ class _DistractorBuilder {
     return item.displayTitle.trim();
   }
 
+  String _termOptionValue(ParsedContentItem item) {
+    final explicit =
+        ((item.metadata['term'] as String?) ??
+                (item.metadata['primary_term'] as String?) ??
+                (item.metadata['concept'] as String?))
+            ?.trim() ??
+        '';
+    if (explicit.isNotEmpty) {
+      return explicit;
+    }
+    if (item.isStructuredDefinition ||
+        item.type == ParsedContentType.factualStatement ||
+        item.type == ParsedContentType.compareContrast ||
+        item.type == ParsedContentType.exampleBased) {
+      final title = item.displayTitle.trim();
+      if (title.isNotEmpty && title != item.type.label) {
+        return title;
+      }
+    }
+    return '';
+  }
+
   List<String> buildStatementOptions({
     required String answer,
     required ParsedContentItem source,
@@ -13214,18 +13243,39 @@ class _DistractorBuilder {
     required ParsedContentItem source,
     required TopicGroup? group,
     required String difficulty,
+    bool includeFallback = false,
   }) {
     return _finalize(
       answer: answer,
-      values: _collect(
+      values: _preferredValues(
         source: source,
         group: group,
-        selector: (item) =>
-            ((item.metadata['concept'] as String?) ?? item.title).trim(),
+        selector: _conceptOptionValue,
         sameCategoryOnly: difficulty == 'hard',
+        includeFallback: includeFallback,
       ),
       seed: '${source.id}:concept:$difficulty',
     );
+  }
+
+  String _conceptOptionValue(ParsedContentItem item) {
+    final explicit =
+        ((item.metadata['concept'] as String?) ??
+                (item.metadata['term'] as String?) ??
+                (item.metadata['primary_term'] as String?))
+            ?.trim() ??
+        '';
+    if (explicit.isNotEmpty) {
+      return explicit;
+    }
+    if (item.type == ParsedContentType.exampleBased ||
+        item.isStructuredDefinition) {
+      final title = item.displayTitle.trim();
+      if (title.isNotEmpty && title != item.type.label) {
+        return title;
+      }
+    }
+    return '';
   }
 
   _FalseVariant? safeFalseDefinitionVariant({
@@ -13571,6 +13621,28 @@ class _DistractorBuilder {
     return changed;
   }
 
+  List<String> _preferredValues({
+    required ParsedContentItem source,
+    required TopicGroup? group,
+    required String Function(ParsedContentItem item) selector,
+    required bool sameCategoryOnly,
+    bool includeFallback = false,
+  }) {
+    final preferred = _collect(
+      source: source,
+      group: group,
+      selector: selector,
+      sameCategoryOnly: sameCategoryOnly,
+    );
+    if (!includeFallback || preferred.length >= 3) {
+      return preferred;
+    }
+    return <String>[
+      ...preferred,
+      ..._collectFallback(source: source, selector: selector),
+    ];
+  }
+
   List<String> _collect({
     required ParsedContentItem source,
     required TopicGroup? group,
@@ -13636,49 +13708,51 @@ class _DistractorBuilder {
     final values = <String>[];
     final seen = <String>{};
 
-    final ranked = _items
-        .where((candidate) {
-          if (candidate.id == source.id || candidate.confidence < 0.62) {
-            return false;
-          }
-          if (requireSameParsedType && candidate.type != source.type) {
-            return false;
-          }
-          final candidateRecordType =
-              '${candidate.metadata['record_type'] ?? ''}'.trim();
-          if (sourceRecordType.isNotEmpty &&
-              candidateRecordType.isNotEmpty &&
-              sourceRecordType != candidateRecordType) {
-            return false;
-          }
-          final candidateDomain =
-              '${candidate.metadata['subject_domain'] ?? ''}'.trim();
-          if (sourceDomain.isNotEmpty &&
-              sourceDomain != 'general' &&
-              candidateDomain.isNotEmpty &&
-              candidateDomain != sourceDomain) {
-            return false;
-          }
-          if (relationshipKind != null && relationshipKind.isNotEmpty) {
-            final candidateRelationship =
-                '${candidate.metadata['relationship_kind'] ?? ''}'.trim();
-            if (candidateRelationship.isNotEmpty &&
-                candidateRelationship != relationshipKind) {
-              return false;
+    final ranked =
+        _items
+            .where((candidate) {
+              if (candidate.id == source.id || candidate.confidence < 0.62) {
+                return false;
+              }
+              if (requireSameParsedType && candidate.type != source.type) {
+                return false;
+              }
+              final candidateRecordType =
+                  '${candidate.metadata['record_type'] ?? ''}'.trim();
+              if (sourceRecordType.isNotEmpty &&
+                  candidateRecordType.isNotEmpty &&
+                  sourceRecordType != candidateRecordType) {
+                return false;
+              }
+              final candidateDomain =
+                  '${candidate.metadata['subject_domain'] ?? ''}'.trim();
+              if (sourceDomain.isNotEmpty &&
+                  sourceDomain != 'general' &&
+                  candidateDomain.isNotEmpty &&
+                  candidateDomain != sourceDomain) {
+                return false;
+              }
+              if (relationshipKind != null && relationshipKind.isNotEmpty) {
+                final candidateRelationship =
+                    '${candidate.metadata['relationship_kind'] ?? ''}'.trim();
+                if (candidateRelationship.isNotEmpty &&
+                    candidateRelationship != relationshipKind) {
+                  return false;
+                }
+              }
+              return true;
+            })
+            .toList(growable: false)
+          ..sort((left, right) {
+            final distanceLeft = (left.sourceIndex - source.sourceIndex).abs();
+            final distanceRight = (right.sourceIndex - source.sourceIndex)
+                .abs();
+            final byDistance = distanceLeft.compareTo(distanceRight);
+            if (byDistance != 0) {
+              return byDistance;
             }
-          }
-          return true;
-        })
-        .toList(growable: false)
-      ..sort((left, right) {
-        final distanceLeft = (left.sourceIndex - source.sourceIndex).abs();
-        final distanceRight = (right.sourceIndex - source.sourceIndex).abs();
-        final byDistance = distanceLeft.compareTo(distanceRight);
-        if (byDistance != 0) {
-          return byDistance;
-        }
-        return right.confidence.compareTo(left.confidence);
-      });
+            return right.confidence.compareTo(left.confidence);
+          });
 
     for (final candidate in ranked) {
       final value = selector(candidate).trim();
@@ -13883,7 +13957,7 @@ class _DistractorBuilder {
     required String seed,
   }) {
     final cleaned = <String>[];
-    final seen = <String>{answer.toLowerCase()};
+    final seen = <String>{answer.trim().toLowerCase()};
     for (final value in values) {
       final normalized = value.trim();
       if (normalized.isEmpty) {
@@ -13903,11 +13977,19 @@ class _DistractorBuilder {
       return const [];
     }
     final options = [answer, ...cleaned.take(3)];
-    final shift = _seed(seed) % options.length;
-    return [
-      for (var index = 0; index < options.length; index++)
-        options[(index + shift) % options.length],
-    ];
+    return _shuffleSeeded(options, seed);
+  }
+
+  List<String> _shuffleSeeded(List<String> values, String seed) {
+    final shuffled = List<String>.of(values);
+    final random = math.Random(_seed(seed));
+    for (var index = shuffled.length - 1; index > 0; index--) {
+      final swapIndex = random.nextInt(index + 1);
+      final current = shuffled[index];
+      shuffled[index] = shuffled[swapIndex];
+      shuffled[swapIndex] = current;
+    }
+    return shuffled;
   }
 
   bool _isTooSimilar(String answer, String candidate) {

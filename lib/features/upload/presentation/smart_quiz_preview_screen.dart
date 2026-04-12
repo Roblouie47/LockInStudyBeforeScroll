@@ -182,6 +182,7 @@ class SmartQuizPreviewScreen extends StatefulWidget {
 
 class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
   static const _cardRadius = AppLayoutTokens.cardRadius;
+  static const _maxSyncPreviewRecoveryChars = 8000;
   static const _quizTypeFilterOrder = <QuizType>[
     QuizType.trueFalse,
     QuizType.identification,
@@ -263,10 +264,11 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
   }
 
   bool get _needsPreviewRecovery =>
-      _items.isEmpty &&
-      _groups.isEmpty &&
-      _records.isEmpty &&
-      _previewSourceText.isNotEmpty;
+      _previewSourceText.isNotEmpty &&
+      (_items.isEmpty ||
+        _groups.isEmpty ||
+        _records.isEmpty ||
+        _basePreview.coverage.totalLineCount <= 0);
 
   void _schedulePreviewRecoveryIfNeeded() {
     if (_attemptedPreviewRecovery || !_needsPreviewRecovery) {
@@ -635,6 +637,10 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
       return preview;
     }
 
+    if (sourceText.length > _maxSyncPreviewRecoveryChars) {
+      return preview;
+    }
+
     try {
       final recovered = _quizGeneratorService.buildPreviewSync(
         noteText: sourceText,
@@ -801,14 +807,6 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
         .length;
     return direct * 2 + grouped + matchingReady;
   }
-
-  int _quizTypeCount(QuizType type) => _generatedCandidates
-      .where((candidate) => candidate.questionTypeId == type.id)
-      .length;
-
-  int _recordQuizTypeCount(QuizType type) => _enabledRecords
-      .where((record) => _primaryQuizTypeForRecord(record) == type)
-      .length;
 
   List<ParsedContentItem> _itemsForGroup(String groupId) => _items
       .where((item) => item.groupId == groupId && item.isEnabled)
@@ -3751,6 +3749,24 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
     ColorScheme scheme,
     SmartQuizPreview preview,
   ) {
+    final enabledRecords = _enabledRecords;
+    final filteredRecords = _filteredRecords;
+    final groupedRecords = _recordsGroupedByType;
+    final recordCountsByType = <QuizType, int>{
+      for (final type in _availableRecordQuizTypeFilters)
+        type: (groupedRecords[type] ?? const <StructuredQuizRecord>[]).length,
+    };
+    final enabledRecordTypeCounts = <StructuredRecordType, int>{
+      for (final type in StructuredRecordType.values) type: 0,
+    };
+    for (final record in preview.records) {
+      if (!record.isEnabled) {
+        continue;
+      }
+      enabledRecordTypeCounts[record.type] =
+          (enabledRecordTypeCounts[record.type] ?? 0) + 1;
+    }
+
     return AppSectionCard(
       accentColor: scheme.primary,
       child: Column(
@@ -3772,8 +3788,7 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
                   (type) => _PreviewStatChip(
                     icon: _iconForRecordType(type),
                     label: type.label,
-                    value:
-                        '${preview.records.where((record) => record.type == type && record.isEnabled).length}',
+                    value: '${enabledRecordTypeCounts[type] ?? 0}',
                   ),
                 )
                 .toList(growable: false),
@@ -3786,7 +3801,7 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
               _QuizTypeFilterChip(
                 key: const ValueKey<String>('record-filter-all'),
                 label: 'All',
-                count: _enabledRecords.length,
+                count: enabledRecords.length,
                 isSelected: _selectedRecordQuizTypeFilter == null,
                 onSelected: () {
                   setState(() {
@@ -3798,7 +3813,7 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
                 return _QuizTypeFilterChip(
                   key: ValueKey<String>('record-filter-${type.id}'),
                   label: _quizTypeLabel(type),
-                  count: _recordQuizTypeCount(type),
+                  count: recordCountsByType[type] ?? 0,
                   isSelected: _selectedRecordQuizTypeFilter == type,
                   onSelected: () {
                     setState(() {
@@ -3815,7 +3830,7 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
               icon: Icons.inventory_2_rounded,
               message: 'No structured records were found yet.',
             )
-          else if (_filteredRecords.isEmpty &&
+          else if (filteredRecords.isEmpty &&
               _selectedRecordQuizTypeFilter != null)
             _PreviewEmptyCard(
               icon: _iconForQuizType(_selectedRecordQuizTypeFilter!),
@@ -3825,7 +3840,6 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
           else if (_selectedRecordQuizTypeFilter == null)
             Builder(
               builder: (context) {
-                final groupedRecords = _recordsGroupedByType;
                 final sections = _availableRecordQuizTypeFilters
                     .where(
                       (type) =>
@@ -3836,14 +3850,14 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
                     .toList(growable: false);
                 if (sections.isEmpty) {
                   return Column(
-                    children: _filteredRecords
+                    children: filteredRecords
                         .asMap()
                         .entries
                         .map((entry) {
                           final record = entry.value;
                           return Padding(
                             padding: EdgeInsets.only(
-                              bottom: entry.key == _filteredRecords.length - 1
+                              bottom: entry.key == filteredRecords.length - 1
                                   ? 0
                                   : 10,
                             ),
@@ -3881,14 +3895,14 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
             )
           else
             Column(
-              children: _filteredRecords
+              children: filteredRecords
                   .asMap()
                   .entries
                   .map((entry) {
                     final record = entry.value;
                     return Padding(
                       padding: EdgeInsets.only(
-                        bottom: entry.key == _filteredRecords.length - 1
+                        bottom: entry.key == filteredRecords.length - 1
                             ? 0
                             : 10,
                       ),
@@ -3964,6 +3978,11 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
 
   Widget _buildGeneratedQuizCard(ThemeData theme, ColorScheme scheme) {
     final groupedCandidates = _candidatesGroupedByType;
+    final filteredCandidates = _filteredCandidates;
+    final candidateCountsByType = <QuizType, int>{
+      for (final type in _availableQuizTypeFilters)
+        type: (groupedCandidates[type] ?? const <SmartQuizCandidate>[]).length,
+    };
     return AppSectionCard(
       accentColor: scheme.secondary,
       child: Column(
@@ -3996,7 +4015,7 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
                 return _QuizTypeFilterChip(
                   key: ValueKey<String>('candidate-filter-${type.id}'),
                   label: _quizTypeLabel(type),
-                  count: _quizTypeCount(type),
+                  count: candidateCountsByType[type] ?? 0,
                   isSelected: _selectedQuizTypeFilter == type,
                   onSelected: () {
                     setState(() {
@@ -4020,7 +4039,7 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
               message:
                   'No quiz items are ready from the current structure yet. Refine or enable more reliable content first.',
             )
-          else if (_filteredCandidates.isEmpty &&
+          else if (filteredCandidates.isEmpty &&
               _selectedQuizTypeFilter != null)
             _PreviewEmptyCard(
               icon: _iconForQuizType(_selectedQuizTypeFilter!),
@@ -4041,7 +4060,7 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
 
                 if (sections.isEmpty) {
                   return Column(
-                    children: _filteredCandidates
+                    children: filteredCandidates
                         .asMap()
                         .entries
                         .map((entry) {
@@ -4052,7 +4071,7 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
                           return Padding(
                             padding: EdgeInsets.only(
                               bottom:
-                                  entry.key == _filteredCandidates.length - 1
+                                  entry.key == filteredCandidates.length - 1
                                   ? 0
                                   : 10,
                             ),
@@ -4096,7 +4115,7 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
             )
           else
             Column(
-              children: _filteredCandidates
+              children: filteredCandidates
                   .asMap()
                   .entries
                   .map((entry) {
@@ -4104,7 +4123,7 @@ class _SmartQuizPreviewScreenState extends State<SmartQuizPreviewScreen> {
                     final type = _displayQuizTypeForCandidate(candidate);
                     return Padding(
                       padding: EdgeInsets.only(
-                        bottom: entry.key == _filteredCandidates.length - 1
+                        bottom: entry.key == filteredCandidates.length - 1
                             ? 0
                             : 10,
                       ),

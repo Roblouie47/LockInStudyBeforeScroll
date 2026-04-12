@@ -11,6 +11,16 @@ Reference backend implementation in this repository:
 Billing routes implemented in the reference service:
 - `POST /v1/billing/google-play/verification-session`
 - `POST /v1/billing/google-play/verify-remove-ads`
+- `POST /v1/billing/google-play/rtdn`
+
+Minimum backend environment for the reference service:
+- `BILLING_GOOGLE_SERVICE_ACCOUNT_EMAIL`
+- `BILLING_GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY_PEM`
+- `BILLING_SESSION_HMAC_SECRET`
+- `BILLING_PROOF_SIGNING_PRIVATE_KEY_PEM`
+- `BILLING_RTDN_AUTH_TOKEN`
+- `BILLING_ALLOWED_PACKAGES`
+- `BILLING_ALLOWED_PRODUCT_IDS`
 
 ## Security Baseline
 - Trust source of truth: backend-verified Google Play purchase data.
@@ -42,10 +52,10 @@ Backend must:
 Backend response (minimum):
 - `authToken` (short-lived, scoped to billing verify)
 - `flowId`
-- `integrityNonce`
+- `integrityMode: "standard"`
 - `issuedAtMs`
 - `expiresAtMs`
-- `requiresIntegrity` (normally true)
+- `requiresIntegrity` (normally true; may be `false` only for backend-confirmed Google Play license-test purchases on trusted Play installs)
 
 ### 2) Verify Purchase
 `POST /v1/billing/google-play/verify-remove-ads`
@@ -57,28 +67,29 @@ Client headers:
 Client body includes:
 - purchase payload fields (`purchaseToken`, `orderId`, `productId`, `packageName`)
 - `verificationSession` metadata (`flowId`, timestamps)
-- Play Integrity token + nonce
+- Play Integrity Standard token bound to the exact verify payload via `requestHash`
 
 Backend must reject requests when:
 - Auth token is missing, expired, invalid, wrong scope, or wrong audience.
 - Header flow id does not match token/session flow id.
 - Session is expired, reused, or unknown.
-- Integrity token validation fails.
-- Integrity nonce does not match stored nonce.
-- Nonce/session pair was already consumed (replay).
+- Integrity token validation fails when the session requires integrity.
+- Integrity nonce does not match stored nonce when the session requires integrity.
+- Nonce/session pair was already consumed (replay) when the session requires integrity.
 - Google Play purchase token verification fails.
 - Product/package/account binding does not match expected entitlement target.
 
 ## Play Integrity Requirements
 - Verify Integrity token server-side using Google APIs.
-- Enforce nonce equality with server-issued nonce from session creation.
+- Enforce `requestHash` equality with the exact billing action payload.
 - Enforce strict app and device verdict policy for high-value billing actions.
 - Reject weak verdicts in production for entitlement grant paths.
+- License-test billing is a separate backend-controlled policy path. It may skip integrity only when Google Play purchase verification identifies a test purchase, while production and normal user purchases must continue to require integrity.
 
-## Nonce and Replay Protection
-- Nonce must be single-use and session-bound.
-- Nonce TTL must not outlive session TTL.
-- Replay attempts must be rejected and logged as abuse events.
+## Replay Protection
+- Standard Integrity requests must be bound to the exact verify request via `requestHash`.
+- Integrity tokens and billing verify sessions must be single-use.
+- Session TTL must remain short and replay attempts must be rejected and logged as abuse events.
 - Session tokens must be short-lived and invalid after first successful verify where policy requires.
 
 ## Rate Limiting and Abuse Controls
@@ -128,6 +139,12 @@ TTL policy guidance:
 - Never trust restore callback without backend validation.
 - Legitimate buyers should restore successfully once server checks pass.
 
+## RTDN Revocation Path
+- Configure Google Play RTDN to call `POST /v1/billing/google-play/rtdn`.
+- Protect the RTDN endpoint with backend authentication and idempotent message handling.
+- On refund, chargeback, cancellation, or other void/revocation signals, update entitlement state immediately on the backend.
+- Client refresh must pull backend truth on app launch and app foreground so revoked entitlements do not survive locally.
+
 ## Logging and Diagnostics Safety
 Do not log raw:
 - purchase tokens
@@ -142,7 +159,7 @@ Log only safe metadata such as status codes, reason categories, and anonymized c
 The app now:
 - Removes static API-key billing header trust.
 - Requires short-lived session auth for verify calls.
-- Uses server-provided integrity nonce in attestation request.
+- Uses Play Integrity Standard requests bound to the verify action with `requestHash`.
 - Binds proof validation to verification flow id on fresh verifies.
 - Applies local anti-abuse throttling before verification calls.
 

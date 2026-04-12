@@ -50,11 +50,14 @@ class _NotesScreenState extends State<NotesScreen> {
   List<NoteModel> _visibleNotes = const <NoteModel>[];
   final Set<int> _pinnedIds = <int>{};
   final Set<int> _selectedNoteIds = <int>{};
+  final Map<int, String> _searchCorpusByNoteId = <int, String>{};
 
   Timer? _draftTimer;
   String _sourceFilter = 'all';
   String _sortMode = 'recent';
   String _searchQuery = '';
+  String _lastWordCountSource = '';
+  int _lastWordCount = 0;
   String _lastSavedDraftTitle = '';
   String _lastSavedDraftContent = '';
   bool _isLoading = false;
@@ -122,8 +125,14 @@ class _NotesScreenState extends State<NotesScreen> {
           if (query.isEmpty) {
             return true;
           }
-          return note.title.toLowerCase().contains(query) ||
-              note.content.toLowerCase().contains(query);
+          final noteId = note.id;
+          if (noteId != null) {
+            final indexed = _searchCorpusByNoteId[noteId];
+            if (indexed != null) {
+              return indexed.contains(query);
+            }
+          }
+          return _buildSearchCorpus(note).contains(query);
         })
         .toList(growable: false);
 
@@ -148,6 +157,21 @@ class _NotesScreenState extends State<NotesScreen> {
     _visibleNotes = List<NoteModel>.unmodifiable(items);
   }
 
+  String _buildSearchCorpus(NoteModel note) {
+    return '${note.title} ${note.content}'.toLowerCase();
+  }
+
+  void _rebuildSearchCorpusIndex() {
+    _searchCorpusByNoteId.clear();
+    for (final note in _notes) {
+      final noteId = note.id;
+      if (noteId == null) {
+        continue;
+      }
+      _searchCorpusByNoteId[noteId] = _buildSearchCorpus(note);
+    }
+  }
+
   Future<void> _loadInitialState() async {
     setState(() => _isLoading = true);
     await Future.wait([_loadNotes(), _loadPinnedIds(), _restoreDraft()]);
@@ -170,6 +194,7 @@ class _NotesScreenState extends State<NotesScreen> {
         _notes
           ..clear()
           ..addAll(notes);
+        _rebuildSearchCorpusIndex();
         _pinnedIds.removeWhere((id) => !_notes.any((n) => n.id == id));
         _selectedNoteIds.removeWhere((id) => !_notes.any((n) => n.id == id));
         _recomputeVisibleNotes();
@@ -211,6 +236,7 @@ class _NotesScreenState extends State<NotesScreen> {
     } else {
       _notes[index] = note;
     }
+    _searchCorpusByNoteId[noteId] = _buildSearchCorpus(note);
     _sortNotesInPlace(_notes);
     _recomputeVisibleNotes();
   }
@@ -442,6 +468,7 @@ class _NotesScreenState extends State<NotesScreen> {
     if (mounted) {
       setState(() {
         _notes.removeWhere((entry) => entry.id == id);
+        _searchCorpusByNoteId.remove(id);
         _pinnedIds.remove(id);
         _selectedNoteIds.remove(id);
         if (wasEditingDeletedNote) {
@@ -470,6 +497,7 @@ class _NotesScreenState extends State<NotesScreen> {
         _notes
           ..clear()
           ..addAll(previousNotes);
+        _rebuildSearchCorpusIndex();
         _pinnedIds
           ..clear()
           ..addAll(previousPinnedIds);
@@ -664,14 +692,22 @@ class _NotesScreenState extends State<NotesScreen> {
   }
 
   int get _wordCount {
-    final text = _contentController.text.trim();
-    if (text.isEmpty) {
+    final text = _contentController.text;
+    if (text == _lastWordCountSource) {
+      return _lastWordCount;
+    }
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) {
+      _lastWordCountSource = text;
+      _lastWordCount = 0;
       return 0;
     }
-    return text
+    _lastWordCountSource = text;
+    _lastWordCount = trimmed
         .split(RegExp(r'\s+'))
         .where((word) => word.trim().isNotEmpty)
         .length;
+    return _lastWordCount;
   }
 
   Future<void> _openPreview(NoteModel note, {bool startInEdit = false}) async {

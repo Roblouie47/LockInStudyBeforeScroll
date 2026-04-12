@@ -52,15 +52,15 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
-  test('rewarded ad messaging consistently uses the 10-second duration', () {
-    expect(QuizActionAdService.rewardedAdDuration, const Duration(seconds: 10));
+  test('rewarded ad messaging uses action-specific durations', () {
+    expect(QuizActionAdService.rewardedAdDuration, const Duration(seconds: 30));
     expect(
       QuizAdAction.createQuiz.helperMessage,
-      contains('10-second rewarded ad'),
+      contains('30-second rewarded ad'),
     );
     expect(
       QuizAdAction.generateQuiz.helperMessage,
-      contains('10-second rewarded ad'),
+      contains('20-second rewarded ad'),
     );
   });
 
@@ -179,7 +179,7 @@ void main() {
       // Inline config string test for Play Store link and share message
       expect(
         AppFeatureConfig.playStoreUrl,
-        'https://play.google.com/store/apps/details?id=com.lockin.app',
+        'https://play.google.com/store/apps/details?id=com.lockin.study',
       );
       expect(
         AppShareService.buildShareMessage(),
@@ -396,65 +396,63 @@ void main() {
     },
   );
 
-  testWidgets(
-    'step 4 enables direct generate when source text is valid',
-    (tester) async {
-      await tester.pumpWidget(
-        MaterialApp(
-          home: StudyUploadScreen(
-            internetCheckOverride: () async =>
-                const QuizInternetConnectionStatus(
-                  isOnline: true,
-                  checkFailed: false,
-                ),
-            quizActionAccessOverride: (action) async => true,
+  testWidgets('step 4 enables direct generate when source text is valid', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StudyUploadScreen(
+          internetCheckOverride: () async => const QuizInternetConnectionStatus(
+            isOnline: true,
+            checkFailed: false,
           ),
+          quizActionAccessOverride: (action) async => true,
         ),
-      );
+      ),
+    );
 
-      await tester.pumpAndSettle();
+    await tester.pumpAndSettle();
 
-      await tester.tap(
-        find.widgetWithText(FilledButton, 'Watch Ad to Create Quiz'),
-      );
-      await tester.pumpAndSettle();
+    await tester.tap(
+      find.widgetWithText(FilledButton, 'Watch Ad to Create Quiz'),
+    );
+    await tester.pumpAndSettle();
 
-      await tester.enterText(
-        find.widgetWithText(TextField, 'Study file title'),
-        'Communication Reviewer',
-      );
-      await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Study file title'),
+      'Communication Reviewer',
+    );
+    await tester.pumpAndSettle();
 
-      await tester.tap(find.widgetWithText(FilledButton, 'Next'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(FilledButton, 'Next'));
-      await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Next'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Next'));
+    await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Identification'));
-      await tester.pumpAndSettle();
+    await tester.tap(find.text('Identification'));
+    await tester.pumpAndSettle();
 
-      await tester.tap(find.widgetWithText(FilledButton, 'Next'));
-      await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Next'));
+    await tester.pumpAndSettle();
 
-      final generateFinder = find.widgetWithText(
-        FilledButton,
-        'Watch ad to generate',
-      );
-      expect(generateFinder, findsOneWidget);
-      var generateButton = tester.widget<FilledButton>(generateFinder);
-      expect(generateButton.onPressed, isNull);
+    final generateFinder = find.widgetWithText(
+      FilledButton,
+      'Watch ad to generate',
+    );
+    expect(generateFinder, findsOneWidget);
+    var generateButton = tester.widget<FilledButton>(generateFinder);
+    expect(generateButton.onPressed, isNull);
 
-      await tester.enterText(
-        find.byType(TextField).last,
-        'Communication is the process of sharing information with a receiver.',
-      );
-      await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byType(TextField).last,
+      'Communication is the process of sharing information with a receiver.',
+    );
+    await tester.pumpAndSettle();
 
-      generateButton = tester.widget<FilledButton>(generateFinder);
-      expect(generateButton.onPressed, isNotNull);
-      expect(find.widgetWithText(FilledButton, 'Review structure'), findsNothing);
-    },
-  );
+    generateButton = tester.widget<FilledButton>(generateFinder);
+    expect(generateButton.onPressed, isNotNull);
+    expect(find.widgetWithText(FilledButton, 'Review structure'), findsNothing);
+  });
 
   testWidgets('step 4 keeps extracted text box visible when keyboard opens', (
     tester,
@@ -616,7 +614,10 @@ void main() {
       expect(generateFinder, findsOneWidget);
       final generateButton = tester.widget<FilledButton>(generateFinder);
       expect(generateButton.onPressed, isNotNull);
-      expect(find.widgetWithText(FilledButton, 'Review structure'), findsNothing);
+      expect(
+        find.widgetWithText(FilledButton, 'Review structure'),
+        findsNothing,
+      );
     }
 
     await openToStep4('Direct Flow Check');

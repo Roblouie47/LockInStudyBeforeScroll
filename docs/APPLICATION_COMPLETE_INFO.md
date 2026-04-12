@@ -3,7 +3,7 @@
 ## Document Metadata
 - Product: LockIn - Study Before Scroll
 - App name (Android label): LockIn
-- Bundle/application namespace: com.lockin.app
+- Bundle/application namespace: com.lockin.study
 - Repository/workspace root: c:/lockin
 - Effective documentation date: 2026-04-03
 - Document purpose: Complete product, technical, operational, and release reference for the current application build.
@@ -200,7 +200,7 @@ Monitoring guidance:
 
 ## 11) Platform and Build Configuration
 ### 11.1 Android
-- Namespace/applicationId: com.lockin.app
+- Namespace/applicationId: com.lockin.study
 - Min SDK: 26
 - Java/Kotlin target: 17
 - Compile target from Flutter toolchain config

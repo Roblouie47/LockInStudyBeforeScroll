@@ -448,6 +448,62 @@ class LockedAppQuizProgress {
   }
 }
 
+enum LockedAppQuizSourceMode {
+  single('single', 'Single source'),
+  inOrder('in_order', 'In Order'),
+  randomized('randomized', 'Randomize'),
+  roundRobinPerQuestion(
+    'round_robin_per_question',
+    'Switching',
+  );
+
+  const LockedAppQuizSourceMode(this.id, this.label);
+
+  final String id;
+  final String label;
+
+  static const List<LockedAppQuizSourceMode> multiSourceModes =
+      <LockedAppQuizSourceMode>[
+        LockedAppQuizSourceMode.inOrder,
+        LockedAppQuizSourceMode.randomized,
+        LockedAppQuizSourceMode.roundRobinPerQuestion,
+      ];
+
+  static LockedAppQuizSourceMode fromRaw(Object? rawValue) {
+    final raw = '${rawValue ?? ''}'.trim();
+    if (raw.isEmpty) {
+      return LockedAppQuizSourceMode.single;
+    }
+    final normalized = raw
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9]+'), '_')
+        .replaceAll(RegExp(r'_+'), '_')
+        .replaceAll(RegExp(r'^_|_$'), '');
+    switch (normalized) {
+      case 'in_order':
+      case 'ordered':
+      case 'order':
+        return LockedAppQuizSourceMode.inOrder;
+      case 'randomized':
+      case 'randomize':
+      case 'random':
+      case 'shuffled':
+      case 'shuffle':
+        return LockedAppQuizSourceMode.randomized;
+      case 'round_robin_per_question':
+      case 'round_robin':
+      case 'switch_1_quiz_every_quiz_button':
+      case 'switch_1_quiz_every_question':
+      case 'switch_per_question':
+      case 'rotate_per_question':
+        return LockedAppQuizSourceMode.roundRobinPerQuestion;
+      case 'single':
+      default:
+        return LockedAppQuizSourceMode.single;
+    }
+  }
+}
+
 class LockedAppQuizConfig {
   const LockedAppQuizConfig({
     required this.requiredCorrectAnswers,
@@ -455,6 +511,7 @@ class LockedAppQuizConfig {
     required this.quizTypeIds,
     required this.sourceFileNames,
     required this.questionCountByType,
+    this.sourceMode = LockedAppQuizSourceMode.single,
   });
 
   static const int _defaultRequiredCorrectAnswers = 1;
@@ -467,6 +524,7 @@ class LockedAppQuizConfig {
     quizTypeIds: <String>[_defaultQuizTypeId],
     sourceFileNames: <String>[],
     questionCountByType: <QuizType, int>{QuizType.trueFalse: 1},
+    sourceMode: LockedAppQuizSourceMode.single,
   );
 
   final int requiredCorrectAnswers;
@@ -474,6 +532,7 @@ class LockedAppQuizConfig {
   final List<String> quizTypeIds;
   final List<String> sourceFileNames;
   final Map<QuizType, int> questionCountByType;
+  final LockedAppQuizSourceMode sourceMode;
 
   String get primaryQuizTypeId =>
       quizTypeIds.isEmpty ? _defaultQuizTypeId : quizTypeIds.first;
@@ -485,6 +544,19 @@ class LockedAppQuizConfig {
       questionCountByType.values.fold<int>(0, (sum, value) => sum + value);
 
   int itemCountFor(QuizType type) => questionCountByType[type] ?? 0;
+
+  LockedAppQuizSourceMode get effectiveSourceMode {
+    if (sourceFileNames.length < 2) {
+      return LockedAppQuizSourceMode.single;
+    }
+    return sourceMode == LockedAppQuizSourceMode.single
+        ? LockedAppQuizSourceMode.inOrder
+        : sourceMode;
+  }
+
+  LockedAppQuizConfig normalizedForSourceSelection() {
+    return this;
+  }
 
   String get quizTypeLabel {
     final resolvedTypes = quizTypes;
@@ -513,6 +585,7 @@ class LockedAppQuizConfig {
     List<String>? quizTypeIds,
     List<String>? sourceFileNames,
     Map<QuizType, int>? questionCountByType,
+    LockedAppQuizSourceMode? sourceMode,
   }) {
     return LockedAppQuizConfig(
       requiredCorrectAnswers:
@@ -522,18 +595,21 @@ class LockedAppQuizConfig {
       quizTypeIds: quizTypeIds ?? this.quizTypeIds,
       sourceFileNames: sourceFileNames ?? this.sourceFileNames,
       questionCountByType: questionCountByType ?? this.questionCountByType,
+      sourceMode: sourceMode ?? this.sourceMode,
     );
   }
 
   Map<String, dynamic> toMap() {
+    final normalizedConfig = normalizedForSourceSelection();
     return {
-      'requiredCorrectAnswers': requiredCorrectAnswers,
-      'relockIntervalMinutes': relockIntervalMinutes,
-      'quizType': primaryQuizTypeId,
-      'quizTypes': quizTypeIds,
-      'sourceFiles': sourceFileNames,
+      'requiredCorrectAnswers': normalizedConfig.requiredCorrectAnswers,
+      'relockIntervalMinutes': normalizedConfig.relockIntervalMinutes,
+      'quizType': normalizedConfig.primaryQuizTypeId,
+      'quizTypes': normalizedConfig.quizTypeIds,
+      'sourceFiles': normalizedConfig.sourceFileNames,
+      'sourceMode': normalizedConfig.sourceMode.id,
       'questionCountByType': {
-        for (final entry in questionCountByType.entries)
+        for (final entry in normalizedConfig.questionCountByType.entries)
           entry.key.id: entry.value,
       },
     };
@@ -604,9 +680,22 @@ class LockedAppQuizConfig {
             ?.whereType<String>()
             .map((value) => value.trim())
             .where((value) => value.isNotEmpty)
-            .toSet()
             .toList(growable: false) ??
         const <String>[];
+    final normalizedUniqueSourceFiles = <String>[];
+    final seenSourceFiles = <String>{};
+    for (final sourceFile in normalizedSourceFiles) {
+      final normalizedSourceFile =
+          LockedAppQuizService._normalizeSourceIdentity(sourceFile);
+      if (normalizedSourceFile.isEmpty ||
+          !seenSourceFiles.add(normalizedSourceFile)) {
+        continue;
+      }
+      normalizedUniqueSourceFiles.add(sourceFile);
+    }
+    final parsedSourceMode = LockedAppQuizSourceMode.fromRaw(
+      map['sourceMode'] ?? map['source_mode'],
+    );
 
     final parsedQuestionCountByType = <QuizType, int>{};
     final rawQuestionCountByType = map['questionCountByType'];
@@ -673,11 +762,12 @@ class LockedAppQuizConfig {
       ),
       relockIntervalMinutes: relock.clamp(1, 60),
       quizTypeIds: normalizedQuizTypeIds,
-      sourceFileNames: normalizedSourceFiles,
+      sourceFileNames: normalizedUniqueSourceFiles,
       questionCountByType: normalizedQuestionCountByType.isEmpty
           ? defaultValue.questionCountByType
           : normalizedQuestionCountByType,
-    );
+      sourceMode: parsedSourceMode,
+    ).normalizedForSourceSelection();
   }
 }
 
@@ -755,11 +845,12 @@ class LockedAppQuizService {
   }
 
   static String _sharedQuizSetIdentity(LockedAppQuizConfig config) {
-    final normalizedSources = _normalizedSourceIdentitySet(
-      config.sourceFileNames,
-    ).toList(growable: false)..sort();
+    final normalizedConfig = config.normalizedForSourceSelection();
+    final normalizedSources = _normalizedOrderedSourceList(
+      normalizedConfig.sourceFileNames,
+    );
     final normalizedTypeCounts = <String, int>{
-      for (final entry in config.questionCountByType.entries)
+      for (final entry in normalizedConfig.questionCountByType.entries)
         if (entry.value > 0) entry.key.id: entry.value,
     };
     final sortedTypeIds = normalizedTypeCounts.keys.toList(growable: false)
@@ -767,7 +858,7 @@ class LockedAppQuizService {
     final normalizedTypeCountsToken = sortedTypeIds
         .map((typeId) => '$typeId:${normalizedTypeCounts[typeId]}')
         .join(',');
-    return '${normalizedSources.join(',')}|$normalizedTypeCountsToken';
+    return '${normalizedConfig.effectiveSourceMode.id}|${normalizedSources.join(',')}|$normalizedTypeCountsToken';
   }
 
   static String configuredPoolIdentity(LockedAppQuizConfig config) {
@@ -835,18 +926,20 @@ class LockedAppQuizService {
     required Iterable<String> selectedSourceFiles,
     required Iterable<String> availableSourceFiles,
   }) {
-    final available = availableSourceFiles
-        .map((value) => value.trim())
-        .where((value) => value.isNotEmpty)
-        .toSet();
-    return selectedSourceFiles
-        .map((value) => value.trim())
-        .where((value) => value.isNotEmpty && available.contains(value))
-        .toSet()
-        .toList(growable: false)
-      ..sort(
-        (left, right) => left.toLowerCase().compareTo(right.toLowerCase()),
-      );
+    final selected = _normalizedSourceIdentitySet(selectedSourceFiles);
+    final sanitized = <String>[];
+    final seen = <String>{};
+    for (final availableSourceFile in availableSourceFiles) {
+      final trimmed = availableSourceFile.trim();
+      final normalized = _normalizeSourceIdentity(trimmed);
+      if (trimmed.isEmpty ||
+          !selected.contains(normalized) ||
+          !seen.add(normalized)) {
+        continue;
+      }
+      sanitized.add(trimmed);
+    }
+    return sanitized;
   }
 
   static Future<Map<String, LockedAppQuizProgress>> loadAllProgress() async {
@@ -1161,13 +1254,21 @@ class LockedAppQuizService {
     Set<String> currentPoolQuestionKeys = const <String>{},
     math.Random? random,
   }) {
-    final deduplicatedQuestions =
-        QuizSessionService.deduplicateSessionQuestions(questions);
+    final normalizedConfig = config.normalizedForSourceSelection();
+    final deduplicatedQuestions = _filterQuestionsToConfiguredSources(
+      QuizSessionService.deduplicateSessionQuestions(questions),
+      normalizedConfig.sourceFileNames,
+    );
     final requestedTypes = config.quizTypes;
     final targetCounts = <QuizType, int>{
       for (final type in requestedTypes)
-        if (config.itemCountFor(type) > 0) type: config.itemCountFor(type),
+        if (normalizedConfig.itemCountFor(type) > 0)
+          type: normalizedConfig.itemCountFor(type),
     };
+    final effectiveSourceMode = normalizedConfig.effectiveSourceMode;
+    final orderedSourceIds = _normalizedOrderedSourceList(
+      normalizedConfig.sourceFileNames,
+    );
     final availableCounts = availableCountsByType(
       deduplicatedQuestions,
       quizTypes: targetCounts.keys,
@@ -1189,42 +1290,22 @@ class LockedAppQuizService {
         return questionKey(left).compareTo(questionKey(right));
       });
 
-      final persistedPool = <QuestionModel>[];
-      final persistedPoolKeys = <String>{};
-      for (final question in availablePool) {
-        final key = questionKey(question);
-        if (!currentPoolQuestionKeys.contains(key) ||
-            !persistedPoolKeys.add(key)) {
-          continue;
-        }
-        persistedPool.add(question);
-      }
-
-      final configuredPool = <QuestionModel>[];
-      final configuredPoolKeys = <String>{};
-      if (configuredCount > 0) {
-        if (persistedPool.isNotEmpty) {
-          for (final question in persistedPool.take(configuredCount)) {
-            final key = questionKey(question);
-            if (configuredPoolKeys.add(key)) {
-              configuredPool.add(question);
-            }
-          }
-        }
-
-        for (final question in availablePool) {
-          if (configuredPool.length >= configuredCount) {
-            break;
-          }
-          final key = questionKey(question);
-          if (configuredPoolKeys.contains(key) ||
-              masteredQuestionKeys.contains(key)) {
-            continue;
-          }
-          configuredPoolKeys.add(key);
-          configuredPool.add(question);
-        }
-      }
+      final configuredPool = effectiveSourceMode == LockedAppQuizSourceMode.single
+          ? _selectConfiguredPoolForSingleSourceBehavior(
+              availablePool: availablePool,
+              configuredCount: configuredCount,
+              currentPoolQuestionKeys: currentPoolQuestionKeys,
+              masteredQuestionKeys: masteredQuestionKeys,
+            )
+          : _selectConfiguredPoolForMultiSourceBehavior(
+              availablePool: availablePool,
+              configuredCount: configuredCount,
+              sourceMode: effectiveSourceMode,
+              orderedSourceIds: orderedSourceIds,
+              currentPoolQuestionKeys: currentPoolQuestionKeys,
+              masteredQuestionKeys: masteredQuestionKeys,
+              random: random,
+            );
       poolByType[type] = configuredPool;
 
       final pool = configuredPool
@@ -1233,18 +1314,21 @@ class LockedAppQuizService {
           )
           .toList(growable: true);
 
-      pool.sort((left, right) {
-        final leftAttempted = attemptedQuestionKeys.contains(questionKey(left));
-        final rightAttempted = attemptedQuestionKeys.contains(
-          questionKey(right),
-        );
-        if (leftAttempted != rightAttempted) {
-          return leftAttempted ? 1 : -1;
-        }
-        return _compareQuestions(left, right);
-      });
+      if (effectiveSourceMode == LockedAppQuizSourceMode.single) {
+        pool.sort((left, right) {
+          final leftAttempted = attemptedQuestionKeys.contains(questionKey(left));
+          final rightAttempted = attemptedQuestionKeys.contains(
+            questionKey(right),
+          );
+          if (leftAttempted != rightAttempted) {
+            return leftAttempted ? 1 : -1;
+          }
+          return _compareQuestions(left, right);
+        });
+      }
 
-      if (shuffleQuestions) {
+      if (shuffleQuestions &&
+          effectiveSourceMode == LockedAppQuizSourceMode.single) {
         final unseen = pool
             .where(
               (question) =>
@@ -1298,10 +1382,20 @@ class LockedAppQuizService {
       }
     }
 
-    if (shuffleQuestions) {
+    if (effectiveSourceMode == LockedAppQuizSourceMode.single && shuffleQuestions) {
       selectedQuestions.shuffle(random);
-    } else {
+    } else if (effectiveSourceMode == LockedAppQuizSourceMode.single) {
       selectedQuestions.sort(_compareQuestions);
+    } else {
+      final orderedQuestions = _orderQuestionsForMultiSourceMode(
+        questions: selectedQuestions,
+        sourceMode: effectiveSourceMode,
+        orderedSourceIds: orderedSourceIds,
+        random: random,
+      );
+      selectedQuestions
+        ..clear()
+        ..addAll(orderedQuestions);
     }
 
     return LockedAppQuizSelectionResult(
@@ -1318,6 +1412,274 @@ class LockedAppQuizService {
 
   static String questionKey(QuestionModel question) {
     return QuizSessionService.sessionQuestionKey(question);
+  }
+
+  static List<String> _normalizedOrderedSourceList(
+    Iterable<String> sourceFiles,
+  ) {
+    final orderedSources = <String>[];
+    final seen = <String>{};
+    for (final sourceFile in sourceFiles) {
+      final normalized = _normalizeSourceIdentity(sourceFile);
+      if (normalized.isEmpty || !seen.add(normalized)) {
+        continue;
+      }
+      orderedSources.add(normalized);
+    }
+    return orderedSources;
+  }
+
+  static List<QuestionModel> _filterQuestionsToConfiguredSources(
+    List<QuestionModel> questions,
+    Iterable<String> selectedSourceFiles,
+  ) {
+    final selectedSources = _normalizedSourceIdentitySet(selectedSourceFiles);
+    if (selectedSources.isEmpty) {
+      return questions;
+    }
+    return questions
+        .where(
+          (question) => selectedSources.contains(
+            _normalizeSourceIdentity(question.sourceFile ?? ''),
+          ),
+        )
+        .toList(growable: false);
+  }
+
+  static List<QuestionModel> _selectConfiguredPoolForSingleSourceBehavior({
+    required List<QuestionModel> availablePool,
+    required int configuredCount,
+    required Set<String> currentPoolQuestionKeys,
+    required Set<String> masteredQuestionKeys,
+  }) {
+    final persistedPool = <QuestionModel>[];
+    final persistedPoolKeys = <String>{};
+    for (final question in availablePool) {
+      final key = questionKey(question);
+      if (!currentPoolQuestionKeys.contains(key) ||
+          !persistedPoolKeys.add(key)) {
+        continue;
+      }
+      persistedPool.add(question);
+    }
+
+    final configuredPool = <QuestionModel>[];
+    final configuredPoolKeys = <String>{};
+    if (configuredCount <= 0) {
+      return configuredPool;
+    }
+
+    for (final question in persistedPool.take(configuredCount)) {
+      final key = questionKey(question);
+      if (configuredPoolKeys.add(key)) {
+        configuredPool.add(question);
+      }
+    }
+
+    for (final question in availablePool) {
+      if (configuredPool.length >= configuredCount) {
+        break;
+      }
+      final key = questionKey(question);
+      if (configuredPoolKeys.contains(key) || masteredQuestionKeys.contains(key)) {
+        continue;
+      }
+      configuredPoolKeys.add(key);
+      configuredPool.add(question);
+    }
+    return configuredPool;
+  }
+
+  static List<QuestionModel> _selectConfiguredPoolForMultiSourceBehavior({
+    required List<QuestionModel> availablePool,
+    required int configuredCount,
+    required LockedAppQuizSourceMode sourceMode,
+    required List<String> orderedSourceIds,
+    required Set<String> currentPoolQuestionKeys,
+    required Set<String> masteredQuestionKeys,
+    math.Random? random,
+  }) {
+    final configuredPool = <QuestionModel>[];
+    final configuredPoolKeys = <String>{};
+    if (configuredCount <= 0) {
+      return configuredPool;
+    }
+
+    for (final question in availablePool) {
+      final key = questionKey(question);
+      if (!currentPoolQuestionKeys.contains(key) ||
+          !configuredPoolKeys.add(key)) {
+        continue;
+      }
+      configuredPool.add(question);
+      if (configuredPool.length >= configuredCount) {
+        return configuredPool;
+      }
+    }
+
+    final availableBySource = _groupQuestionsBySource(
+      questions: availablePool,
+      orderedSourceIds: orderedSourceIds,
+      configuredPoolKeys: configuredPoolKeys,
+      masteredQuestionKeys: masteredQuestionKeys,
+      shuffleWithinSource:
+          sourceMode == LockedAppQuizSourceMode.randomized,
+      random: random,
+    );
+
+    switch (sourceMode) {
+      case LockedAppQuizSourceMode.inOrder:
+        for (final sourceId in availableBySource.keys) {
+          for (final question in availableBySource[sourceId]!) {
+            configuredPool.add(question);
+            if (configuredPool.length >= configuredCount) {
+              return configuredPool;
+            }
+          }
+        }
+        return configuredPool;
+      case LockedAppQuizSourceMode.randomized:
+        final randomizer = random ?? math.Random();
+        while (configuredPool.length < configuredCount) {
+          final availableSources = availableBySource.entries
+              .where((entry) => entry.value.isNotEmpty)
+              .map((entry) => entry.key)
+              .toList(growable: false);
+          if (availableSources.isEmpty) {
+            break;
+          }
+          final sourceId =
+              availableSources[randomizer.nextInt(availableSources.length)];
+          final sourceQuestions = availableBySource[sourceId]!;
+          configuredPool.add(sourceQuestions.removeAt(0));
+        }
+        return configuredPool;
+      case LockedAppQuizSourceMode.roundRobinPerQuestion:
+        while (configuredPool.length < configuredCount) {
+          var advanced = false;
+          for (final sourceId in availableBySource.keys) {
+            final sourceQuestions = availableBySource[sourceId]!;
+            if (sourceQuestions.isEmpty) {
+              continue;
+            }
+            configuredPool.add(sourceQuestions.removeAt(0));
+            advanced = true;
+            if (configuredPool.length >= configuredCount) {
+              return configuredPool;
+            }
+          }
+          if (!advanced) {
+            break;
+          }
+        }
+        return configuredPool;
+      case LockedAppQuizSourceMode.single:
+        return configuredPool;
+    }
+  }
+
+  static Map<String, List<QuestionModel>> _groupQuestionsBySource({
+    required List<QuestionModel> questions,
+    required List<String> orderedSourceIds,
+    required Set<String> configuredPoolKeys,
+    required Set<String> masteredQuestionKeys,
+    required bool shuffleWithinSource,
+    math.Random? random,
+  }) {
+    final orderedBuckets = <String, List<QuestionModel>>{
+      for (final sourceId in orderedSourceIds) sourceId: <QuestionModel>[],
+    };
+    for (final question in questions) {
+      final key = questionKey(question);
+      if (configuredPoolKeys.contains(key) || masteredQuestionKeys.contains(key)) {
+        continue;
+      }
+      final sourceId = _normalizeSourceIdentity(question.sourceFile ?? '');
+      (orderedBuckets[sourceId] ??= <QuestionModel>[]).add(question);
+    }
+
+    final overflowSourceIds = orderedBuckets.keys
+        .where((sourceId) => !orderedSourceIds.contains(sourceId))
+        .toList(growable: false)
+      ..sort();
+    for (final sourceId in overflowSourceIds) {
+      final overflowQuestions = orderedBuckets.remove(sourceId);
+      if (overflowQuestions == null) {
+        continue;
+      }
+      orderedBuckets[sourceId] = overflowQuestions;
+    }
+
+    for (final questionsForSource in orderedBuckets.values) {
+      questionsForSource.sort((left, right) {
+        final byOrder = _compareQuestions(left, right);
+        if (byOrder != 0) {
+          return byOrder;
+        }
+        return questionKey(left).compareTo(questionKey(right));
+      });
+      if (shuffleWithinSource) {
+        questionsForSource.shuffle(random ?? math.Random());
+      }
+    }
+    return orderedBuckets;
+  }
+
+  static List<QuestionModel> _orderQuestionsForMultiSourceMode({
+    required List<QuestionModel> questions,
+    required LockedAppQuizSourceMode sourceMode,
+    required List<String> orderedSourceIds,
+    math.Random? random,
+  }) {
+    final orderedBySource = _groupQuestionsBySource(
+      questions: questions,
+      orderedSourceIds: orderedSourceIds,
+      configuredPoolKeys: const <String>{},
+      masteredQuestionKeys: const <String>{},
+      shuffleWithinSource:
+          sourceMode == LockedAppQuizSourceMode.randomized,
+      random: random,
+    );
+    final orderedQuestions = <QuestionModel>[];
+
+    switch (sourceMode) {
+      case LockedAppQuizSourceMode.inOrder:
+        for (final sourceId in orderedBySource.keys) {
+          orderedQuestions.addAll(orderedBySource[sourceId]!);
+        }
+        return orderedQuestions;
+      case LockedAppQuizSourceMode.randomized:
+        final randomizer = random ?? math.Random();
+        while (true) {
+          final availableSources = orderedBySource.entries
+              .where((entry) => entry.value.isNotEmpty)
+              .map((entry) => entry.key)
+              .toList(growable: false);
+          if (availableSources.isEmpty) {
+            return orderedQuestions;
+          }
+          final sourceId =
+              availableSources[randomizer.nextInt(availableSources.length)];
+          orderedQuestions.add(orderedBySource[sourceId]!.removeAt(0));
+        }
+      case LockedAppQuizSourceMode.roundRobinPerQuestion:
+        while (true) {
+          var advanced = false;
+          for (final sourceId in orderedBySource.keys) {
+            final sourceQuestions = orderedBySource[sourceId]!;
+            if (sourceQuestions.isEmpty) {
+              continue;
+            }
+            orderedQuestions.add(sourceQuestions.removeAt(0));
+            advanced = true;
+          }
+          if (!advanced) {
+            return orderedQuestions;
+          }
+        }
+      case LockedAppQuizSourceMode.single:
+        return List<QuestionModel>.from(questions, growable: false);
+    }
   }
 
   static int _compareQuestions(QuestionModel left, QuestionModel right) {

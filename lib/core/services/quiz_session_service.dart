@@ -233,12 +233,15 @@ class QuizSessionService {
       }
       final candidates = uniqueQuestions
           .where((question) => matchesQuizType(question, type))
-          .toList(growable: true);
+          .toList(growable: false);
       if (candidates.isEmpty) {
         continue;
       }
-      candidates.shuffle(randomizer);
-      selected.addAll(candidates.take(math.min(requested, candidates.length)));
+      final orderedCandidates = List<QuestionModel>.from(candidates)
+        ..sort(_compareQuestions);
+      selected.addAll(
+        orderedCandidates.take(math.min(requested, orderedCandidates.length)),
+      );
     }
 
     if (selected.isEmpty) {
@@ -246,7 +249,9 @@ class QuizSessionService {
     }
 
     if (shuffleQuestions) {
-      selected.shuffle(randomizer);
+      final shuffled = List<QuestionModel>.from(selected);
+      shuffled.shuffle(randomizer);
+      return shuffled;
     } else {
       selected.sort(_compareQuestions);
     }

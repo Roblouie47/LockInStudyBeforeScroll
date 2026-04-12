@@ -4,6 +4,10 @@ import 'package:lockin_study_before_scroll/core/models/quiz_type.dart';
 import 'package:lockin_study_before_scroll/core/smart_quiz/smart_quiz_engine.dart';
 import 'package:lockin_study_before_scroll/core/smart_quiz/smart_quiz_models.dart';
 
+String _normalizedSmartText(String value) {
+  return value.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+}
+
 void main() {
   group('SmartQuizEngine', () {
     final engine = SmartQuizEngine();
@@ -1099,6 +1103,99 @@ Osmosis - movement of water across a membrane
         expect(optionCorpus, isNot(contains('photosynthesis')));
         expect(optionCorpus, isNot(contains('mitosis')));
         expect(optionCorpus, isNot(contains('osmosis')));
+      },
+    );
+
+    test(
+      'multiple choice uses extracted terms only with same-topic distractors and shuffled answer positions',
+      () {
+        const source = '''
+Routing
+Router - Device that forwards packets between different networks
+Gateway - Address used to send traffic to other networks
+Subnet Mask - Value that separates network and host portions of an IP address
+Switch - Device that connects multiple devices within a local network
+
+Security
+Firewall - System that filters incoming and outgoing network traffic
+Encryption - Method used to protect data by converting it into coded form
+Authentication - Process that verifies the identity of a user or system
+Authorization - Process that determines which resources an authenticated user can access
+''';
+
+        final preview = engine.buildPreviewSync(
+          sourceText: source,
+          quizTypes: {QuizType.multipleChoice},
+          targetCount: 8,
+          difficulty: 'medium',
+          preserveSourceWording: true,
+        );
+        final result = engine.generate(
+          preview: preview,
+          config: const SmartQuizGenerationConfig(
+            noteId: 12,
+            sourceText: source,
+            targetCount: 8,
+            quizTypes: {QuizType.multipleChoice},
+            perTypeTargetCounts: {QuizType.multipleChoice: 8},
+            difficulty: 'medium',
+            sourceFile: null,
+            preserveSourceWording: true,
+          ),
+        );
+
+        const canonicalDefinitions = <String>{
+          'device that forwards packets between different networks',
+          'address used to send traffic to other networks',
+          'value that separates network and host portions of an ip address',
+          'device that connects multiple devices within a local network',
+          'system that filters incoming and outgoing network traffic',
+          'method used to protect data by converting it into coded form',
+          'process that verifies the identity of a user or system',
+          'process that determines which resources an authenticated user can access',
+        };
+
+        expect(result.candidates.length, greaterThanOrEqualTo(8));
+        expect(
+          result.candidates.every(
+            (candidate) =>
+                candidate.questionTypeId == QuizType.multipleChoice.id &&
+                candidate.options.length == 4,
+          ),
+          isTrue,
+        );
+
+        final routerQuestion = result.candidates.firstWhere(
+          (candidate) => candidate.traceability.sourceRaw
+              .toLowerCase()
+              .contains('router -'),
+        );
+        final normalizedOptions = routerQuestion.options
+            .map(_normalizedSmartText)
+            .toList(growable: false);
+
+        expect(
+          _normalizedSmartText(routerQuestion.question),
+          contains('device that forwards packets between different networks'),
+        );
+        expect(normalizedOptions.toSet().length, 4);
+        expect(normalizedOptions.any(canonicalDefinitions.contains), isFalse);
+        expect(
+          normalizedOptions.every((option) => option.split(' ').length <= 4),
+          isTrue,
+        );
+        expect(normalizedOptions[routerQuestion.correctIndex], 'router');
+
+        final optionCorpus = normalizedOptions.join(' ');
+        expect(optionCorpus, contains('gateway'));
+        expect(optionCorpus, contains('switch'));
+        expect(optionCorpus, isNot(contains('firewall')));
+        expect(optionCorpus, isNot(contains('encryption')));
+
+        final correctIndices = result.candidates
+            .map((candidate) => candidate.correctIndex)
+            .toSet();
+        expect(correctIndices.length, greaterThan(1));
       },
     );
 

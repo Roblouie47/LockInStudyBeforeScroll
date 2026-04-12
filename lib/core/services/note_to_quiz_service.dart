@@ -133,6 +133,13 @@ class _StructuredDefinitionParts {
   final double confidence;
 }
 
+class _CanonicalHeadingContext {
+  const _CanonicalHeadingContext({this.heading, this.subtopic});
+
+  final String? heading;
+  final String? subtopic;
+}
+
 class _StructuredFallbackEntry {
   const _StructuredFallbackEntry({
     required this.id,
@@ -226,6 +233,70 @@ class _CoverageFillResult {
   final _TopicCoverageTracking afterTracking;
   final bool secondPassAttempted;
   final bool secondPassImproved;
+}
+
+class _StrictCanonicalValidation {
+  const _StrictCanonicalValidation({
+    required this.canonicalCount,
+    required this.generatedCountByType,
+    required this.missingCanonicalIdsByType,
+    required this.duplicateCanonicalIdsByType,
+    required this.invalidCanonicalIdsByType,
+    required this.emptyQuestionCount,
+    required this.emptyAnswerCount,
+    required this.duplicateGeneratedItemCount,
+  });
+
+  final int canonicalCount;
+  final Map<QuizType, int> generatedCountByType;
+  final Map<QuizType, Set<String>> missingCanonicalIdsByType;
+  final Map<QuizType, Set<String>> duplicateCanonicalIdsByType;
+  final Map<QuizType, Set<String>> invalidCanonicalIdsByType;
+  final int emptyQuestionCount;
+  final int emptyAnswerCount;
+  final int duplicateGeneratedItemCount;
+
+  bool get isValid {
+    if (emptyQuestionCount > 0 ||
+        emptyAnswerCount > 0 ||
+        duplicateGeneratedItemCount > 0) {
+      return false;
+    }
+
+    for (final entry in generatedCountByType.entries) {
+      if (entry.value != canonicalCount) {
+        return false;
+      }
+    }
+    for (final entry in missingCanonicalIdsByType.values) {
+      if (entry.isNotEmpty) {
+        return false;
+      }
+    }
+    for (final entry in duplicateCanonicalIdsByType.values) {
+      if (entry.isNotEmpty) {
+        return false;
+      }
+    }
+    for (final entry in invalidCanonicalIdsByType.values) {
+      if (entry.isNotEmpty) {
+        return false;
+      }
+    }
+    return true;
+  }
+}
+
+class _StrictCanonicalGenerationResult {
+  const _StrictCanonicalGenerationResult({
+    required this.questions,
+    required this.validation,
+    required this.regenerationAttempts,
+  });
+
+  final List<QuestionModel> questions;
+  final _StrictCanonicalValidation validation;
+  final int regenerationAttempts;
 }
 
 class _QuizTypeTopicCoverage {
@@ -484,8 +555,6 @@ class NoteToQuizService {
   static const int _minimumQuestionCount = 10;
   static const int _maximumQuestionCount =
       AppFeatureConfig.maxQuizQuestionGenerationCount;
-  static const int _maxSourceContentChars =
-      AppFeatureConfig.maxQuizSourceTextChars;
   static const double _relevanceHardFailThreshold = 0.22;
   static const int _minimumWordCount = 70;
   static const int _minimumDistinctTerms = 20;
@@ -603,11 +672,12 @@ class NoteToQuizService {
     if (content.isEmpty && filePath != null && filePath.trim().isNotEmpty) {
       content = await FileTextExtractionService.extractTextFromFile(
         filePath.trim(),
+        fileNameHint: sourceFileNameOverride,
       );
     }
-    final sourceContentWasTruncated =
-        content.trim().length > _maxSourceContentChars;
+    final rawSourceContentLength = content.trim().length;
     content = _normalizeSourceContent(content);
+    final sourceContentWasTruncated = content.length < rawSourceContentLength;
 
     if (content.isEmpty) {
       await OperationalEventService.logEvent(
@@ -642,16 +712,16 @@ class NoteToQuizService {
         if (normalizedQuizTypes.contains(entry.key) && entry.value > 0)
           entry.key: entry.value.clamp(1, _maximumQuestionCount).toInt(),
     };
-    final normalizedQuestionCountByType = _enforceQuestionCountBudget(
+    var normalizedQuestionCountByType = _enforceQuestionCountBudget(
       requestedQuestionCountByType,
     );
     final requestedTotalBeforeCap = requestedQuestionCountByType.values
         .fold<int>(0, (sum, value) => sum + value);
-    final requestedTotal = normalizedQuestionCountByType.values.fold<int>(
+    var requestedTotal = normalizedQuestionCountByType.values.fold<int>(
       0,
       (sum, value) => sum + value,
     );
-    final targetQuestionCount = requestedTotal > 0
+    var targetQuestionCount = requestedTotal > 0
         ? requestedTotal.clamp(1, _maximumQuestionCount).toInt()
         : _minimumQuestionCount;
     final sourceFileName = _resolveSourceFileName(
@@ -667,7 +737,7 @@ class NoteToQuizService {
           difficulty: normalizedDifficulty,
           preserveSourceWording: true,
         );
-    final minimumAcceptedQuestionCount = aiOnlyMode
+    var minimumAcceptedQuestionCount = aiOnlyMode
         ? targetQuestionCount
         : QuizGenerationFeedbackService.minimumAcceptedQuestionCount(
             smartPreview,
@@ -676,6 +746,32 @@ class NoteToQuizService {
     final previewLooksReady = QuizGenerationFeedbackService.previewLooksReady(
       smartPreview,
     );
+
+    final canonicalEntries = _buildStrictCanonicalDataset(
+      preview: smartPreview,
+      sourceContent: content,
+    );
+    if (canonicalEntries.isEmpty) {
+      await OperationalEventService.logEvent(
+        'quiz_generation_failed',
+        fields: {
+          'reason': 'canonical_dataset_empty',
+          'ai_only_mode': aiOnlyMode,
+          'mode': availability.mode.name,
+        },
+      );
+      throw StateError(QuizGenerationFeedbackService.weakContentMessage);
+    }
+
+    normalizedQuestionCountByType = {
+      for (final type in normalizedQuizTypes) type: canonicalEntries.length,
+    };
+    requestedTotal = normalizedQuestionCountByType.values.fold<int>(
+      0,
+      (sum, value) => sum + value,
+    );
+    targetQuestionCount = requestedTotal;
+    minimumAcceptedQuestionCount = math.max(1, canonicalEntries.length);
 
     if (sourceContentWasTruncated || requestedTotalBeforeCap > requestedTotal) {
       await OperationalEventService.logEvent(
@@ -752,6 +848,7 @@ class NoteToQuizService {
     );
 
     var questions = <QuestionModel>[];
+    late final _StrictCanonicalGenerationResult strictCanonicalGeneration;
     var aiValid = false;
     final shouldAttemptAi = aiOnlyMode;
     if (!aiOnlyMode &&
@@ -837,10 +934,13 @@ class NoteToQuizService {
       targetQuestionCount: targetQuestionCount,
     );
     final generationPoolTargetCount = generationPoolTargetCounts.isEmpty
-        ? math.min(
-            _maximumQuestionCount,
-            targetQuestionCount + math.max(8, normalizedQuizTypes.length * 4),
-          ).toInt()
+        ? math
+              .min(
+                _maximumQuestionCount,
+                targetQuestionCount +
+                    math.max(8, normalizedQuizTypes.length * 4),
+              )
+              .toInt()
         : generationPoolTargetCounts.values.fold<int>(
             0,
             (sum, value) => sum + value,
@@ -867,10 +967,10 @@ class NoteToQuizService {
       questions = _filterDuplicateQuestions([...questions, ...fallback]);
     }
 
-    final totalBeforeDedup = questions.length;
+    var totalBeforeDedup = questions.length;
     questions = _filterDuplicateQuestions(questions);
-    final totalAfterDedup = questions.length;
-    final rejectedDuplicateSameTypeCount = (totalBeforeDedup - totalAfterDedup)
+    var totalAfterDedup = questions.length;
+    var rejectedDuplicateSameTypeCount = (totalBeforeDedup - totalAfterDedup)
         .clamp(0, totalBeforeDedup);
     questions = _sortQuestionsByQuality(questions);
 
@@ -1047,6 +1147,24 @@ class NoteToQuizService {
       }
     }
 
+    strictCanonicalGeneration = _generateStrictCanonicalQuestions(
+      existingQuestions: questions,
+      canonicalEntries: canonicalEntries,
+      selectedQuizTypes: normalizedQuizTypes,
+      noteId: noteId,
+      difficulty: normalizedDifficulty,
+      sourceFile: sourceFileName,
+    );
+    questions = strictCanonicalGeneration.questions;
+    preTopicSelectionQuestions = questions.toList(growable: false);
+    totalBeforeDedup = questions.length;
+    totalAfterDedup = questions.length;
+    rejectedDuplicateSameTypeCount = 0;
+    typeShortfalls = _questionTypeShortfalls(
+      questions,
+      normalizedQuestionCountByType,
+    );
+
     if (typeShortfalls.isNotEmpty) {
       final availableCounts = _countQuestionsByType(questions);
       await OperationalEventService.logEvent(
@@ -1145,13 +1263,56 @@ class NoteToQuizService {
       content,
       sourceFileName,
     );
-    final generationCoverageDiagnostics = _buildGenerationCoverageDiagnostics(
-      preview: smartPreview,
-      selectedQuestions: finalQuestions,
-      selectedQuizTypes: normalizedQuizTypes,
-      requestedTypeCounts: normalizedQuestionCountByType,
-      topicTracking: topicTracking,
-    );
+    final generationCoverageDiagnostics = {
+      ..._buildGenerationCoverageDiagnostics(
+        preview: smartPreview,
+        selectedQuestions: finalQuestions,
+        selectedQuizTypes: normalizedQuizTypes,
+        requestedTypeCounts: normalizedQuestionCountByType,
+        topicTracking: topicTracking,
+      ),
+      'strict_canonical_count_per_type': canonicalEntries.length,
+      'strict_canonical_generated_count_per_type': {
+        for (final entry
+            in strictCanonicalGeneration
+                .validation
+                .generatedCountByType
+                .entries)
+          entry.key.id: entry.value,
+      },
+      'strict_canonical_missing_per_type': {
+        for (final entry
+            in strictCanonicalGeneration
+                .validation
+                .missingCanonicalIdsByType
+                .entries)
+          entry.key.id: entry.value.toList(growable: false)..sort(),
+      },
+      'strict_canonical_duplicate_per_type': {
+        for (final entry
+            in strictCanonicalGeneration
+                .validation
+                .duplicateCanonicalIdsByType
+                .entries)
+          entry.key.id: entry.value.toList(growable: false)..sort(),
+      },
+      'strict_canonical_invalid_per_type': {
+        for (final entry
+            in strictCanonicalGeneration
+                .validation
+                .invalidCanonicalIdsByType
+                .entries)
+          entry.key.id: entry.value.toList(growable: false)..sort(),
+      },
+      'strict_canonical_empty_question_count':
+          strictCanonicalGeneration.validation.emptyQuestionCount,
+      'strict_canonical_empty_answer_count':
+          strictCanonicalGeneration.validation.emptyAnswerCount,
+      'strict_canonical_duplicate_generated_item_count':
+          strictCanonicalGeneration.validation.duplicateGeneratedItemCount,
+      'strict_canonical_validation_passed':
+          strictCanonicalGeneration.validation.isValid,
+    };
 
     if (replaceExistingSourceQuestions &&
         sourceFileName != null &&
@@ -1179,45 +1340,46 @@ class NoteToQuizService {
         'dominant_topic_id': topicTracking.dominantTopicId,
         'dominant_topic_share': topicTracking.dominantTopicShare,
         'type_coverage_alignment_score':
-          topicTracking.typeCoverageAlignmentScore,
+            topicTracking.typeCoverageAlignmentScore,
         'cross_type_missing_topic_count':
-          topicTracking.crossTypeMissingTopicCount,
+            topicTracking.crossTypeMissingTopicCount,
         'topic_coverage_by_type': topicTracking.coverageByTypeSummary(),
         'cross_type_missing_topics_by_type': {
           for (final entry
-            in topicTracking.crossTypeMissingTopicsByType.entries)
-          entry.key: entry.value.toList(growable: false)..sort(),
+              in topicTracking.crossTypeMissingTopicsByType.entries)
+            entry.key: entry.value.toList(growable: false)..sort(),
         },
-        'second_pass_coverage_attempted': coverageFillResult.secondPassAttempted,
+        'second_pass_coverage_attempted':
+            coverageFillResult.secondPassAttempted,
         'second_pass_coverage_improved': coverageFillResult.secondPassImproved,
         'second_pass_before_used_topic_count':
-          coverageFillResult.beforeTracking.usedTopicCount,
+            coverageFillResult.beforeTracking.usedTopicCount,
         'second_pass_after_used_topic_count':
-          coverageFillResult.afterTracking.usedTopicCount,
+            coverageFillResult.afterTracking.usedTopicCount,
         'second_pass_before_uncovered_topic_count':
-          coverageFillResult.beforeTracking.uncoveredTopicCount,
+            coverageFillResult.beforeTracking.uncoveredTopicCount,
         'second_pass_after_uncovered_topic_count':
-          coverageFillResult.afterTracking.uncoveredTopicCount,
+            coverageFillResult.afterTracking.uncoveredTopicCount,
         'second_pass_before_type_coverage_alignment_score':
-          coverageFillResult.beforeTracking.typeCoverageAlignmentScore,
+            coverageFillResult.beforeTracking.typeCoverageAlignmentScore,
         'second_pass_after_type_coverage_alignment_score':
-          coverageFillResult.afterTracking.typeCoverageAlignmentScore,
+            coverageFillResult.afterTracking.typeCoverageAlignmentScore,
         'second_pass_before_cross_type_missing_topic_count':
-          coverageFillResult.beforeTracking.crossTypeMissingTopicCount,
+            coverageFillResult.beforeTracking.crossTypeMissingTopicCount,
         'second_pass_after_cross_type_missing_topic_count':
-          coverageFillResult.afterTracking.crossTypeMissingTopicCount,
+            coverageFillResult.afterTracking.crossTypeMissingTopicCount,
         'total_enabled_structured_record_count':
-          generationCoverageDiagnostics['total_enabled_structured_record_count'],
+            generationCoverageDiagnostics['total_enabled_structured_record_count'],
         'used_structured_record_count':
-          generationCoverageDiagnostics['used_structured_record_count'],
+            generationCoverageDiagnostics['used_structured_record_count'],
         'uncovered_valid_record_count':
-          generationCoverageDiagnostics['uncovered_valid_record_count'],
+            generationCoverageDiagnostics['uncovered_valid_record_count'],
         'max_generated_count_across_enabled_types':
-          generationCoverageDiagnostics['max_generated_count_across_enabled_types'],
+            generationCoverageDiagnostics['max_generated_count_across_enabled_types'],
         'underfilled_enabled_type_ids':
-          generationCoverageDiagnostics['underfilled_enabled_type_ids'],
+            generationCoverageDiagnostics['underfilled_enabled_type_ids'],
         'generated_count_per_quiz_type':
-          generationCoverageDiagnostics['generated_count_per_quiz_type'],
+            generationCoverageDiagnostics['generated_count_per_quiz_type'],
         'uncovered_topics_by_type': {
           for (final entry in topicTracking.coverageByQuizType.entries)
             entry.key: entry.value.uncoveredTopicIds.toList(growable: false)
@@ -1239,21 +1401,21 @@ class NoteToQuizService {
           'attempted': coverageFillResult.secondPassAttempted,
           'improved': coverageFillResult.secondPassImproved,
           'before_used_topic_count':
-            coverageFillResult.beforeTracking.usedTopicCount,
+              coverageFillResult.beforeTracking.usedTopicCount,
           'after_used_topic_count':
-            coverageFillResult.afterTracking.usedTopicCount,
+              coverageFillResult.afterTracking.usedTopicCount,
           'before_uncovered_topic_count':
-            coverageFillResult.beforeTracking.uncoveredTopicCount,
+              coverageFillResult.beforeTracking.uncoveredTopicCount,
           'after_uncovered_topic_count':
-            coverageFillResult.afterTracking.uncoveredTopicCount,
+              coverageFillResult.afterTracking.uncoveredTopicCount,
           'before_type_coverage_alignment_score':
-            coverageFillResult.beforeTracking.typeCoverageAlignmentScore,
+              coverageFillResult.beforeTracking.typeCoverageAlignmentScore,
           'after_type_coverage_alignment_score':
-            coverageFillResult.afterTracking.typeCoverageAlignmentScore,
+              coverageFillResult.afterTracking.typeCoverageAlignmentScore,
           'before_cross_type_missing_topic_count':
-            coverageFillResult.beforeTracking.crossTypeMissingTopicCount,
+              coverageFillResult.beforeTracking.crossTypeMissingTopicCount,
           'after_cross_type_missing_topic_count':
-            coverageFillResult.afterTracking.crossTypeMissingTopicCount,
+              coverageFillResult.afterTracking.crossTypeMissingTopicCount,
           'before': coverageFillResult.beforeTracking.toMap(),
           'after': coverageFillResult.afterTracking.toMap(),
         },
@@ -1287,15 +1449,10 @@ class NoteToQuizService {
     if (trimmed.isEmpty) {
       return '';
     }
-    if (trimmed.length <= _maxSourceContentChars) {
-      return trimmed;
-    }
-    return trimmed.substring(0, _maxSourceContentChars);
+    return trimmed;
   }
 
-  Map<QuizType, int> _enforceQuestionCountBudget(
-    Map<QuizType, int> requested,
-  ) {
+  Map<QuizType, int> _enforceQuestionCountBudget(Map<QuizType, int> requested) {
     if (requested.isEmpty) {
       return const <QuizType, int>{};
     }
@@ -1393,7 +1550,8 @@ class NoteToQuizService {
         tracking.typeCoverageAlignmentScore < 0.52) {
       return true;
     }
-    if (tracking.dominantTopicShare >= 0.65 && tracking.detectedTopicCount >= 3) {
+    if (tracking.dominantTopicShare >= 0.65 &&
+        tracking.detectedTopicCount >= 3) {
       return true;
     }
     for (final entry in tracking.coverageByQuizType.entries) {
@@ -1550,10 +1708,7 @@ class NoteToQuizService {
     );
 
     final mergedPool = _sortQuestionsByQuality(
-      _filterDuplicateQuestions([
-        ...normalizedAvailable,
-        ...expandedQuestions,
-      ]),
+      _filterDuplicateQuestions([...normalizedAvailable, ...expandedQuestions]),
     );
     final preferredMerged = _filterTopicRelevantQuestions(
       mergedPool,
@@ -1595,10 +1750,7 @@ class NoteToQuizService {
     final afterCountShortfall = requestedTypeCounts.isEmpty
         ? math.max(0, targetQuestionCount - normalizedReselection.length)
         : _totalTypeShortfall(
-            _questionTypeShortfalls(
-              normalizedReselection,
-              requestedTypeCounts,
-            ),
+            _questionTypeShortfalls(normalizedReselection, requestedTypeCounts),
           );
 
     final improved =
@@ -1840,6 +1992,134 @@ class NoteToQuizService {
         .trim();
   }
 
+  _CanonicalHeadingContext? _extractCanonicalHeadingContext(
+    String line, {
+    required String? currentHeading,
+    required String? currentSubtopic,
+  }) {
+    final stripped = _stripListLeader(line).trim();
+    if (stripped.isEmpty) {
+      return null;
+    }
+
+    final explicitHeading = RegExp(
+      r'^(?:main\s+topic|topic|chapter|unit|section)\s*[:\-]\s*(.{2,120})$',
+      caseSensitive: false,
+    ).firstMatch(stripped);
+    if (explicitHeading != null) {
+      final label = (explicitHeading.group(1) ?? '')
+          .trim()
+          .replaceFirst(RegExp(r'[:\-\u2013\u2014]\s*$'), '')
+          .trim();
+      if (label.isNotEmpty) {
+        return _CanonicalHeadingContext(heading: label, subtopic: null);
+      }
+    }
+
+    final explicitSubtopic = RegExp(
+      r'^(?:subtopic|lesson|module)\s*[:\-]\s*(.{2,120})$',
+      caseSensitive: false,
+    ).firstMatch(stripped);
+    if (explicitSubtopic != null) {
+      final label = (explicitSubtopic.group(1) ?? '')
+          .trim()
+          .replaceFirst(RegExp(r'[:\-\u2013\u2014]\s*$'), '')
+          .trim();
+      if (label.isNotEmpty) {
+        final resolvedHeading = currentHeading?.trim();
+        return _CanonicalHeadingContext(
+          heading: (resolvedHeading == null || resolvedHeading.isEmpty)
+              ? null
+              : resolvedHeading,
+          subtopic: label,
+        );
+      }
+    }
+
+    if (!_looksLikeListHeading(stripped) ||
+        _looksLikeStructuredDefinitionLineSafe(stripped)) {
+      return null;
+    }
+
+    final genericHeading = stripped
+        .replaceFirst(RegExp(r'[:\-\u2013\u2014]\s*$'), '')
+        .trim();
+    if (genericHeading.isEmpty) {
+      return null;
+    }
+
+    final hasCurrentHeading =
+        currentHeading != null && currentHeading.trim().isNotEmpty;
+    if (!hasCurrentHeading) {
+      return _CanonicalHeadingContext(heading: genericHeading, subtopic: null);
+    }
+
+    final normalizedCurrentHeading = currentHeading.trim();
+    if (genericHeading.toLowerCase() ==
+        normalizedCurrentHeading.toLowerCase()) {
+      return _CanonicalHeadingContext(
+        heading: normalizedCurrentHeading,
+        subtopic: null,
+      );
+    }
+
+    final hasCurrentSubtopic =
+        currentSubtopic != null && currentSubtopic.trim().isNotEmpty;
+    final normalizedCurrentSubtopic = currentSubtopic?.trim() ?? '';
+    if (hasCurrentSubtopic &&
+        genericHeading.toLowerCase() ==
+            normalizedCurrentSubtopic.toLowerCase()) {
+      return _CanonicalHeadingContext(
+        heading: normalizedCurrentHeading,
+        subtopic: normalizedCurrentSubtopic,
+      );
+    }
+
+    return _CanonicalHeadingContext(
+      heading: normalizedCurrentHeading,
+      subtopic: genericHeading,
+    );
+  }
+
+  _StructuredDefinitionParts? _extractStructuredLineBackfillParts(
+    String line, {
+    required String? currentHeading,
+    required String? currentSubtopic,
+  }) {
+    if (!_looksLikeStructuredListMember(line)) {
+      return null;
+    }
+
+    final term = _normalizeCanonicalTerm(_stripListLeader(line));
+    if (!_isSafeStructuredTerm(term)) {
+      return null;
+    }
+
+    final hasSubtopic =
+        currentSubtopic != null && currentSubtopic.trim().isNotEmpty;
+    final hasHeading =
+        currentHeading != null && currentHeading.trim().isNotEmpty;
+    if (!hasSubtopic && !hasHeading) {
+      return null;
+    }
+
+    final normalizedCurrentHeading = currentHeading?.trim() ?? '';
+    final normalizedCurrentSubtopic = currentSubtopic?.trim() ?? '';
+    final contextLabel = hasSubtopic
+        ? (hasHeading &&
+                  normalizedCurrentHeading.toLowerCase() !=
+                      normalizedCurrentSubtopic.toLowerCase()
+              ? '$normalizedCurrentHeading > $normalizedCurrentSubtopic'
+              : normalizedCurrentSubtopic)
+        : normalizedCurrentHeading;
+
+    return _StructuredDefinitionParts(
+      term: term,
+      definition: 'A key item under $contextLabel.',
+      confidence: 0.58,
+    );
+  }
+
   List<QuestionModel> _filterDuplicateQuestions(List<QuestionModel> input) {
     final seen = <String>{};
     final exactUnique = <QuestionModel>[];
@@ -1857,10 +2137,7 @@ class NoteToQuizService {
     final semanticCounts = <String, int>{};
     final semanticTypeCounts = <QuizType, Map<String, int>>{};
     final representedTypes = exactUnique.map(_selectionQuizType).toSet();
-    final semanticGlobalCap = math.max(
-      3,
-      math.min(8, representedTypes.length),
-    );
+    final semanticGlobalCap = math.max(3, math.min(8, representedTypes.length));
 
     for (final question in exactUnique) {
       final semanticKey = _questionSemanticMeaningKey(question);
@@ -1911,9 +2188,9 @@ class NoteToQuizService {
     final stem = _normalizeQuestion(question.question);
     final traceLead = question.traceability?.sourceRaw.trim() ?? '';
     if (traceLead.isNotEmpty) {
-      final leadTokens = _tokenizeContent(traceLead)
-          .take(2)
-          .toList(growable: false);
+      final leadTokens = _tokenizeContent(
+        traceLead,
+      ).take(2).toList(growable: false);
       if (leadTokens.length >= 2) {
         final lead = _normalizeQuestion(leadTokens.join(' '));
         if (lead.isNotEmpty && stem.contains(lead)) {
@@ -2239,8 +2516,8 @@ class NoteToQuizService {
     for (final record in preview.records.where((record) => record.isEnabled)) {
       final heading = '${record.metadata['heading'] ?? ''}'.trim();
       final parentHeading =
-        '${record.metadata['parent_heading'] ?? record.sourceTrace?.metadata['parent_heading'] ?? ''}'
-          .trim();
+          '${record.metadata['parent_heading'] ?? record.sourceTrace?.metadata['parent_heading'] ?? ''}'
+              .trim();
       final topicId = (record.topicId ?? record.sourceTrace?.topicId ?? '')
           .trim();
       final sectionId =
@@ -2712,7 +2989,8 @@ class NoteToQuizService {
     double? bestScore;
     for (final candidate in candidates) {
       final metadata =
-          candidate.question.traceability?.metadata ?? const <String, Object?>{};
+          candidate.question.traceability?.metadata ??
+          const <String, Object?>{};
       final subjectDomain = '${metadata['subject_domain'] ?? ''}'
           .trim()
           .toLowerCase();
@@ -2720,7 +2998,9 @@ class NoteToQuizService {
           '${candidate.question.question} ${candidate.question.options.join(' ')}'
               .toLowerCase();
       if (subjectDomain == 'math_science' &&
-          (stem.contains('formula') || stem.contains('equation') || stem.contains('=')) &&
+          (stem.contains('formula') ||
+              stem.contains('equation') ||
+              stem.contains('=')) &&
           candidate.qualityScore < 0.35) {
         continue;
       }
@@ -2737,7 +3017,8 @@ class NoteToQuizService {
       final uncoveredWeight = candidate.topicIds.fold<double>(
         0.0,
         (sum, topicId) =>
-            sum + (uncoveredTopicIds.contains(topicId)
+            sum +
+            (uncoveredTopicIds.contains(topicId)
                 ? topicContext.weightFor(topicId)
                 : 0.0),
       );
@@ -2801,7 +3082,8 @@ class NoteToQuizService {
     double? bestScore;
     for (final candidate in candidates) {
       final metadata =
-          candidate.question.traceability?.metadata ?? const <String, Object?>{};
+          candidate.question.traceability?.metadata ??
+          const <String, Object?>{};
       final subjectDomain = '${metadata['subject_domain'] ?? ''}'
           .trim()
           .toLowerCase();
@@ -2809,7 +3091,9 @@ class NoteToQuizService {
           '${candidate.question.question} ${candidate.question.options.join(' ')}'
               .toLowerCase();
       if (subjectDomain == 'math_science' &&
-          (stem.contains('formula') || stem.contains('equation') || stem.contains('=')) &&
+          (stem.contains('formula') ||
+              stem.contains('equation') ||
+              stem.contains('=')) &&
           candidate.qualityScore < 0.35) {
         continue;
       }
@@ -2826,7 +3110,8 @@ class NoteToQuizService {
       final uncoveredWeight = candidate.topicIds.fold<double>(
         0.0,
         (sum, topicId) =>
-            sum + (uncoveredTopicIds.contains(topicId)
+            sum +
+            (uncoveredTopicIds.contains(topicId)
                 ? topicContext.weightFor(topicId)
                 : 0.0),
       );
@@ -3184,10 +3469,7 @@ class NoteToQuizService {
     final semanticCounts = <String, int>{};
     final semanticCountsByType = <QuizType, Map<String, int>>{};
     const semanticPerTypeCap = 1;
-    final semanticGlobalCap = math.max(
-      2,
-      math.min(8, targetCounts.length),
-    );
+    final semanticGlobalCap = math.max(2, math.min(8, targetCounts.length));
 
     for (final type in QuizType.values.where(targetCounts.containsKey)) {
       final target = targetCounts[type] ?? 0;
@@ -3386,10 +3668,7 @@ class NoteToQuizService {
     final semanticCountsByType = <QuizType, Map<String, int>>{};
     final availableTypes = bindings.map((binding) => binding.quizType).toSet();
     const semanticPerTypeCap = 1;
-    final semanticGlobalCap = math.max(
-      2,
-      math.min(8, availableTypes.length),
-    );
+    final semanticGlobalCap = math.max(2, math.min(8, availableTypes.length));
     final availableTopicIds = bindings
         .expand((binding) => binding.topicIds)
         .toSet();
@@ -3627,7 +3906,8 @@ class NoteToQuizService {
       return const <QuestionModel>[];
     }
 
-    final previewForAvailability = preview.metadata.containsKey(
+    final previewForAvailability =
+        preview.metadata.containsKey(
           QuizGeneratorService.previewCandidateOverrideKey,
         )
         ? preview.copyWith(
@@ -3661,14 +3941,16 @@ class NoteToQuizService {
           .map(_questionIdentityKey)
           .where((key) => key.trim().isNotEmpty),
     };
-    final generatedFiltered = generated.where((question) {
-      final type = _selectionQuizType(question);
-      if (!neededTypes.contains(type)) {
-        return false;
-      }
-      final key = _questionIdentityKey(question);
-      return key.trim().isNotEmpty && !existingKeys.contains(key);
-    }).toList(growable: false);
+    final generatedFiltered = generated
+        .where((question) {
+          final type = _selectionQuizType(question);
+          if (!neededTypes.contains(type)) {
+            return false;
+          }
+          final key = _questionIdentityKey(question);
+          return key.trim().isNotEmpty && !existingKeys.contains(key);
+        })
+        .toList(growable: false);
 
     var pool = _sortQuestionsByQuality(
       _filterDuplicateQuestions(generatedFiltered),
@@ -3713,7 +3995,11 @@ class NoteToQuizService {
     pool = _sortQuestionsByQuality(
       _filterDuplicateQuestions([...pool, ...structuredFallback]),
     );
-    preferred = _filterTopicRelevantQuestions(pool, topicKeywords, minOverlap: 1);
+    preferred = _filterTopicRelevantQuestions(
+      pool,
+      topicKeywords,
+      minOverlap: 1,
+    );
     selected = _selectQuestionsByTypeTargets(
       preferred: preferred,
       fallbackPool: pool,
@@ -3745,10 +4031,6 @@ class NoteToQuizService {
     ];
     final out = <QuestionModel>[];
     final seenKeys = <String>{...existingKeys};
-    final termPool = entries.map((entry) => entry.term).toList(growable: false);
-    final definitionPool = entries
-        .map((entry) => entry.definition)
-        .toList(growable: false);
 
     bool tryAdd(QuestionModel question) {
       final key = _questionIdentityKey(question);
@@ -3774,18 +4056,19 @@ class NoteToQuizService {
 
         switch (type) {
           case QuizType.identification:
-            final options = _buildStructuredFallbackOptions(
-              answer: entry.term,
-              pool: termPool,
+            final correctTerm = _canonicalIdentificationTerm(entry);
+            final options = _buildCanonicalIdentificationOptions(
+              entry: entry,
+              canonicalEntries: entries,
               seed: entry.sourceIndex,
             );
-            if (options.length < 2) {
+            if (options.isEmpty) {
               continue;
             }
             final answerIndex = options
                 .map(_normalizeQuestion)
                 .toList(growable: false)
-                .indexOf(_normalizeQuestion(entry.term));
+                .indexOf(_normalizeQuestion(correctTerm));
             if (answerIndex < 0) {
               continue;
             }
@@ -3798,25 +4081,29 @@ class NoteToQuizService {
                 difficulty: difficulty,
                 sourceFile: sourceFile,
                 questionTypeId: type.id,
-                traceability: _structuredFallbackTrace(entry: entry, type: type),
+                traceability: _structuredFallbackTrace(
+                  entry: entry,
+                  type: type,
+                ),
               ),
             )) {
               produced += 1;
             }
             break;
           case QuizType.multipleChoice:
-            final options = _buildStructuredFallbackOptions(
-              answer: entry.definition,
-              pool: definitionPool,
-              seed: entry.sourceIndex,
+            final correctTerm = _canonicalIdentificationTerm(entry);
+            final options = _buildCanonicalIdentificationOptions(
+              entry: entry,
+              canonicalEntries: entries,
+              seed: entry.sourceIndex + 13,
             );
-            if (options.length < 2) {
+            if (options.length < 4) {
               continue;
             }
             final answerIndex = options
                 .map(_normalizeQuestion)
                 .toList(growable: false)
-                .indexOf(_normalizeQuestion(entry.definition));
+                .indexOf(_normalizeQuestion(correctTerm));
             if (answerIndex < 0) {
               continue;
             }
@@ -3824,13 +4111,16 @@ class NoteToQuizService {
               QuestionModel(
                 noteId: noteId,
                 question:
-                    'Which statement best describes "${entry.term}"?',
+                    'Which concept matches this meaning: ${entry.definition}',
                 options: options,
                 correctIndex: answerIndex,
                 difficulty: difficulty,
                 sourceFile: sourceFile,
                 questionTypeId: type.id,
-                traceability: _structuredFallbackTrace(entry: entry, type: type),
+                traceability: _structuredFallbackTrace(
+                  entry: entry,
+                  type: type,
+                ),
               ),
             )) {
               produced += 1;
@@ -3850,7 +4140,10 @@ class NoteToQuizService {
                 difficulty: difficulty,
                 sourceFile: sourceFile,
                 questionTypeId: type.id,
-                traceability: _structuredFallbackTrace(entry: entry, type: type),
+                traceability: _structuredFallbackTrace(
+                  entry: entry,
+                  type: type,
+                ),
                 answerPayload: {
                   'response_mode': 'typed_blank',
                   'acceptable_answers': [entry.term],
@@ -3871,7 +4164,10 @@ class NoteToQuizService {
                 difficulty: difficulty,
                 sourceFile: sourceFile,
                 questionTypeId: type.id,
-                traceability: _structuredFallbackTrace(entry: entry, type: type),
+                traceability: _structuredFallbackTrace(
+                  entry: entry,
+                  type: type,
+                ),
                 answerPayload: {
                   'flashcard_front': entry.term,
                   'flashcard_back': entry.definition,
@@ -3892,6 +4188,1229 @@ class NoteToQuizService {
     }
 
     return out;
+  }
+
+  List<_StructuredFallbackEntry> _buildStrictCanonicalDataset({
+    required SmartQuizPreview preview,
+    required String sourceContent,
+  }) {
+    final provisional = <_StructuredFallbackEntry>[];
+
+    void addEntry({
+      required String id,
+      required String term,
+      required String definition,
+      required String sourceRaw,
+      required int sourceIndex,
+      required double confidence,
+      Map<String, Object?> metadata = const <String, Object?>{},
+    }) {
+      final cleanedTerm = _normalizeCanonicalTerm(term);
+      final cleanedDefinition = _normalizeCanonicalDefinition(definition);
+      if (cleanedTerm.isEmpty || cleanedDefinition.isEmpty) {
+        return;
+      }
+      provisional.add(
+        _StructuredFallbackEntry(
+          id: id.trim().isEmpty ? 'canonical_$sourceIndex' : id.trim(),
+          term: cleanedTerm,
+          definition: cleanedDefinition,
+          sourceRaw: sourceRaw.trim().isEmpty
+              ? '$cleanedTerm - $cleanedDefinition'
+              : sourceRaw.trim(),
+          sourceIndex: math.max(0, sourceIndex),
+          confidence: confidence.clamp(0.0, 1.0),
+          metadata: metadata,
+        ),
+      );
+    }
+
+    final sourceLines = sourceContent.split(RegExp(r'\r?\n'));
+    final lineDefinitionIndexes = <int>{};
+    final headingLineIndexes = <int>{};
+    var nonEmptySourceLineCount = 0;
+    String? activeHeading;
+    String? activeSubtopic;
+    for (var index = 0; index < sourceLines.length; index++) {
+      final sourceLine = sourceLines[index];
+      final line = sourceLine.trim();
+      if (line.isNotEmpty) {
+        nonEmptySourceLineCount += 1;
+      }
+      if (line.isEmpty) {
+        activeSubtopic = null;
+        continue;
+      }
+
+      final headingContext = _extractCanonicalHeadingContext(
+        line,
+        currentHeading: activeHeading,
+        currentSubtopic: activeSubtopic,
+      );
+      if (headingContext != null) {
+        headingLineIndexes.add(index);
+        final resolvedHeading = headingContext.heading?.trim() ?? '';
+        final resolvedSubtopic = headingContext.subtopic?.trim() ?? '';
+        activeHeading = resolvedHeading.isEmpty ? null : resolvedHeading;
+        activeSubtopic = resolvedSubtopic.isEmpty ? null : resolvedSubtopic;
+        continue;
+      }
+
+      final contextHeading = (activeSubtopic ?? activeHeading ?? '').trim();
+      final contextParent =
+          (activeSubtopic != null &&
+              activeHeading != null &&
+              activeHeading.trim().isNotEmpty &&
+              activeSubtopic.trim().toLowerCase() !=
+                  activeHeading.trim().toLowerCase())
+          ? activeHeading.trim()
+          : '';
+
+      final parts = _extractStructuredDefinitionParts(line);
+      if (parts != null) {
+        lineDefinitionIndexes.add(index);
+        addEntry(
+          id: 'source_line_$index',
+          term: parts.term,
+          definition: parts.definition,
+          sourceRaw: sourceLine,
+          sourceIndex: index,
+          confidence: parts.confidence,
+          metadata: <String, Object?>{
+            'source_parser': 'line_definition',
+            'canonical_priority': 'line_authoritative',
+            if (contextHeading.isNotEmpty) 'heading': contextHeading,
+            if (contextParent.isNotEmpty) 'parent_heading': contextParent,
+          },
+        );
+        continue;
+      }
+
+      final backfill = _extractStructuredLineBackfillParts(
+        line,
+        currentHeading: activeHeading,
+        currentSubtopic: activeSubtopic,
+      );
+      if (backfill == null) {
+        continue;
+      }
+
+      lineDefinitionIndexes.add(index);
+      addEntry(
+        id: 'source_line_backfill_$index',
+        term: backfill.term,
+        definition: backfill.definition,
+        sourceRaw: sourceLine,
+        sourceIndex: index,
+        confidence: backfill.confidence,
+        metadata: <String, Object?>{
+          'source_parser': 'line_backfill',
+          'canonical_priority': 'line_authoritative',
+          if (contextHeading.isNotEmpty) 'heading': contextHeading,
+          if (contextParent.isNotEmpty) 'parent_heading': contextParent,
+        },
+      );
+    }
+
+    final hasAuthoritativeLineDataset =
+        lineDefinitionIndexes.length >= 3 &&
+        lineDefinitionIndexes.length >= (nonEmptySourceLineCount * 0.7).ceil();
+
+    for (final entry in _collectStructuredFallbackEntries(preview)) {
+      if (hasAuthoritativeLineDataset &&
+          (lineDefinitionIndexes.contains(entry.sourceIndex) ||
+              headingLineIndexes.contains(entry.sourceIndex))) {
+        continue;
+      }
+      addEntry(
+        id: entry.id,
+        term: entry.term,
+        definition: entry.definition,
+        sourceRaw: entry.sourceRaw,
+        sourceIndex: entry.sourceIndex,
+        confidence: entry.confidence,
+        metadata: entry.metadata,
+      );
+    }
+
+    for (final record in preview.enabledRecords) {
+      if (hasAuthoritativeLineDataset &&
+          (lineDefinitionIndexes.contains(record.sourceIndex) ||
+              headingLineIndexes.contains(record.sourceIndex))) {
+        continue;
+      }
+      final term = _firstNonEmptyText([
+        record.fields['primary_term'],
+        record.fields['term'],
+        record.fields['concept'],
+        record.fields['variable_symbol'],
+        record.fields['acronym'],
+        record.title,
+      ]);
+      final definition = _firstNonEmptyText([
+        record.fields['definition'],
+        record.fields['meaning'],
+        record.fields['description'],
+        record.fields['formula_expression'],
+        record.fields['formula'],
+        record.content,
+        record.sourceRaw,
+      ]);
+      addEntry(
+        id: 'record_${record.id}',
+        term: term,
+        definition: definition,
+        sourceRaw: record.sourceRaw,
+        sourceIndex: record.sourceIndex,
+        confidence: record.confidence,
+        metadata: {
+          ...record.metadata,
+          'record_id': record.id,
+          'record_type': record.type.id,
+          if (record.topicId != null && record.topicId!.trim().isNotEmpty)
+            'record_topic_id': record.topicId,
+          if (record.sectionId != null && record.sectionId!.trim().isNotEmpty)
+            'record_section_id': record.sectionId,
+          if (record.groupId != null && record.groupId!.trim().isNotEmpty)
+            'record_group_id': record.groupId,
+        },
+      );
+    }
+
+    for (final item in preview.enabledItems) {
+      if (hasAuthoritativeLineDataset &&
+          (lineDefinitionIndexes.contains(item.sourceIndex) ||
+              headingLineIndexes.contains(item.sourceIndex))) {
+        continue;
+      }
+      final term = _firstNonEmptyText([
+        item.metadata['term'],
+        item.metadata['primary_term'],
+        item.metadata['concept'],
+        item.title,
+      ]);
+      final definition = _firstNonEmptyText([
+        item.metadata['definition'],
+        item.metadata['meaning'],
+        item.content,
+        item.raw,
+      ]);
+      addEntry(
+        id: 'item_${item.id}',
+        term: term,
+        definition: definition,
+        sourceRaw: item.raw,
+        sourceIndex: item.sourceIndex,
+        confidence: item.confidence,
+        metadata: {
+          ...item.metadata,
+          'source_item_id': item.id,
+          'parsed_content_type': item.type.id,
+        },
+      );
+    }
+
+    provisional.sort((left, right) {
+      final byIndex = left.sourceIndex.compareTo(right.sourceIndex);
+      if (byIndex != 0) {
+        return byIndex;
+      }
+      return left.term.toLowerCase().compareTo(right.term.toLowerCase());
+    });
+
+    final exactDeduped = <_StructuredFallbackEntry>[];
+    final exactKeyToIndex = <String, int>{};
+    for (final entry in provisional) {
+      final exactKey =
+          '${_normalizeQuestion(entry.term)}|${_normalizeQuestion(entry.definition)}';
+      final existingIndex = exactKeyToIndex[exactKey];
+      if (existingIndex == null) {
+        exactKeyToIndex[exactKey] = exactDeduped.length;
+        exactDeduped.add(entry);
+        continue;
+      }
+
+      final existing = exactDeduped[existingIndex];
+      if (_shouldPreserveDistinctSourceLineEntries(existing, entry)) {
+        exactDeduped.add(entry);
+        continue;
+      }
+
+      if (_canonicalEntryQualityScore(entry) >
+          _canonicalEntryQualityScore(existing)) {
+        exactDeduped[existingIndex] = entry;
+      }
+    }
+
+    final nearDeduped = <_StructuredFallbackEntry>[];
+    for (final entry in exactDeduped) {
+      var nearIndex = -1;
+      for (var i = 0; i < nearDeduped.length; i++) {
+        if (_shouldPreserveDistinctSourceLineEntries(nearDeduped[i], entry)) {
+          continue;
+        }
+        if (_isNearDuplicateCanonicalEntry(nearDeduped[i], entry)) {
+          nearIndex = i;
+          break;
+        }
+      }
+
+      if (nearIndex < 0) {
+        nearDeduped.add(entry);
+        continue;
+      }
+
+      if (_canonicalEntryQualityScore(entry) >
+          _canonicalEntryQualityScore(nearDeduped[nearIndex])) {
+        nearDeduped[nearIndex] = entry;
+      }
+    }
+
+    final idCounts = <String, int>{};
+    final canonical = <_StructuredFallbackEntry>[];
+    for (var index = 0; index < nearDeduped.length; index++) {
+      final entry = nearDeduped[index];
+      final normalizedBaseId = _normalizeTopicIdentifier(
+        entry.id,
+        fallbackLabel: entry.term,
+      );
+      final baseId = normalizedBaseId.isEmpty
+          ? 'canonical_${index + 1}'
+          : normalizedBaseId;
+      final nextCount = (idCounts[baseId] ?? 0) + 1;
+      idCounts[baseId] = nextCount;
+      final resolvedId = nextCount == 1 ? baseId : '${baseId}_$nextCount';
+
+      canonical.add(
+        _StructuredFallbackEntry(
+          id: resolvedId,
+          term: entry.term,
+          definition: entry.definition,
+          sourceRaw: entry.sourceRaw,
+          sourceIndex: entry.sourceIndex,
+          confidence: entry.confidence,
+          metadata: {
+            ...entry.metadata,
+            'canonical_dataset': true,
+            'canonical_entry_id': resolvedId,
+          },
+        ),
+      );
+    }
+
+    return canonical;
+  }
+
+  bool _isSourceLineCanonicalEntry(_StructuredFallbackEntry entry) {
+    final parser = '${entry.metadata['source_parser'] ?? ''}'
+        .trim()
+        .toLowerCase();
+    return parser == 'line_definition' || parser == 'line_backfill';
+  }
+
+  bool _shouldPreserveDistinctSourceLineEntries(
+    _StructuredFallbackEntry left,
+    _StructuredFallbackEntry right,
+  ) {
+    if (left.sourceIndex == right.sourceIndex) {
+      return false;
+    }
+    return _isSourceLineCanonicalEntry(left) ||
+        _isSourceLineCanonicalEntry(right);
+  }
+
+  double _canonicalEntryQualityScore(_StructuredFallbackEntry entry) {
+    return entry.confidence +
+        (entry.term.length * 0.0025) +
+        (entry.definition.length * 0.0015);
+  }
+
+  String _normalizeCanonicalTerm(String value) {
+    final cleaned = _stripListLeader(value)
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .replaceAll(RegExp(r'[:\-\u2013\u2014]+$'), '')
+        .trim();
+    if (cleaned.length < 2) {
+      return '';
+    }
+    if (cleaned.length > 140) {
+      return cleaned.substring(0, 140).trim();
+    }
+    return cleaned;
+  }
+
+  String _normalizeCanonicalDefinition(String value) {
+    final cleaned = value
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .replaceAll(RegExp(r'^[\-:\u2013\u2014\s]+'), '')
+        .trim();
+    if (cleaned.length < 3) {
+      return '';
+    }
+    return cleaned;
+  }
+
+  bool _isNearDuplicateCanonicalEntry(
+    _StructuredFallbackEntry left,
+    _StructuredFallbackEntry right,
+  ) {
+    final leftTerm = _normalizeQuestion(left.term);
+    final rightTerm = _normalizeQuestion(right.term);
+    if (leftTerm.isEmpty || rightTerm.isEmpty) {
+      return false;
+    }
+
+    final termSimilarity = _jaccardSimilarity(leftTerm, rightTerm);
+    if (termSimilarity < 0.85) {
+      return false;
+    }
+
+    final leftDefinition = _normalizeQuestion(left.definition);
+    final rightDefinition = _normalizeQuestion(right.definition);
+    final definitionSimilarity = _jaccardSimilarity(
+      leftDefinition,
+      rightDefinition,
+    );
+
+    if (definitionSimilarity >= 0.88) {
+      return true;
+    }
+    if (termSimilarity >= 0.95 && definitionSimilarity >= 0.72) {
+      return true;
+    }
+    return false;
+  }
+
+  _StrictCanonicalGenerationResult _generateStrictCanonicalQuestions({
+    required List<QuestionModel> existingQuestions,
+    required List<_StructuredFallbackEntry> canonicalEntries,
+    required Set<QuizType> selectedQuizTypes,
+    required int noteId,
+    required String difficulty,
+    required String? sourceFile,
+  }) {
+    var current = existingQuestions.toList(growable: false);
+    var validation = _validateStrictCanonicalQuestions(
+      questions: current,
+      canonicalEntries: canonicalEntries,
+      selectedQuizTypes: selectedQuizTypes,
+    );
+    var attempts = 0;
+
+    while (!validation.isValid && attempts < 4) {
+      current = _repairStrictCanonicalQuestions(
+        current: current,
+        validation: validation,
+        canonicalEntries: canonicalEntries,
+        selectedQuizTypes: selectedQuizTypes,
+        noteId: noteId,
+        difficulty: difficulty,
+        sourceFile: sourceFile,
+        variationSeed: attempts,
+      );
+      attempts += 1;
+      validation = _validateStrictCanonicalQuestions(
+        questions: current,
+        canonicalEntries: canonicalEntries,
+        selectedQuizTypes: selectedQuizTypes,
+      );
+    }
+
+    if (!validation.isValid) {
+      throw StateError(
+        'Strict canonical generation failed validation after targeted regeneration.',
+      );
+    }
+
+    return _StrictCanonicalGenerationResult(
+      questions: current,
+      validation: validation,
+      regenerationAttempts: attempts,
+    );
+  }
+
+  List<QuestionModel> _repairStrictCanonicalQuestions({
+    required List<QuestionModel> current,
+    required _StrictCanonicalValidation validation,
+    required List<_StructuredFallbackEntry> canonicalEntries,
+    required Set<QuizType> selectedQuizTypes,
+    required int noteId,
+    required String difficulty,
+    required String? sourceFile,
+    required int variationSeed,
+  }) {
+    final canonicalById = <String, _StructuredFallbackEntry>{
+      for (final entry in canonicalEntries) entry.id: entry,
+    };
+    final keptByTypeAndCanonical = <QuizType, Map<String, QuestionModel>>{
+      for (final type in selectedQuizTypes) type: <String, QuestionModel>{},
+    };
+
+    for (final question in current) {
+      final type = _selectionQuizType(question);
+      if (!selectedQuizTypes.contains(type)) {
+        continue;
+      }
+
+      final canonicalId = _canonicalEntryIdForQuestion(question);
+      if (canonicalId.isEmpty || !canonicalById.containsKey(canonicalId)) {
+        continue;
+      }
+      if (validation.duplicateCanonicalIdsByType[type]?.contains(canonicalId) ==
+              true ||
+          validation.invalidCanonicalIdsByType[type]?.contains(canonicalId) ==
+              true ||
+          question.question.trim().isEmpty ||
+          !_questionHasNonEmptyAnswer(question)) {
+        continue;
+      }
+
+      final existing = keptByTypeAndCanonical[type]?[canonicalId];
+      if (existing == null ||
+          _questionQualityScore(question) > _questionQualityScore(existing)) {
+        keptByTypeAndCanonical[type]![canonicalId] = question;
+      }
+    }
+
+    final rebuilt = <QuestionModel>[];
+    final orderedTypes = _orderedQuizTypes(selectedQuizTypes);
+    for (final type in orderedTypes) {
+      final typeMap = keptByTypeAndCanonical[type]!;
+      for (var index = 0; index < canonicalEntries.length; index++) {
+        final entry = canonicalEntries[index];
+        final existing = typeMap[entry.id];
+        if (existing != null) {
+          rebuilt.add(existing);
+          continue;
+        }
+        rebuilt.add(
+          _buildCanonicalQuestion(
+            entry: entry,
+            canonicalEntries: canonicalEntries,
+            type: type,
+            noteId: noteId,
+            difficulty: difficulty,
+            sourceFile: sourceFile,
+            canonicalIndex: index,
+            variationSeed: variationSeed,
+          ),
+        );
+      }
+    }
+
+    return rebuilt;
+  }
+
+  _StrictCanonicalValidation _validateStrictCanonicalQuestions({
+    required List<QuestionModel> questions,
+    required List<_StructuredFallbackEntry> canonicalEntries,
+    required Set<QuizType> selectedQuizTypes,
+  }) {
+    final canonicalIds = canonicalEntries.map((entry) => entry.id).toSet();
+    final canonicalById = <String, _StructuredFallbackEntry>{
+      for (final entry in canonicalEntries) entry.id: entry,
+    };
+    final canonicalNormalizedTerms = canonicalEntries
+        .map(_canonicalIdentificationTerm)
+        .map(_normalizeQuestion)
+        .where((value) => value.isNotEmpty)
+        .toSet();
+    final canonicalNormalizedDefinitions = canonicalEntries
+        .map((entry) => _normalizeQuestion(entry.definition))
+        .where((value) => value.isNotEmpty)
+        .toSet();
+    final generatedCountByType = <QuizType, int>{};
+    final missingCanonicalIdsByType = <QuizType, Set<String>>{};
+    final duplicateCanonicalIdsByType = <QuizType, Set<String>>{};
+    final invalidCanonicalIdsByType = <QuizType, Set<String>>{};
+
+    var emptyQuestionCount = 0;
+    var emptyAnswerCount = 0;
+    var duplicateGeneratedItemCount = 0;
+
+    for (final type in selectedQuizTypes) {
+      final typeQuestions = questions
+          .where((question) => _selectionQuizType(question) == type)
+          .toList(growable: false);
+      generatedCountByType[type] = typeQuestions.length;
+
+      final canonicalCounts = <String, int>{};
+      final duplicateQuestionKeyCounts = <String, int>{};
+      final canonicalByQuestionKey = <String, String>{};
+      final invalidCanonicalIds = <String>{};
+
+      for (final question in typeQuestions) {
+        final canonicalId = _canonicalEntryIdForQuestion(question);
+        final questionText = question.question.trim();
+        if (questionText.isEmpty) {
+          emptyQuestionCount += 1;
+          if (canonicalId.isNotEmpty) {
+            invalidCanonicalIds.add(canonicalId);
+          }
+        }
+
+        if (!_questionHasNonEmptyAnswer(question)) {
+          emptyAnswerCount += 1;
+          if (canonicalId.isNotEmpty) {
+            invalidCanonicalIds.add(canonicalId);
+          }
+        }
+
+        if (canonicalId.isEmpty || !canonicalIds.contains(canonicalId)) {
+          if (canonicalId.isNotEmpty) {
+            invalidCanonicalIds.add(canonicalId);
+          }
+          continue;
+        }
+
+        canonicalCounts[canonicalId] = (canonicalCounts[canonicalId] ?? 0) + 1;
+
+        if (type == QuizType.identification) {
+          final expectedEntry = canonicalById[canonicalId];
+          if (expectedEntry == null ||
+              !_isValidCanonicalIdentificationQuestion(
+                question: question,
+                expectedEntry: expectedEntry,
+                canonicalNormalizedTerms: canonicalNormalizedTerms,
+                canonicalNormalizedDefinitions: canonicalNormalizedDefinitions,
+              )) {
+            invalidCanonicalIds.add(canonicalId);
+          }
+        }
+
+        final identityKey = _questionIdentityKey(question);
+        if (identityKey.trim().isNotEmpty) {
+          duplicateQuestionKeyCounts[identityKey] =
+              (duplicateQuestionKeyCounts[identityKey] ?? 0) + 1;
+          canonicalByQuestionKey.putIfAbsent(identityKey, () => canonicalId);
+        }
+      }
+
+      final duplicateCanonicalIds = canonicalCounts.entries
+          .where((entry) => entry.value > 1)
+          .map((entry) => entry.key)
+          .toSet();
+      final missingCanonicalIds = canonicalIds.difference(
+        canonicalCounts.keys.toSet(),
+      );
+
+      for (final entry in duplicateQuestionKeyCounts.entries) {
+        if (entry.value <= 1) {
+          continue;
+        }
+        duplicateGeneratedItemCount += entry.value - 1;
+        final canonicalId = canonicalByQuestionKey[entry.key];
+        if (canonicalId != null && canonicalId.isNotEmpty) {
+          invalidCanonicalIds.add(canonicalId);
+        }
+      }
+
+      missingCanonicalIdsByType[type] = missingCanonicalIds;
+      duplicateCanonicalIdsByType[type] = duplicateCanonicalIds;
+      invalidCanonicalIdsByType[type] = invalidCanonicalIds;
+    }
+
+    return _StrictCanonicalValidation(
+      canonicalCount: canonicalEntries.length,
+      generatedCountByType: generatedCountByType,
+      missingCanonicalIdsByType: missingCanonicalIdsByType,
+      duplicateCanonicalIdsByType: duplicateCanonicalIdsByType,
+      invalidCanonicalIdsByType: invalidCanonicalIdsByType,
+      emptyQuestionCount: emptyQuestionCount,
+      emptyAnswerCount: emptyAnswerCount,
+      duplicateGeneratedItemCount: duplicateGeneratedItemCount,
+    );
+  }
+
+  bool _isValidCanonicalIdentificationQuestion({
+    required QuestionModel question,
+    required _StructuredFallbackEntry expectedEntry,
+    required Set<String> canonicalNormalizedTerms,
+    required Set<String> canonicalNormalizedDefinitions,
+  }) {
+    final options = question.options
+        .map((option) => option.trim())
+        .where((option) => option.isNotEmpty)
+        .toList(growable: false);
+    if (options.length < 2) {
+      return false;
+    }
+
+    final normalizedOptions = options
+        .map(_normalizeQuestion)
+        .where((value) => value.isNotEmpty)
+        .toList(growable: false);
+    if (normalizedOptions.length != options.length) {
+      return false;
+    }
+    if (normalizedOptions.toSet().length != normalizedOptions.length) {
+      return false;
+    }
+
+    final normalizedExpectedTerm = _normalizeQuestion(
+      _canonicalIdentificationTerm(expectedEntry),
+    );
+    if (normalizedExpectedTerm.isEmpty) {
+      return false;
+    }
+
+    if (question.correctIndex < 0 || question.correctIndex >= options.length) {
+      return false;
+    }
+
+    final normalizedCorrect = _normalizeQuestion(
+      options[question.correctIndex],
+    );
+    if (normalizedCorrect != normalizedExpectedTerm) {
+      return false;
+    }
+
+    final expectedCount = normalizedOptions
+        .where((value) => value == normalizedExpectedTerm)
+        .length;
+    if (expectedCount != 1) {
+      return false;
+    }
+
+    for (final option in normalizedOptions) {
+      if (!canonicalNormalizedTerms.contains(option)) {
+        return false;
+      }
+    }
+
+    final hasDefinitionOnlyOption = normalizedOptions.any(
+      (option) =>
+          canonicalNormalizedDefinitions.contains(option) &&
+          !canonicalNormalizedTerms.contains(option),
+    );
+    if (hasDefinitionOnlyOption) {
+      return false;
+    }
+
+    return true;
+  }
+
+  bool _questionHasNonEmptyAnswer(QuestionModel question) {
+    final type = _selectionQuizType(question);
+    if (type == QuizType.matching) {
+      return question.matchingPairs.isNotEmpty &&
+          question.matchingPairs.every(
+            (pair) =>
+                (pair['left'] ?? '').trim().isNotEmpty &&
+                (pair['right'] ?? '').trim().isNotEmpty,
+          );
+    }
+    if (type == QuizType.multipleResponse) {
+      final indices = question.correctIndices;
+      if (indices.isEmpty) {
+        return false;
+      }
+      return indices.every(
+        (index) =>
+            index >= 0 &&
+            index < question.options.length &&
+            question.options[index].trim().isNotEmpty,
+      );
+    }
+    if (type == QuizType.evaluation) {
+      return (question.evaluationReferenceAnswer ?? '').trim().isNotEmpty;
+    }
+    if (type == QuizType.fillInTheBlanks) {
+      return question.acceptableAnswers.any(
+        (answer) => answer.trim().isNotEmpty,
+      );
+    }
+    return question.correctIndex >= 0 &&
+        question.correctIndex < question.options.length &&
+        question.options[question.correctIndex].trim().isNotEmpty;
+  }
+
+  String _canonicalEntryIdForQuestion(QuestionModel question) {
+    final metadata =
+        question.traceability?.metadata ?? const <String, Object?>{};
+    final direct = '${metadata['canonical_entry_id'] ?? ''}'.trim();
+    if (direct.isNotEmpty) {
+      return direct;
+    }
+    final parsedItemId = '${question.traceability?.parsedItemId ?? ''}'.trim();
+    if (parsedItemId.startsWith('canonical:')) {
+      return parsedItemId.substring('canonical:'.length).trim();
+    }
+    return '';
+  }
+
+  QuestionModel _buildCanonicalQuestion({
+    required _StructuredFallbackEntry entry,
+    required List<_StructuredFallbackEntry> canonicalEntries,
+    required QuizType type,
+    required int noteId,
+    required String difficulty,
+    required String? sourceFile,
+    required int canonicalIndex,
+    required int variationSeed,
+  }) {
+    final traceability = QuizSourceTraceModel(
+      sourceRaw: entry.sourceRaw,
+      parsedItemId: 'canonical:${entry.id}',
+      sourceIndex: entry.sourceIndex,
+      parserType: 'canonical_dataset',
+      confidenceScore: entry.confidence.clamp(0.0, 1.0),
+      metadata: {
+        ...entry.metadata,
+        'canonical_dataset': true,
+        'canonical_entry_id': entry.id,
+        'canonical_index': canonicalIndex,
+        'exact_fallback': true,
+        'fallback_requested_type': type.id,
+      },
+    );
+
+    switch (type) {
+      case QuizType.identification:
+        final correctTerm = _canonicalIdentificationTerm(entry);
+        final options = _buildCanonicalIdentificationOptions(
+          entry: entry,
+          canonicalEntries: canonicalEntries,
+          seed: canonicalIndex + (variationSeed * 11),
+        );
+        final answerIndex = options
+            .map(_normalizeQuestion)
+            .toList(growable: false)
+            .indexOf(_normalizeQuestion(correctTerm));
+        return QuestionModel(
+          noteId: noteId,
+          question: 'Which term refers to: ${entry.definition}',
+          options: options,
+          correctIndex: answerIndex < 0 ? 0 : answerIndex,
+          difficulty: difficulty,
+          sourceFile: sourceFile,
+          traceability: traceability,
+          questionTypeId: type.id,
+        );
+      case QuizType.multipleChoice:
+        final correctTerm = _canonicalIdentificationTerm(entry);
+        final options = _buildCanonicalIdentificationOptions(
+          entry: entry,
+          canonicalEntries: canonicalEntries,
+          seed: canonicalIndex + (variationSeed * 13),
+        );
+        final answerIndex = options
+            .map(_normalizeQuestion)
+            .toList(growable: false)
+            .indexOf(_normalizeQuestion(correctTerm));
+        return QuestionModel(
+          noteId: noteId,
+          question: 'Which concept matches this meaning: ${entry.definition}',
+          options: options,
+          correctIndex: answerIndex < 0 ? 0 : answerIndex,
+          difficulty: difficulty,
+          sourceFile: sourceFile,
+          traceability: traceability,
+          questionTypeId: type.id,
+        );
+      case QuizType.fillInTheBlanks:
+        final blankSource =
+            _buildStructuredFallbackBlankSource(entry) ??
+            '${entry.term} - _____';
+        return QuestionModel(
+          noteId: noteId,
+          question: 'Fill in the blank: $blankSource',
+          options: [entry.term],
+          correctIndex: 0,
+          difficulty: difficulty,
+          sourceFile: sourceFile,
+          traceability: traceability,
+          questionTypeId: type.id,
+          answerPayload: {
+            'response_mode': 'typed_blank',
+            'acceptable_answers': [entry.term],
+            'blank_source': blankSource,
+          },
+        );
+      case QuizType.flashcard:
+        return QuestionModel(
+          noteId: noteId,
+          question: 'Flashcard: ${entry.term}',
+          options: [entry.definition],
+          correctIndex: 0,
+          difficulty: difficulty,
+          sourceFile: sourceFile,
+          traceability: traceability,
+          questionTypeId: type.id,
+          answerPayload: {
+            'flashcard_front': entry.term,
+            'flashcard_back': entry.definition,
+            'flashcard_mode': 'term_definition',
+          },
+        );
+      case QuizType.trueFalse:
+        final partner =
+            canonicalEntries[(canonicalIndex + 1) % canonicalEntries.length];
+        final useFalse =
+            canonicalEntries.length > 1 &&
+            (canonicalIndex + variationSeed).isOdd &&
+            _normalizeQuestion(partner.definition) !=
+                _normalizeQuestion(entry.definition);
+        final statement = useFalse
+            ? '${entry.term} means ${partner.definition}'
+            : '${entry.term} means ${entry.definition}';
+        return QuestionModel(
+          noteId: noteId,
+          question: 'True or False: $statement',
+          options: const ['True', 'False'],
+          correctIndex: useFalse ? 1 : 0,
+          difficulty: difficulty,
+          sourceFile: sourceFile,
+          traceability: traceability,
+          questionTypeId: type.id,
+          answerPayload: const {'response_mode': 'true_false'},
+        );
+      case QuizType.matching:
+        final partner =
+            canonicalEntries[(canonicalIndex + 1) % canonicalEntries.length];
+        final pairs = <Map<String, String>>[
+          {'left': entry.term, 'right': entry.definition},
+          if (canonicalEntries.length > 1 && partner.id != entry.id)
+            {'left': partner.term, 'right': partner.definition},
+        ];
+        final rightItems = _rotateCanonicalValues(
+          pairs.map((pair) => pair['right'] ?? '').toList(growable: false),
+          canonicalIndex + (variationSeed * 17),
+        );
+        return QuestionModel(
+          noteId: noteId,
+          question: 'Matching: Match each term with its correct meaning.',
+          options: rightItems,
+          correctIndex: 0,
+          difficulty: difficulty,
+          sourceFile: sourceFile,
+          traceability: traceability,
+          questionTypeId: type.id,
+          answerPayload: {
+            'matching_mode': 'term_definition',
+            'matching_pairs': pairs,
+            'left_items': pairs
+                .map((pair) => pair['left'] ?? '')
+                .where((value) => value.trim().isNotEmpty)
+                .toList(growable: false),
+            'right_items': rightItems,
+          },
+        );
+      case QuizType.multipleResponse:
+        final partner =
+            canonicalEntries[(canonicalIndex + 1) % canonicalEntries.length];
+        final correctA = '${entry.term} means ${entry.definition}.';
+        final correctB = '${entry.term} is part of the source notes.';
+        final wrongA = canonicalEntries.length > 1
+            ? '${entry.term} means ${partner.definition}.'
+            : '${entry.term} is unrelated to ${entry.definition}.';
+        final wrongB = canonicalEntries.length > 1
+            ? '${partner.term} means ${entry.definition}.'
+            : '${entry.term} is never defined in the notes.';
+        final options = _rotateCanonicalValues(<String>[
+          correctA,
+          correctB,
+          wrongA,
+          wrongB,
+        ], canonicalIndex + (variationSeed * 19));
+        final normalizedCorrect = {
+          _normalizeQuestion(correctA),
+          _normalizeQuestion(correctB),
+        };
+        final correctIndices = <int>[];
+        for (var index = 0; index < options.length; index++) {
+          if (normalizedCorrect.contains(_normalizeQuestion(options[index]))) {
+            correctIndices.add(index);
+          }
+        }
+        return QuestionModel(
+          noteId: noteId,
+          question:
+              'Select all statements that correctly describe "${entry.term}".',
+          options: options,
+          correctIndex: correctIndices.isEmpty ? 0 : correctIndices.first,
+          difficulty: difficulty,
+          sourceFile: sourceFile,
+          traceability: traceability,
+          questionTypeId: type.id,
+          answerPayload: {
+            'response_mode': 'multiple_response',
+            'correct_indices': correctIndices,
+          },
+        );
+      case QuizType.evaluation:
+        final keywords = _tokenizeContent(
+          '${entry.term} ${entry.definition}',
+        ).take(6).toList(growable: false);
+        return QuestionModel(
+          noteId: noteId,
+          question: 'Explain the concept "${entry.term}" in your own words.',
+          options: [entry.definition],
+          correctIndex: 0,
+          difficulty: difficulty,
+          sourceFile: sourceFile,
+          traceability: traceability,
+          questionTypeId: type.id,
+          answerPayload: {
+            'response_mode': 'long_text',
+            'reference_answer': entry.definition,
+            'expected_keywords': keywords,
+          },
+        );
+    }
+  }
+
+  String _canonicalIdentificationTerm(_StructuredFallbackEntry entry) {
+    final direct = _sanitizeIdentificationHeadword(entry.term);
+    if (direct.isNotEmpty) {
+      return direct;
+    }
+
+    final fromRaw = _sanitizeIdentificationHeadword(entry.sourceRaw);
+    if (fromRaw.isNotEmpty) {
+      return fromRaw;
+    }
+
+    final parsedFromSource = _extractStructuredDefinitionParts(
+      entry.sourceRaw.trim(),
+    );
+    if (parsedFromSource != null) {
+      final parsedTerm = _sanitizeIdentificationHeadword(parsedFromSource.term);
+      if (parsedTerm.isNotEmpty) {
+        return parsedTerm;
+      }
+    }
+
+    return entry.term.trim();
+  }
+
+  String _sanitizeIdentificationHeadword(String rawTerm) {
+    final cleaned = rawTerm.trim().replaceAll(RegExp(r'\s+'), ' ');
+    if (cleaned.isEmpty) {
+      return '';
+    }
+
+    final separatorMatch = RegExp(
+      r'^(.{2,120}?)\s*(?:-|–|—|:)\s+(.+)$',
+    ).firstMatch(cleaned);
+    if (separatorMatch != null) {
+      final left = (separatorMatch.group(1) ?? '')
+          .trim()
+          .replaceFirst(RegExp(r'[:\-–—\s]+$'), '')
+          .trim();
+      final right = (separatorMatch.group(2) ?? '').trim();
+      final rightWordCount = right
+          .split(RegExp(r'\s+'))
+          .where((token) => token.trim().isNotEmpty)
+          .length;
+      if (left.isNotEmpty &&
+          _isSafeStructuredTerm(left) &&
+          (_looksLikeDefinitionBodyLite(right) || rightWordCount >= 2)) {
+        return left;
+      }
+    }
+
+    final relationshipMatch = RegExp(
+      r'^(.{2,120}?)\s+(?:is|are|means|refers to|contains|includes|uses|functions as|serves as|helps|allows|enables|characterized by)\b',
+      caseSensitive: false,
+    ).firstMatch(cleaned);
+    if (relationshipMatch != null) {
+      final left = (relationshipMatch.group(1) ?? '')
+          .trim()
+          .replaceFirst(RegExp(r'[:\-–—\s]+$'), '')
+          .trim();
+      if (left.isNotEmpty && _isSafeStructuredTerm(left)) {
+        return left;
+      }
+    }
+
+    final normalized = cleaned.replaceFirst(RegExp(r'[:\-–—\s]+$'), '').trim();
+    if (_isSafeStructuredTerm(normalized)) {
+      return normalized;
+    }
+
+    return '';
+  }
+
+  List<String> _buildCanonicalIdentificationOptions({
+    required _StructuredFallbackEntry entry,
+    required List<_StructuredFallbackEntry> canonicalEntries,
+    required int seed,
+    int maxOptions = 4,
+  }) {
+    final answer = _canonicalIdentificationTerm(entry).trim();
+    final normalizedAnswer = _normalizeQuestion(answer);
+    if (normalizedAnswer.isEmpty) {
+      return const <String>[];
+    }
+
+    final options = <String>[answer];
+    final seen = <String>{normalizedAnswer};
+    final sourceTopicKeys = _canonicalEntryTopicKeys(entry);
+
+    void tryAddEntry(_StructuredFallbackEntry candidateEntry) {
+      final term = _canonicalIdentificationTerm(candidateEntry).trim();
+      if (term.isEmpty || !_isSafeStructuredTerm(term)) {
+        return;
+      }
+      final normalized = _normalizeQuestion(term);
+      if (normalized.isEmpty || seen.contains(normalized)) {
+        return;
+      }
+      seen.add(normalized);
+      options.add(term);
+    }
+
+    final rankedCandidates =
+        canonicalEntries
+            .where((candidate) => candidate.id != entry.id)
+            .map(
+              (candidate) => (
+                candidate: candidate,
+                score: _canonicalIdentificationDistractorScore(
+                  source: entry,
+                  candidate: candidate,
+                  sourceTopicKeys: sourceTopicKeys,
+                ),
+              ),
+            )
+            .where((candidate) => candidate.score > 0)
+            .toList(growable: false)
+          ..sort((left, right) {
+            final byScore = right.score.compareTo(left.score);
+            if (byScore != 0) {
+              return byScore;
+            }
+            final leftDistance =
+                (left.candidate.sourceIndex - entry.sourceIndex).abs();
+            final rightDistance =
+                (right.candidate.sourceIndex - entry.sourceIndex).abs();
+            final byDistance = leftDistance.compareTo(rightDistance);
+            if (byDistance != 0) {
+              return byDistance;
+            }
+            return left.candidate.term.toLowerCase().compareTo(
+              right.candidate.term.toLowerCase(),
+            );
+          });
+
+    for (final candidate in rankedCandidates) {
+      if (options.length >= maxOptions) {
+        break;
+      }
+      tryAddEntry(candidate.candidate);
+    }
+
+    if (options.length < maxOptions) {
+      for (final candidate in canonicalEntries) {
+        if (options.length >= maxOptions) {
+          break;
+        }
+        tryAddEntry(candidate);
+      }
+    }
+
+    if (options.length <= 1) {
+      return options;
+    }
+
+    return _shuffleStructuredFallbackValues(options, seed);
+  }
+
+  Set<String> _canonicalEntryTopicKeys(_StructuredFallbackEntry entry) {
+    final keys = <String>{};
+
+    void addKey(Object? value) {
+      final normalized = _normalizeTopicAnchorValue(value);
+      if (normalized.isNotEmpty) {
+        keys.add(normalized);
+      }
+    }
+
+    addKey(entry.metadata['record_topic_id']);
+    addKey(entry.metadata['topic_id']);
+    addKey(entry.metadata['record_section_id']);
+    addKey(entry.metadata['section_id']);
+    addKey(entry.metadata['record_group_id']);
+    addKey(entry.metadata['group_id']);
+    addKey(entry.metadata['heading']);
+    addKey(entry.metadata['parent_heading']);
+    addKey(entry.metadata['subtopic']);
+
+    if (keys.isEmpty) {
+      keys.add('source_window_${entry.sourceIndex ~/ 4}');
+    }
+
+    return keys;
+  }
+
+  int _canonicalIdentificationDistractorScore({
+    required _StructuredFallbackEntry source,
+    required _StructuredFallbackEntry candidate,
+    required Set<String> sourceTopicKeys,
+  }) {
+    final candidateTerm = _canonicalIdentificationTerm(candidate).trim();
+    if (candidateTerm.isEmpty) {
+      return -1;
+    }
+
+    final normalizedCandidate = _normalizeQuestion(candidateTerm);
+    final normalizedSource = _normalizeQuestion(
+      _canonicalIdentificationTerm(source),
+    );
+    if (normalizedCandidate.isEmpty ||
+        normalizedCandidate == normalizedSource) {
+      return -1;
+    }
+
+    final candidateTopicKeys = _canonicalEntryTopicKeys(candidate);
+    final sharedTopicKeys = sourceTopicKeys
+        .intersection(candidateTopicKeys)
+        .length;
+
+    var score = 1;
+    if (sharedTopicKeys > 0) {
+      score += 100 + (sharedTopicKeys * 12);
+    }
+
+    final distance = (candidate.sourceIndex - source.sourceIndex).abs();
+    if (distance <= 2) {
+      score += 18;
+    } else if (distance <= 6) {
+      score += 12;
+    } else if (distance <= 12) {
+      score += 6;
+    }
+
+    score += (candidate.confidence * 10).round().clamp(0, 10);
+    return score;
+  }
+
+  List<String> _rotateCanonicalValues(List<String> values, int seed) {
+    final cleaned = values
+        .map((value) => value.trim())
+        .where((value) => value.isNotEmpty)
+        .toList(growable: false);
+    if (cleaned.isEmpty) {
+      return const <String>[];
+    }
+    final rotation = seed.abs() % cleaned.length;
+    return <String>[...cleaned.skip(rotation), ...cleaned.take(rotation)];
+  }
+
+  List<QuizType> _orderedQuizTypes(Iterable<QuizType> quizTypes) {
+    final selected = quizTypes.toSet();
+    const order = <QuizType>[
+      QuizType.identification,
+      QuizType.multipleChoice,
+      QuizType.fillInTheBlanks,
+      QuizType.flashcard,
+      QuizType.trueFalse,
+      QuizType.matching,
+      QuizType.multipleResponse,
+      QuizType.evaluation,
+    ];
+    return order.where(selected.contains).toList(growable: false);
   }
 
   List<_StructuredFallbackEntry> _collectStructuredFallbackEntries(
@@ -3992,9 +5511,7 @@ class NoteToQuizService {
       }
       addEntry(
         _StructuredFallbackEntry(
-          id: item.id.trim().isEmpty
-              ? 'item_${item.sourceIndex}'
-              : item.id,
+          id: item.id.trim().isEmpty ? 'item_${item.sourceIndex}' : item.id,
           term: term,
           definition: definition,
           sourceRaw: item.raw.trim().isEmpty ? '$term - $definition' : item.raw,
@@ -4032,40 +5549,23 @@ class NoteToQuizService {
     return '';
   }
 
-  List<String> _buildStructuredFallbackOptions({
-    required String answer,
-    required Iterable<String> pool,
-    required int seed,
-    int maxOptions = 4,
-  }) {
-    final normalizedAnswer = _normalizeQuestion(answer);
-    if (normalizedAnswer.isEmpty) {
-      return const <String>[];
+  List<String> _shuffleStructuredFallbackValues(List<String> values, int seed) {
+    final shuffled = values
+        .map((value) => value.trim())
+        .where((value) => value.isNotEmpty)
+        .toList(growable: false);
+    if (shuffled.length <= 1) {
+      return shuffled;
     }
-
-    final options = <String>[answer.trim()];
-    final seen = <String>{normalizedAnswer};
-    for (final candidate in pool) {
-      final trimmed = candidate.trim();
-      if (trimmed.isEmpty) {
-        continue;
-      }
-      final normalized = _normalizeQuestion(trimmed);
-      if (normalized.isEmpty || seen.contains(normalized)) {
-        continue;
-      }
-      seen.add(normalized);
-      options.add(trimmed);
-      if (options.length >= maxOptions) {
-        break;
-      }
+    final random = math.Random(seed.abs());
+    final mutable = List<String>.of(shuffled);
+    for (var index = mutable.length - 1; index > 0; index--) {
+      final swapIndex = random.nextInt(index + 1);
+      final current = mutable[index];
+      mutable[index] = mutable[swapIndex];
+      mutable[swapIndex] = current;
     }
-
-    if (options.length < 2) {
-      return const <String>[];
-    }
-    final rotation = seed.abs() % options.length;
-    return <String>[...options.skip(rotation), ...options.take(rotation)];
+    return mutable;
   }
 
   String? _buildStructuredFallbackBlankSource(_StructuredFallbackEntry entry) {
@@ -4157,8 +5657,7 @@ class NoteToQuizService {
       '${metadata['parsed_item_id'] ?? ''}',
       '${metadata['source_item_id'] ?? ''}',
       '${trace?.parsedItemId ?? ''}',
-    }
-      ..removeWhere((value) => normalizeText(value).isEmpty);
+    }..removeWhere((value) => normalizeText(value).isEmpty);
     if (traceIds.isNotEmpty) {
       final ordered = traceIds.map(normalizeText).toList(growable: false)
         ..sort();
@@ -4167,7 +5666,8 @@ class NoteToQuizService {
 
     final quizType = inferQuizType(question);
     final correctAnswer =
-        question.correctIndex >= 0 && question.correctIndex < question.options.length
+        question.correctIndex >= 0 &&
+            question.correctIndex < question.options.length
         ? question.options[question.correctIndex]
         : '';
     var normalizedStem = normalizeText(question.question);
@@ -4179,9 +5679,9 @@ class NoteToQuizService {
         ),
       );
     }
-    final semanticTokens = _tokenizeContent('$normalizedStem $correctAnswer')
-        .toList(growable: false)
-      ..sort();
+    final semanticTokens = _tokenizeContent(
+      '$normalizedStem $correctAnswer',
+    ).toList(growable: false)..sort();
     if (semanticTokens.isEmpty) {
       return '';
     }
@@ -4348,8 +5848,7 @@ class NoteToQuizService {
       for (final type in orderedTypes) type.id: 0,
     };
     final requestedCountByQuizType = <String, int>{
-      for (final type in orderedTypes)
-        type.id: requestedTypeCounts[type] ?? 0,
+      for (final type in orderedTypes) type.id: requestedTypeCounts[type] ?? 0,
     };
 
     for (final entry in requestedTypeCounts.entries) {
@@ -4845,6 +6344,9 @@ class NoteToQuizService {
     if (stripped.isEmpty) {
       return null;
     }
+    if (_looksLikeHierarchyLabelLine(stripped)) {
+      return null;
+    }
 
     final patterns = <({RegExp regex, double confidence, String kind})>[
       (
@@ -4881,7 +6383,7 @@ class NoteToQuizService {
       ),
       (
         regex: RegExp(
-          r'^(.{2,80}?)\s+(?:has|have|includes|contains|consists of|features|uses|functions as|serves as|is used for|used for|is responsible for|responsible for|helps|allows|enables)\s+(.+)$',
+          r'^(.{2,80}?)\s+(?:has|have|includes|contains|consists of|features|uses|functions as|serves as|is used for|used for|is responsible for|responsible for|helps|allows|enables|improves|prevents|disrupts|connects|stores|carries|transmits|supports|organizes|represents|describes|explains|indicates|signifies|is characterized by|characterized by|causes|affects|results in|leads to|influences|contributes to|produces|creates|focuses on)\s+(.+)$',
           caseSensitive: false,
         ),
         confidence: 0.67,
@@ -4936,6 +6438,31 @@ class NoteToQuizService {
     }
 
     return null;
+  }
+
+  bool _looksLikeHierarchyLabelLine(String line) {
+    final explicit = RegExp(
+      r'^(?:main\s+topic|topic|subtopic|chapter|unit|section|lesson|module)\s*[:\-]\s*(.{2,120})$',
+      caseSensitive: false,
+    ).firstMatch(line.trim());
+    if (explicit == null) {
+      return false;
+    }
+
+    final value = (explicit.group(1) ?? '').trim();
+    if (value.isEmpty || value.endsWith('.') || value.endsWith('?')) {
+      return false;
+    }
+
+    final words = value
+        .split(RegExp(r'\s+'))
+        .where((token) => token.trim().isNotEmpty)
+        .length;
+    if (words > 8) {
+      return false;
+    }
+
+    return !_looksLikeDefinitionBodyLite(value);
   }
 
   bool _isSafeStructuredTerm(String term) {

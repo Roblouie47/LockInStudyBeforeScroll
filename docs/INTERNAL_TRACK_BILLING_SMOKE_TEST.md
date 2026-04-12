@@ -13,7 +13,7 @@ Validate the one-time non-consumable Remove Ads flow in release builds for:
 ## Preconditions
 
 - Internal-track release AAB uploaded and available in Play Internal Testing.
-- Build version under test: `1.0.2+2026040402` (or newer).
+- Build version under test: `1.0.3+2026041103` (or newer).
 - Testers installed app from Play Store internal track (not debug install).
 - Network is stable.
 - Remove Ads product is active in Play Console with matching `REMOVE_ADS_PRODUCT_ID`.

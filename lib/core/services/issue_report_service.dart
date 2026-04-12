@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:cryptography/cryptography.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_email_sender/flutter_email_sender.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -62,16 +63,17 @@ class IssueReportService {
       'support_issue_report_blocked_until_ms_v1';
   static const _rateLimitLastAttemptAtMsKey =
       'support_issue_report_last_attempt_at_ms_v1';
-    static const _serverRateLimitBlockedUntilMsKey =
+  static const _serverRateLimitBlockedUntilMsKey =
       'support_issue_report_server_blocked_until_ms_v1';
   static const _tapCooldown = Duration(seconds: 4);
   static const _rateLimitWindow = Duration(minutes: 15);
   static const _maxRequestsPerWindow = 4;
   static const _temporaryBlockDuration = Duration(minutes: 20);
-    static const _idempotencyBucket = Duration(minutes: 30);
+  static const _idempotencyBucket = Duration(minutes: 30);
   static final Random _secureRandom = Random.secure();
-    static final Sha256 _sha256 = Sha256();
+  static final Sha256 _sha256 = Sha256();
   static DateTime Function()? _debugNowOverride;
+  static bool? _debugPreferNativeEmailLauncher;
 
   static DateTime _now() => _debugNowOverride?.call() ?? DateTime.now();
 
@@ -79,8 +81,13 @@ class IssueReportService {
     _debugNowOverride = value;
   }
 
+  static void debugSetPreferNativeEmailLauncherForTesting(bool? value) {
+    _debugPreferNativeEmailLauncher = value;
+  }
+
   static Future<void> debugResetRateLimitForTesting() async {
     _debugNowOverride = null;
+    _debugPreferNativeEmailLauncher = null;
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_rateLimitHistoryKey);
     await prefs.remove(_rateLimitBlockedUntilMsKey);
@@ -184,7 +191,68 @@ class IssueReportService {
       isHTML: false,
     );
 
-    await FlutterEmailSender.send(email);
+    await _sendViaEmailClient(email);
+  }
+
+  static Future<void> _sendViaEmailClient(Email email) async {
+    if (_shouldUseNativeEmailLauncher) {
+      await _sendViaNativeEmailClient(email);
+      return;
+    }
+    await _sendViaFlutterEmailSender(email);
+  }
+
+  static bool get _shouldUseNativeEmailLauncher {
+    final override = _debugPreferNativeEmailLauncher;
+    if (override != null) {
+      return override;
+    }
+    return Platform.isAndroid;
+  }
+
+  static Future<void> _sendViaNativeEmailClient(Email email) async {
+    try {
+      await NativeChannelService.launchIssueReportEmail(
+        recipients: email.recipients,
+        subject: email.subject,
+        body: email.body,
+        attachmentPaths: email.attachmentPaths ?? const <String>[],
+        isHtml: email.isHTML,
+      );
+    } on MissingPluginException {
+      await _sendViaFlutterEmailSender(email);
+    } on PlatformException catch (error) {
+      if (_isEmailLaunchFailureCode(error.code)) {
+        rethrow;
+      }
+      await _sendViaFlutterEmailSender(email);
+    }
+  }
+
+  static Future<void> _sendViaFlutterEmailSender(Email email) async {
+    try {
+      await FlutterEmailSender.send(email);
+    } on PlatformException catch (error) {
+      if (_isEmailLaunchFailureCode(error.code)) {
+        rethrow;
+      }
+      await OperationalEventService.logEvent(
+        'issue_report_email_handoff_unverified',
+        fields: {
+          'platform_error_code': error.code,
+          if ((error.message ?? '').trim().isNotEmpty)
+            'platform_error_message': error.message!.trim(),
+        },
+      );
+    }
+  }
+
+  static bool _isEmailLaunchFailureCode(String code) {
+    final normalizedCode = code.trim().toLowerCase();
+    return normalizedCode == 'not_available' ||
+        normalizedCode == 'activity_not_found' ||
+        normalizedCode == 'no_email_client' ||
+        normalizedCode == 'activity_launch_failed';
   }
 
   static Future<void> _enforceRateLimit() async {
@@ -274,7 +342,9 @@ class IssueReportService {
     await prefs.setInt(_rateLimitLastAttemptAtMsKey, nowMs);
   }
 
-  static Future<void> _applyServerRetryAfterCooldown(Duration? retryAfter) async {
+  static Future<void> _applyServerRetryAfterCooldown(
+    Duration? retryAfter,
+  ) async {
     if (retryAfter == null || retryAfter <= Duration.zero) {
       return;
     }
@@ -406,8 +476,9 @@ class IssueReportService {
         return false;
       }
 
-      if (authSession.expiresAtUtc
-          .isBefore(_now().toUtc().add(const Duration(seconds: 5)))) {
+      if (authSession.expiresAtUtc.isBefore(
+        _now().toUtc().add(const Duration(seconds: 5)),
+      )) {
         await OperationalEventService.logEvent(
           'issue_report_auth_session_expired',
         );
@@ -486,9 +557,7 @@ class IssueReportService {
     if (response.statusCode < 200 || response.statusCode >= 300) {
       await OperationalEventService.logEvent(
         'issue_report_auth_session_rejected',
-        fields: {
-          'status_code': response.statusCode,
-        },
+        fields: {'status_code': response.statusCode},
       );
       return null;
     }
@@ -592,7 +661,8 @@ class IssueReportService {
   static Future<Map<String, Object?>?> _buildPlayIntegrityProof() async {
     int? cloudProjectNumber;
     try {
-      final runtimeConfig = await NativeChannelService.getMonetizationRuntimeConfig();
+      final runtimeConfig =
+          await NativeChannelService.getMonetizationRuntimeConfig();
       cloudProjectNumber = _readPositiveInt(
         runtimeConfig['playIntegrityCloudProjectNumber'],
       );
@@ -613,10 +683,7 @@ class IssueReportService {
       if (token == null || token.trim().isEmpty) {
         return null;
       }
-      return {
-        'nonce': nonce,
-        'token': token.trim(),
-      };
+      return {'nonce': nonce, 'token': token.trim()};
     } catch (_) {
       return null;
     }
@@ -652,7 +719,10 @@ class IssueReportService {
     final normalized = value
         .replaceAll('\r\n', '\n')
         .replaceAll('\r', '\n')
-        .replaceAll(RegExp(r'[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]'), '')
+        .replaceAll(
+          RegExp(r'[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]'),
+          '',
+        )
         .trim();
     if (normalized.length <= _maxDescriptionLength) {
       return normalized;
@@ -703,10 +773,7 @@ class IssueReportService {
 
     final asSeconds = int.tryParse(raw);
     if (asSeconds != null && asSeconds > 0) {
-      final clampedSeconds = asSeconds.clamp(
-        1,
-        _maxServerRetryAfter.inSeconds,
-      );
+      final clampedSeconds = asSeconds.clamp(1, _maxServerRetryAfter.inSeconds);
       return Duration(seconds: clampedSeconds);
     }
 
@@ -779,7 +846,8 @@ class IssueReportService {
   }) async {
     final bucketMinutes = _idempotencyBucket.inMinutes.clamp(1, 24 * 60);
     final bucketValue =
-        nowUtc.millisecondsSinceEpoch ~/ Duration(minutes: bucketMinutes).inMilliseconds;
+        nowUtc.millisecondsSinceEpoch ~/
+        Duration(minutes: bucketMinutes).inMilliseconds;
     final canonical = [
       'support',
       reporterId.trim().toLowerCase(),

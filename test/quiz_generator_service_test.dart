@@ -188,7 +188,14 @@ Ecosystem - includes producers, consumers, and decomposers.
 
         expect(easy, isNotEmpty);
         expect(hard, isNotEmpty);
-        expect(easy.any((q) => q.question.contains('What does "')), isTrue);
+        expect(
+          easy.any(
+            (q) =>
+                q.question.contains('Which term means:') ||
+                q.question.contains('Which term refers to:'),
+          ),
+          isTrue,
+        );
         expect(
           hard.any(
             (q) =>

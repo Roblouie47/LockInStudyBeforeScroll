@@ -1,7 +1,7 @@
 name: lockin_study_before_scroll
 description: "LockIn: Study before scroll"
 publish_to: "none"
-version: 1.0.2+2026040402
+version: 1.0.7+2026041107
 
 environment:
   sdk: ">=3.9.0 <4.0.0"
@@ -52,5 +52,7 @@ flutter:
     - "Fill in the blanks/"
     - "true or false/"
     - "Identification/"
+    - "animation in dashboard/"
     - "Happy animation/"
     - "Sad animation/"
+    - "Improve_extracted_text_tutorial/"

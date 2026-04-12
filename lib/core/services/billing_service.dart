@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:in_app_purchase/in_app_purchase.dart';
+import 'package:in_app_purchase_android/in_app_purchase_android.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'launch_metrics_service.dart';
@@ -133,11 +134,17 @@ class BillingService {
   static const _storeAvailableKey = 'billing_store_available';
   static const _priceLabelKey = 'billing_price_label';
   static const _lastVerifiedAtMsKey = 'billing_last_verified_at_ms';
+  static const _lastVerifiedAppVersionCodeKey =
+      'billing_last_verified_app_version_code';
   static const _lastCheckedAtMsKey = 'billing_last_checked_at_ms';
   static const _lastRestoreAttemptAtMsKey =
       'billing_last_restore_attempt_at_ms';
   static const _lastAutoOwnershipSyncAtMsKey =
       'billing_last_auto_ownership_sync_at_ms';
+  static const _lastAutoOwnershipSyncHadTokenKey =
+      'billing_last_auto_ownership_sync_had_token';
+  static const _lastEntitlementNoticeCodeKey =
+      'billing_last_entitlement_notice_code';
   static const _lastPurchaseTokenKey = 'billing_last_purchase_token';
   static const _lastOrderIdKey = 'billing_last_order_id';
   static const _activeProofJtiKey = 'billing_active_proof_jti';
@@ -167,8 +174,12 @@ class BillingService {
       'billing_verification_attempt_count';
   static const _verificationBackoffUntilMsKey =
       'billing_verification_backoff_until_ms';
-    static const _verificationServerBackoffUntilMsKey =
+  static const _verificationServerBackoffUntilMsKey =
       'billing_verification_server_backoff_until_ms';
+  static const _securityPostureFingerprintKey =
+      'billing_security_posture_fingerprint';
+  static const _securityPostureRiskLevelKey =
+      'billing_security_posture_risk_level';
 
   static const _secureProofPayloadKey = 'billing_secure_proof_payload';
   static const _secureProofSignatureKey = 'billing_secure_proof_signature';
@@ -194,14 +205,22 @@ class BillingService {
       'billing_secure_revoked_account_binding_hashes';
   static const _secureRevokedDeviceBindingHashesKey =
       'billing_secure_revoked_device_binding_hashes';
-  static const _androidPackageName = 'com.lockin.app';
+  static const _androidPackageName = 'com.lockin.study';
   static const _defaultPriceLabel = 'PHP 99.00';
 
   static const _supportEmail = 'roblouie670@gmail.com';
   static const _supportResponseSla =
       'Support response target: within 24 hours (weekdays).';
+  static const _currentAccountPurchaseMissingNoticeCode =
+      'current_account_purchase_missing';
+  static const _currentAccountPurchaseMissingMessage =
+      'No Remove Ads purchase was found for the current Google Play account. Switch accounts or buy Remove Ads on this account.';
   static const _secureTransportFailureMessage =
       'Secure connection validation failed. Please switch to a trusted network and try again.';
+  static const _secureTransportTimeoutMessage =
+      'Secure billing connection timed out. Please check your connection and try again.';
+  static const _secureVerificationUnavailableMessage =
+      'Secure billing verification is temporarily unavailable. Please try again shortly.';
   static const _secureTransportUnavailableMessage =
       'Secure billing verification is unavailable. Please update the app and retry.';
   static const _sessionEndpointPath =
@@ -214,6 +233,9 @@ class BillingService {
   static const Duration _storeAvailabilityFreshFor = Duration(minutes: 20);
   static const Duration _restoreCooldown = Duration(seconds: 25);
   static const Duration _autoOwnershipSyncCooldown = Duration(minutes: 2);
+  static const Duration _autoOwnershipSyncMissingTokenRetryCooldown = Duration(
+    seconds: 20,
+  );
   static const Duration _ownershipSyncPollInterval = Duration(
     milliseconds: 250,
   );
@@ -236,11 +258,16 @@ class BillingService {
   static bool _initializing = false;
   static bool _processingPurchaseUpdate = false;
   static bool _syncingProofState = false;
-  static Future<bool>? _ownershipSyncInProgress;
+  static Future<_OwnedPurchaseSyncResult>? _ownershipSyncInProgress;
+  static final List<PurchaseDetails> _deferredPurchaseUpdates =
+      <PurchaseDetails>[];
   static bool? _debugAndroidPlatformOverride;
   static Future<bool> Function()? _debugOnlineOverride;
   static Future<bool> Function()? _debugStoreAvailabilityOverride;
   static Future<void> Function()? _debugRestorePurchasesOverride;
+  static Future<QueryPurchaseDetailsResponse> Function()?
+  _debugQueryPastPurchasesOverride;
+  static Future<bool> Function()? _debugStartPurchaseOverride;
   static Future<Map<String, dynamic>> Function({required bool forceRefresh})?
   _debugSecurityPostureOverride;
   static Future<Map<String, dynamic>> Function({
@@ -272,6 +299,8 @@ class BillingService {
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
   );
   static final Map<String, String> _secureMemoryFallback = <String, String>{};
+  static final ValueNotifier<BillingSnapshot?> _snapshotNotifier =
+      ValueNotifier<BillingSnapshot?>(null);
 
   static String? _sessionPurchaseToken;
 
@@ -308,6 +337,20 @@ class BillingService {
   static bool get _isAndroidPlatform => _testingOverridesEnabled
       ? (_debugAndroidPlatformOverride ?? Platform.isAndroid)
       : Platform.isAndroid;
+  static ValueListenable<BillingSnapshot?> get snapshotListenable =>
+      _snapshotNotifier;
+  static BillingSnapshot? get currentSnapshot => _snapshotNotifier.value;
+  static InAppPurchaseAndroidPlatformAddition? get _androidBillingAddition {
+    if (!_isAndroidPlatform) {
+      return null;
+    }
+    try {
+      return _inAppPurchase
+          .getPlatformAddition<InAppPurchaseAndroidPlatformAddition>();
+    } catch (_) {
+      return null;
+    }
+  }
 
   static Future<BillingSnapshot> getSnapshot({
     bool refreshIfStale = true,
@@ -320,7 +363,7 @@ class BillingService {
     }
 
     final prefs = await SharedPreferences.getInstance();
-    return _buildSnapshot(prefs);
+    return _publishSnapshot(prefs: prefs);
   }
 
   static Future<void> initialize() async {
@@ -333,11 +376,14 @@ class BillingService {
     if (!_isAndroidPlatform) {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool(_storeAvailableKey, false);
+      await _publishSnapshot(prefs: prefs);
       _initialized = true;
       return;
     }
 
     if (_testingOverridesEnabled && _debugSkipStoreWarmup) {
+      final prefs = await SharedPreferences.getInstance();
+      await _publishSnapshot(prefs: prefs);
       _initialized = true;
       return;
     }
@@ -395,6 +441,24 @@ class BillingService {
       return;
     }
     _debugRestorePurchasesOverride = value;
+  }
+
+  @visibleForTesting
+  static void debugSetQueryPastPurchasesOverride(
+    Future<QueryPurchaseDetailsResponse> Function()? value,
+  ) {
+    if (!_testingOverridesEnabled) {
+      return;
+    }
+    _debugQueryPastPurchasesOverride = value;
+  }
+
+  @visibleForTesting
+  static void debugSetStartPurchaseOverride(Future<bool> Function()? value) {
+    if (!_testingOverridesEnabled) {
+      return;
+    }
+    _debugStartPurchaseOverride = value;
   }
 
   @visibleForTesting
@@ -474,11 +538,14 @@ class BillingService {
     _ownershipSyncInProgress = null;
     _purchaseCompleter = null;
     _restoreCompleter = null;
+    _deferredPurchaseUpdates.clear();
     _cachedProductDetails = null;
     _debugAndroidPlatformOverride = null;
     _debugOnlineOverride = null;
     _debugStoreAvailabilityOverride = null;
     _debugRestorePurchasesOverride = null;
+    _debugQueryPastPurchasesOverride = null;
+    _debugStartPurchaseOverride = null;
     _debugSecurityPostureOverride = null;
     _debugBackendVerificationOverride = null;
     _debugStoredProofOverride = null;
@@ -489,7 +556,36 @@ class BillingService {
     _cachedSecurityPostureAt = null;
     _secureMemoryFallback.clear();
     _sessionPurchaseToken = null;
+    _snapshotNotifier.value = null;
     MonetizationRuntimeConfigService.instance.debugReset();
+  }
+
+  @visibleForTesting
+  static Future<PurchasePremiumResult> debugBeginPurchaseTrackingForTesting() {
+    if (!_testingOverridesEnabled) {
+      throw StateError('debugBeginPurchaseTrackingForTesting is test-only.');
+    }
+    if (_purchaseCompleter != null) {
+      throw StateError('A purchase flow is already being tracked.');
+    }
+
+    final completer = Completer<PurchasePremiumResult>();
+    _purchaseCompleter = completer;
+    return completer.future.whenComplete(() {
+      if (identical(_purchaseCompleter, completer)) {
+        _purchaseCompleter = null;
+      }
+    });
+  }
+
+  @visibleForTesting
+  static Future<void> debugHandlePurchaseUpdatesForTesting(
+    List<PurchaseDetails> purchaseDetailsList,
+  ) async {
+    if (!_testingOverridesEnabled) {
+      throw StateError('debugHandlePurchaseUpdatesForTesting is test-only.');
+    }
+    await _handlePurchaseUpdates(purchaseDetailsList);
   }
 
   @visibleForTesting
@@ -498,6 +594,38 @@ class BillingService {
       return;
     }
     _debugSkipStoreWarmup = value;
+  }
+
+  @visibleForTesting
+  static Map<String, Object?> debugClassifySecurityPostureForTesting(
+    Map<String, dynamic> raw, {
+    required bool releaseMode,
+    String expectedSigningDigest = '',
+  }) {
+    final posture = _BillingSecurityPosture.fromNativeMap(
+      raw,
+      expectedSigningDigest: expectedSigningDigest.trim().toLowerCase(),
+      releaseMode: releaseMode,
+    );
+    return <String, Object?>{
+      'hardBlocked': posture.hardBlocked,
+      'elevatedRisk': posture.elevatedRisk,
+      'requiresLiveValidation': posture.requiresLiveValidation,
+      'userMessage': posture.userMessage,
+      'deviceBindingHash': posture.deviceBindingHash,
+      'backendPayload': posture.backendPayload,
+    };
+  }
+
+  @visibleForTesting
+  static String debugMapPinnedTransportMessageForTesting(
+    String code, {
+    required bool duringSessionStart,
+  }) {
+    return _messageForPinnedTransportFailure(
+      code: code,
+      duringSessionStart: duringSessionStart,
+    );
   }
 
   static Future<EntitlementCheckResult> verifyEntitlement({
@@ -510,16 +638,12 @@ class BillingService {
     final prefs = await SharedPreferences.getInstance();
     await _synchronizeEntitlementFromSecureProof(prefs: prefs);
 
-    final now = DateTime.now();
-    final previousCheckMs = prefs.getInt(_lastCheckedAtMsKey) ?? 0;
-    await prefs.setInt(_lastCheckedAtMsKey, now.millisecondsSinceEpoch);
-
     final securityReady = _isSecurityConfigurationValid();
     if (!securityReady) {
       await _setStatus(BillingStatus.none);
       await _setVerified(false);
       await prefs.setBool(_storeAvailableKey, false);
-      final snapshot = _buildSnapshot(prefs);
+      final snapshot = await _publishSnapshot(prefs: prefs);
       return EntitlementCheckResult(
         success: false,
         snapshot: snapshot,
@@ -532,7 +656,7 @@ class BillingService {
 
     if (!_isAndroidPlatform) {
       await prefs.setBool(_storeAvailableKey, false);
-      final snapshot = _buildSnapshot(prefs);
+      final snapshot = await _publishSnapshot(prefs: prefs);
       return EntitlementCheckResult(
         success: false,
         snapshot: snapshot,
@@ -542,15 +666,19 @@ class BillingService {
       );
     }
 
-    final securityPosture = await _getSecurityPosture(
+    final securityPosture = await _loadSecurityPosture(
+      prefs: prefs,
       forceRefresh: forceStoreCheck,
     );
+    final now = DateTime.now();
+    final previousCheckMs = prefs.getInt(_lastCheckedAtMsKey) ?? 0;
+    await prefs.setInt(_lastCheckedAtMsKey, now.millisecondsSinceEpoch);
 
     if (securityPosture.hardBlocked) {
       await _setVerified(false);
       await _setStatus(BillingStatus.pending);
       await prefs.setBool(_storeAvailableKey, false);
-      final snapshot = _buildSnapshot(prefs);
+      final snapshot = await _publishSnapshot(prefs: prefs);
       return EntitlementCheckResult(
         success: false,
         snapshot: snapshot,
@@ -565,11 +693,18 @@ class BillingService {
 
     if (!requiresLiveValidation &&
         _checkedRecently(lastCheckMs: previousCheckMs, now: now)) {
-      final snapshot = _buildSnapshot(prefs);
+      final snapshot = await _publishSnapshot(prefs: prefs);
       return EntitlementCheckResult(
-        success: snapshot.verifiedPurchase,
+        success: snapshot.adFreeActive,
         snapshot: snapshot,
-        message: 'Entitlement was checked recently and is still fresh.',
+        message: snapshot.adFreeActive
+            ? 'Entitlement was checked recently and is still fresh.'
+            : _messageForCachedEntitlementNotice(
+                cachedNoticeCode: prefs.getString(
+                  _lastEntitlementNoticeCodeKey,
+                ),
+                snapshot: snapshot,
+              ),
         attemptCount: 1,
         storeReachable: snapshot.storeAvailable,
       );
@@ -578,11 +713,11 @@ class BillingService {
     final online = await _isOnline();
     if (!online) {
       await prefs.setBool(_storeAvailableKey, false);
-      final snapshot = _buildSnapshot(prefs);
+      final snapshot = await _publishSnapshot(prefs: prefs);
       if (securityPosture.requiresLiveValidation) {
         await _setVerified(false);
         await _setStatus(BillingStatus.pending);
-        final refreshedSnapshot = _buildSnapshot(prefs);
+        final refreshedSnapshot = await _publishSnapshot(prefs: prefs);
         return EntitlementCheckResult(
           success: false,
           snapshot: refreshedSnapshot,
@@ -605,11 +740,11 @@ class BillingService {
     final storeAvailable = await _isStoreAvailable();
     await prefs.setBool(_storeAvailableKey, storeAvailable);
     if (!storeAvailable) {
-      final snapshot = _buildSnapshot(prefs);
+      final snapshot = await _publishSnapshot(prefs: prefs);
       if (securityPosture.requiresLiveValidation) {
         await _setVerified(false);
         await _setStatus(BillingStatus.pending);
-        final refreshedSnapshot = _buildSnapshot(prefs);
+        final refreshedSnapshot = await _publishSnapshot(prefs: prefs);
         return EntitlementCheckResult(
           success: false,
           snapshot: refreshedSnapshot,
@@ -631,13 +766,14 @@ class BillingService {
     await _refreshProductDetails(force: true);
 
     var purchaseToken = await _readLastPurchaseToken(prefs);
+    _OwnedPurchaseSyncResult? ownershipSync;
     if (purchaseToken.isEmpty && attemptOwnershipSyncIfMissingToken) {
-      final synced = await _syncOwnedPurchaseTokenFromStore(
+      ownershipSync = await _syncOwnedPurchaseTokenFromStore(
         prefs: prefs,
         reason: reason,
         force: forceOwnershipSyncIfMissingToken,
       );
-      if (synced) {
+      if (ownershipSync.hasOwnedPurchase) {
         purchaseToken = await _readLastPurchaseToken(prefs);
       }
     }
@@ -645,18 +781,26 @@ class BillingService {
     if (purchaseToken.isEmpty) {
       await _setVerified(false);
       await _setStatus(BillingStatus.none);
-      final snapshot = _buildSnapshot(prefs);
+      final snapshot = await _publishSnapshot(prefs: prefs);
+      final ownershipCleared = ownershipSync?.ownershipCleared ?? false;
+      final storeLookupFailed =
+          ownershipSync?.storeQueryAttempted == true &&
+          ownershipSync?.storeQuerySucceeded == false;
       return EntitlementCheckResult(
         success: false,
         snapshot: snapshot,
-        message:
-            'No Remove Ads purchase was found for this Google Play account yet. Buy Remove Ads or tap Restore Purchases.',
+        message: ownershipCleared
+            ? _currentAccountPurchaseMissingMessage
+            : storeLookupFailed &&
+                  (ownershipSync?.message?.trim().isNotEmpty ?? false)
+            ? ownershipSync!.message!
+            : 'No Remove Ads purchase was found for this Google Play account yet. Buy Remove Ads or tap Restore Purchases.',
         attemptCount: 1,
         storeReachable: true,
       );
     }
 
-    final verification = await _verifyTokenWithBackend(
+    var verification = await _verifyTokenWithBackend(
       purchaseToken: purchaseToken,
       orderId: prefs.getString(_lastOrderIdKey),
       reason: reason,
@@ -664,16 +808,64 @@ class BillingService {
       securityPosture: securityPosture,
     );
 
-    if (!verification.success) {
-      await _invalidateLocalEntitlement(
-        prefs,
-        clearStoredProof: true,
-        reason: 'backend_verification_failed',
+    if (!verification.success &&
+        _failureCodeSuggestsOwnershipRefresh(verification.failureCode)) {
+      final refreshedOwnership = await _syncOwnedPurchaseTokenFromStore(
+        prefs: prefs,
+        reason: '${reason}_ownership_recovery',
+        force: true,
       );
-      await prefs.setString(_statusKey, BillingStatus.pending.name);
-      final snapshot = _buildSnapshot(prefs);
+      final refreshedToken = await _readLastPurchaseToken(prefs);
+      if (refreshedOwnership.ownershipCleared && refreshedToken.isEmpty) {
+        await _setVerified(false);
+        await _setStatus(BillingStatus.none);
+        final snapshot = await _publishSnapshot(prefs: prefs);
+        return EntitlementCheckResult(
+          success: false,
+          snapshot: snapshot,
+          message: _currentAccountPurchaseMissingMessage,
+          attemptCount: 1,
+          storeReachable: true,
+        );
+      }
+      if (refreshedOwnership.tokenChanged && refreshedToken.isNotEmpty) {
+        purchaseToken = refreshedToken;
+        verification = await _verifyTokenWithBackend(
+          purchaseToken: purchaseToken,
+          orderId: prefs.getString(_lastOrderIdKey),
+          reason: '${reason}_recovered',
+          purchaseTimeMs: null,
+          securityPosture: securityPosture,
+        );
+      }
+    }
+
+    if (!verification.success) {
+      if (verification.definitiveFailure) {
+        await _invalidateLocalEntitlement(
+          prefs,
+          clearStoredProof: true,
+          reason: 'backend_verification_failed',
+        );
+        await prefs.setString(_statusKey, BillingStatus.pending.name);
+      } else {
+        final currentlyVerified = prefs.getBool(_verifiedPurchaseKey) ?? false;
+        await prefs.setString(
+          _statusKey,
+          currentlyVerified
+              ? BillingStatus.active.name
+              : BillingStatus.pending.name,
+        );
+        await OperationalEventService.logEvent(
+          'billing_verification_deferred',
+          fields: {'reason': verification.message},
+        );
+      }
+      final snapshot = await _publishSnapshot(prefs: prefs);
       return EntitlementCheckResult(
-        success: snapshot.verifiedPurchase && snapshot.offlineGraceActive,
+        success:
+            snapshot.verifiedPurchase &&
+            (snapshot.storeAvailable || snapshot.offlineGraceActive),
         snapshot: snapshot,
         message: verification.message,
         attemptCount: 1,
@@ -687,7 +879,7 @@ class BillingService {
     if (proofPayloadB64 == null || proofSignatureB64 == null) {
       await _setStatus(BillingStatus.pending);
       await _setVerified(false);
-      final snapshot = _buildSnapshot(prefs);
+      final snapshot = await _publishSnapshot(prefs: prefs);
       return EntitlementCheckResult(
         success: false,
         snapshot: snapshot,
@@ -701,7 +893,7 @@ class BillingService {
     if (proofClaims == null || !proofClaims.trusted) {
       await _setStatus(BillingStatus.pending);
       await _setVerified(false);
-      final snapshot = _buildSnapshot(prefs);
+      final snapshot = await _publishSnapshot(prefs: prefs);
       return EntitlementCheckResult(
         success: false,
         snapshot: snapshot,
@@ -718,7 +910,7 @@ class BillingService {
       proofClaims: proofClaims,
     );
 
-    final snapshot = _buildSnapshot(prefs);
+    final snapshot = await _publishSnapshot(prefs: prefs);
     return EntitlementCheckResult(
       success: true,
       snapshot: snapshot,
@@ -732,7 +924,7 @@ class BillingService {
     await initialize();
 
     final current = await getSnapshot(refreshIfStale: true);
-    if (current.verifiedPurchase) {
+    if (current.adFreeActive) {
       return PurchasePremiumResult(
         success: true,
         message: 'Remove Ads is already active for your account.',
@@ -757,7 +949,11 @@ class BillingService {
       );
     }
 
-    final securityPosture = await _getSecurityPosture(forceRefresh: true);
+    final prefs = await SharedPreferences.getInstance();
+    final securityPosture = await _loadSecurityPosture(
+      prefs: prefs,
+      forceRefresh: true,
+    );
     if (securityPosture.hardBlocked) {
       await _setVerified(false);
       await _setStatus(BillingStatus.pending);
@@ -784,7 +980,7 @@ class BillingService {
       forceEntitlementRefresh: true,
     );
     final postSyncSnapshot = await getSnapshot(refreshIfStale: false);
-    if (postSyncSnapshot.verifiedPurchase) {
+    if (postSyncSnapshot.adFreeActive) {
       return PurchasePremiumResult(
         success: true,
         message: 'Remove Ads is already active for your account.',
@@ -792,31 +988,80 @@ class BillingService {
       );
     }
 
-    await _refreshProductDetails(force: true);
-    final product = _cachedProductDetails;
-    if (product == null) {
-      return PurchasePremiumResult(
-        success: false,
-        message:
-            'Remove Ads product is unavailable right now. Please try again shortly.',
-        snapshot: await getSnapshot(refreshIfStale: false),
-      );
+    final startPurchaseOverride = _testingOverridesEnabled
+        ? _debugStartPurchaseOverride
+        : null;
+    ProductDetails? product;
+    if (startPurchaseOverride == null) {
+      await _refreshProductDetails(force: true);
+      product = _cachedProductDetails;
+      if (product == null) {
+        return PurchasePremiumResult(
+          success: false,
+          message:
+              'Remove Ads product is unavailable right now. Please try again shortly.',
+          snapshot: await getSnapshot(refreshIfStale: false),
+        );
+      }
     }
 
     _purchaseCompleter = Completer<PurchasePremiumResult>();
     await _setStatus(BillingStatus.pending);
 
-    final started = await _inAppPurchase.buyNonConsumable(
-      purchaseParam: PurchaseParam(productDetails: product),
-    );
+    late final bool started;
+    try {
+      started = startPurchaseOverride != null
+          ? await startPurchaseOverride()
+          : await _inAppPurchase.buyNonConsumable(
+              purchaseParam: PurchaseParam(productDetails: product!),
+            );
+    } catch (error) {
+      _purchaseCompleter = null;
+      final recovered = await _recoverOwnedPurchase(
+        reason: _isAlreadyOwnedLaunchFailure(error)
+            ? 'purchase_launch_already_owned'
+            : 'purchase_launch_exception',
+      );
+      if (recovered.snapshot.adFreeActive) {
+        return PurchasePremiumResult(
+          success: true,
+          message: 'Remove Ads is already active for your account.',
+          snapshot: recovered.snapshot,
+        );
+      }
+
+      await _setStatus(BillingStatus.none);
+      final snapshot = await getSnapshot(refreshIfStale: false);
+      return PurchasePremiumResult(
+        success: false,
+        message: recovered.message.contains('No Remove Ads purchase was found')
+            ? 'Could not open Google Play purchase flow. Please try again.'
+            : recovered.message,
+        snapshot: snapshot,
+      );
+    }
 
     if (!started) {
       _purchaseCompleter = null;
+      final recovered = await _recoverOwnedPurchase(
+        reason: 'purchase_launch_not_started',
+      );
+      if (recovered.snapshot.adFreeActive) {
+        return PurchasePremiumResult(
+          success: true,
+          message: 'Remove Ads is already active for your account.',
+          snapshot: recovered.snapshot,
+        );
+      }
+
       await _setStatus(BillingStatus.none);
+      final snapshot = await getSnapshot(refreshIfStale: false);
       return PurchasePremiumResult(
         success: false,
-        message: 'Could not open Google Play purchase flow. Please try again.',
-        snapshot: await getSnapshot(refreshIfStale: false),
+        message: recovered.message.contains('No Remove Ads purchase was found')
+            ? 'Could not open Google Play purchase flow. Please try again.'
+            : recovered.message,
+        snapshot: snapshot,
       );
     }
 
@@ -827,8 +1072,8 @@ class BillingService {
           _purchaseCompleter = null;
           final snapshot = await getSnapshot(refreshIfStale: true);
           return PurchasePremiumResult(
-            success: snapshot.verifiedPurchase,
-            message: snapshot.verifiedPurchase
+            success: snapshot.adFreeActive,
+            message: snapshot.adFreeActive
                 ? 'Remove Ads is active.'
                 : 'Purchase verification timed out. Please tap Restore Purchases.',
             snapshot: snapshot,
@@ -851,14 +1096,18 @@ class BillingService {
     if (_restoreCompleter != null) {
       final snapshot = await getSnapshot(refreshIfStale: false);
       return RestorePurchaseResult(
-        success: snapshot.verifiedPurchase,
+        success: snapshot.adFreeActive,
         message: 'Restore is already running. Please wait.',
         attemptCount: 0,
         snapshot: snapshot,
       );
     }
 
-    final securityPosture = await _getSecurityPosture(forceRefresh: true);
+    final prefs = await SharedPreferences.getInstance();
+    final securityPosture = await _loadSecurityPosture(
+      prefs: prefs,
+      forceRefresh: true,
+    );
     if (securityPosture.hardBlocked) {
       await _setVerified(false);
       await _setStatus(BillingStatus.pending);
@@ -871,7 +1120,6 @@ class BillingService {
       );
     }
 
-    final prefs = await SharedPreferences.getInstance();
     final now = DateTime.now();
     final lastRestoreAtMs = prefs.getInt(_lastRestoreAttemptAtMsKey) ?? 0;
     if (lastRestoreAtMs > 0 &&
@@ -879,7 +1127,7 @@ class BillingService {
             _restoreCooldown) {
       final snapshot = await getSnapshot(refreshIfStale: false);
       return RestorePurchaseResult(
-        success: snapshot.verifiedPurchase,
+        success: snapshot.adFreeActive,
         message: 'Please wait a moment before trying restore again.',
         attemptCount: 0,
         snapshot: snapshot,
@@ -893,41 +1141,36 @@ class BillingService {
     try {
       await _triggerStoreRestoreQuery(reason: 'manual_restore');
     } catch (_) {
-      _restoreCompleter = null;
-      final refreshed = await verifyEntitlement(
+      final refreshed = await _recoverOwnedPurchase(
         reason: 'restore_exception',
-        forceStoreCheck: true,
       );
-      return RestorePurchaseResult(
-        success: refreshed.success,
-        message: refreshed.message,
-        attemptCount: 1,
-        snapshot: refreshed.snapshot,
-      );
+      return _restoreResultFromEntitlementCheck(refreshed);
     }
 
     try {
-      return await _restoreCompleter!.future.timeout(
-        const Duration(seconds: 35),
-        onTimeout: () async {
-          _restoreCompleter = null;
-          final refreshed = await verifyEntitlement(
-            reason: 'restore_timeout',
-            forceStoreCheck: true,
-          );
-          return RestorePurchaseResult(
-            success: refreshed.success,
-            message: refreshed.success
-                ? 'Restore completed and Remove Ads is active.'
-                : 'No valid Remove Ads purchase was restored yet.',
-            attemptCount: 1,
-            snapshot: refreshed.snapshot,
-          );
-        },
-      );
+      final refreshed = await _recoverOwnedPurchase(reason: 'manual_restore');
+      if (!_restoreCompleter!.isCompleted) {
+        _restoreCompleter!.complete(
+          _restoreResultFromEntitlementCheck(refreshed),
+        );
+      }
+      return await _restoreCompleter!.future;
     } finally {
       _restoreCompleter = null;
     }
+  }
+
+  static RestorePurchaseResult _restoreResultFromEntitlementCheck(
+    EntitlementCheckResult entitlement,
+  ) {
+    return RestorePurchaseResult(
+      success: entitlement.snapshot.adFreeActive,
+      message: entitlement.snapshot.adFreeActive
+          ? 'Restore completed. Remove Ads is active.'
+          : entitlement.message,
+      attemptCount: 1,
+      snapshot: entitlement.snapshot,
+    );
   }
 
   static Future<RefundSupportTicket> createRefundSupportTicket({
@@ -1048,7 +1291,7 @@ class BillingService {
     }
   }
 
-  static Future<bool> _syncOwnedPurchaseTokenFromStore({
+  static Future<_OwnedPurchaseSyncResult> _syncOwnedPurchaseTokenFromStore({
     required SharedPreferences prefs,
     required String reason,
     required bool force,
@@ -1071,24 +1314,32 @@ class BillingService {
     });
   }
 
-  static Future<bool> _runOwnedPurchaseTokenFromStore({
+  static Future<_OwnedPurchaseSyncResult> _runOwnedPurchaseTokenFromStore({
     required SharedPreferences prefs,
     required String reason,
     required bool force,
   }) async {
     final existingToken = await _readLastPurchaseToken(prefs);
-    if (existingToken.isNotEmpty) {
-      return true;
-    }
 
     final now = DateTime.now();
     final lastSyncAtMs = prefs.getInt(_lastAutoOwnershipSyncAtMsKey) ?? 0;
+    final lastSyncHadToken =
+        prefs.getBool(_lastAutoOwnershipSyncHadTokenKey) ?? false;
+    final effectiveCooldown = lastSyncHadToken
+        ? _autoOwnershipSyncCooldown
+        : _autoOwnershipSyncMissingTokenRetryCooldown;
     if (!force && lastSyncAtMs > 0) {
       final elapsed = now.difference(
         DateTime.fromMillisecondsSinceEpoch(lastSyncAtMs),
       );
-      if (elapsed < _autoOwnershipSyncCooldown) {
-        return false;
+      if (elapsed < effectiveCooldown) {
+        return _OwnedPurchaseSyncResult(
+          hasOwnedPurchase: existingToken.isNotEmpty,
+          storeQueryAttempted: false,
+          storeQuerySucceeded: false,
+          tokenChanged: false,
+          ownershipCleared: false,
+        );
       }
     }
 
@@ -1097,6 +1348,36 @@ class BillingService {
       now.millisecondsSinceEpoch,
     );
 
+    final storeLookup = await _queryOwnedPurchaseFromStore(
+      reason: '${reason}_owned_query',
+    );
+    if (storeLookup.querySucceeded && storeLookup.purchase != null) {
+      return _applyOwnedPurchaseContextFromStore(
+        prefs: prefs,
+        existingToken: existingToken,
+        purchase: storeLookup.purchase!,
+      );
+    }
+
+    if (force || !storeLookup.querySucceeded) {
+      final recovered = await _recoverOwnedPurchaseContextFromStore(
+        prefs: prefs,
+        existingToken: existingToken,
+        reason: reason,
+        initialLookup: storeLookup,
+      );
+      if (recovered != null) {
+        return recovered;
+      }
+    }
+
+    if (storeLookup.querySucceeded) {
+      return _clearMissingOwnedPurchaseContext(
+        prefs: prefs,
+        existingToken: existingToken,
+      );
+    }
+
     if (_processingPurchaseUpdate ||
         _purchaseCompleter != null ||
         _restoreCompleter != null) {
@@ -1104,17 +1385,180 @@ class BillingService {
         prefs,
       );
       if (availableWhileWaiting) {
-        return true;
+        await prefs.setBool(_lastAutoOwnershipSyncHadTokenKey, true);
+        return const _OwnedPurchaseSyncResult(
+          hasOwnedPurchase: true,
+          storeQueryAttempted: true,
+          storeQuerySucceeded: false,
+          tokenChanged: false,
+          ownershipCleared: false,
+        );
       }
     }
 
     try {
       await _triggerStoreRestoreQuery(reason: reason);
     } catch (_) {
-      return false;
+      await prefs.setBool(_lastAutoOwnershipSyncHadTokenKey, false);
+      return _OwnedPurchaseSyncResult(
+        hasOwnedPurchase: existingToken.isNotEmpty,
+        storeQueryAttempted: true,
+        storeQuerySucceeded: false,
+        tokenChanged: false,
+        ownershipCleared: false,
+        message: storeLookup.message,
+      );
     }
 
-    return _awaitPurchaseTokenAvailability(prefs);
+    final synced = await _awaitPurchaseTokenAvailability(prefs);
+    await prefs.setBool(_lastAutoOwnershipSyncHadTokenKey, synced);
+    return _OwnedPurchaseSyncResult(
+      hasOwnedPurchase: synced,
+      storeQueryAttempted: true,
+      storeQuerySucceeded: false,
+      tokenChanged: synced && existingToken.isEmpty,
+      ownershipCleared: false,
+      message: storeLookup.message,
+    );
+  }
+
+  static Future<_OwnedPurchaseSyncResult> _applyOwnedPurchaseContextFromStore({
+    required SharedPreferences prefs,
+    required String existingToken,
+    required PurchaseDetails purchase,
+  }) async {
+    final nextToken = purchase.verificationData.serverVerificationData.trim();
+    final tokenChanged = nextToken.isNotEmpty && nextToken != existingToken;
+
+    await _persistPurchaseEvidence(purchase);
+    await prefs.remove(_lastEntitlementNoticeCodeKey);
+    if (tokenChanged) {
+      await _invalidateLocalEntitlement(
+        prefs,
+        clearStoredProof: true,
+        reason: 'store_owned_purchase_context_changed',
+      );
+      await _resetOwnershipRefreshState(prefs, hasOwnedPurchase: true);
+    } else {
+      await prefs.setBool(_lastAutoOwnershipSyncHadTokenKey, true);
+    }
+
+    return _OwnedPurchaseSyncResult(
+      hasOwnedPurchase: true,
+      storeQueryAttempted: true,
+      storeQuerySucceeded: true,
+      tokenChanged: tokenChanged,
+      ownershipCleared: false,
+    );
+  }
+
+  static Future<_OwnedPurchaseSyncResult> _clearMissingOwnedPurchaseContext({
+    required SharedPreferences prefs,
+    required String existingToken,
+  }) async {
+    final hadOwnedContext =
+        existingToken.isNotEmpty ||
+        (prefs.getBool(_verifiedPurchaseKey) ?? false) ||
+        (prefs.getString(_lastOrderIdKey)?.trim().isNotEmpty ?? false);
+    if (hadOwnedContext) {
+      await _clearStoredOwnedPurchaseContext(
+        prefs,
+        reason: 'store_owned_purchase_missing_for_current_account',
+      );
+    } else {
+      await _resetOwnershipRefreshState(prefs, hasOwnedPurchase: false);
+    }
+
+    return _OwnedPurchaseSyncResult(
+      hasOwnedPurchase: false,
+      storeQueryAttempted: true,
+      storeQuerySucceeded: true,
+      tokenChanged: false,
+      ownershipCleared: hadOwnedContext,
+    );
+  }
+
+  static Future<_OwnedPurchaseSyncResult?>
+  _recoverOwnedPurchaseContextFromStore({
+    required SharedPreferences prefs,
+    required String existingToken,
+    required String reason,
+    required _OwnedPurchaseStoreQueryResult initialLookup,
+  }) async {
+    final restoreAlreadyRunning = _restoreCompleter != null;
+    if (!restoreAlreadyRunning) {
+      try {
+        await _triggerStoreRestoreQuery(reason: '${reason}_restore');
+      } catch (_) {
+        if (!initialLookup.querySucceeded) {
+          return null;
+        }
+        return _clearMissingOwnedPurchaseContext(
+          prefs: prefs,
+          existingToken: existingToken,
+        );
+      }
+    }
+
+    final postRestoreLookup = await _queryOwnedPurchaseFromStore(
+      reason: '${reason}_post_restore_query',
+    );
+    if (postRestoreLookup.querySucceeded) {
+      if (postRestoreLookup.purchase != null) {
+        return _applyOwnedPurchaseContextFromStore(
+          prefs: prefs,
+          existingToken: existingToken,
+          purchase: postRestoreLookup.purchase!,
+        );
+      }
+
+      final syncedFromRestore = await _awaitPurchaseTokenAvailability(prefs);
+      if (syncedFromRestore) {
+        await prefs.setBool(_lastAutoOwnershipSyncHadTokenKey, true);
+        return _OwnedPurchaseSyncResult(
+          hasOwnedPurchase: true,
+          storeQueryAttempted: true,
+          storeQuerySucceeded: true,
+          tokenChanged: existingToken.isEmpty,
+          ownershipCleared: false,
+        );
+      }
+
+      return _clearMissingOwnedPurchaseContext(
+        prefs: prefs,
+        existingToken: existingToken,
+      );
+    }
+
+    final syncedFromRestore = await _awaitPurchaseTokenAvailability(prefs);
+    if (syncedFromRestore) {
+      await prefs.setBool(_lastAutoOwnershipSyncHadTokenKey, true);
+      return _OwnedPurchaseSyncResult(
+        hasOwnedPurchase: true,
+        storeQueryAttempted: true,
+        storeQuerySucceeded: false,
+        tokenChanged: existingToken.isEmpty,
+        ownershipCleared: false,
+        message: postRestoreLookup.message ?? initialLookup.message,
+      );
+    }
+
+    if (initialLookup.querySucceeded) {
+      return _clearMissingOwnedPurchaseContext(
+        prefs: prefs,
+        existingToken: existingToken,
+      );
+    }
+
+    await prefs.setBool(_lastAutoOwnershipSyncHadTokenKey, false);
+    return _OwnedPurchaseSyncResult(
+      hasOwnedPurchase: existingToken.isNotEmpty,
+      storeQueryAttempted: true,
+      storeQuerySucceeded: false,
+      tokenChanged: false,
+      ownershipCleared: false,
+      message: postRestoreLookup.message ?? initialLookup.message,
+    );
   }
 
   static Future<void> _triggerStoreRestoreQuery({
@@ -1153,10 +1597,86 @@ class BillingService {
     return false;
   }
 
+  static bool _isRelevantPurchaseUpdate(PurchaseDetails purchase) {
+    if (purchase.productID == _productId) {
+      return true;
+    }
+
+    return purchase.status == PurchaseStatus.error &&
+        purchase.productID.trim().isEmpty &&
+        (_purchaseCompleter != null || _restoreCompleter != null);
+  }
+
+  static bool _isAlreadyOwnedPurchaseError(PurchaseDetails purchase) {
+    final error = purchase.error;
+    if (error == null) {
+      return false;
+    }
+
+    return _matchesAlreadyOwnedErrorFragments(<Object?>[
+      error.code,
+      error.message,
+      error.details,
+      error.toString(),
+    ]);
+  }
+
+  static bool _isAlreadyOwnedLaunchFailure(Object error) {
+    Object? code;
+    Object? message;
+    Object? details;
+    try {
+      final dynamic dynamicError = error;
+      code = dynamicError.code;
+      message = dynamicError.message;
+      details = dynamicError.details;
+    } catch (_) {
+      // Fall back to the stringified error below.
+    }
+
+    return _matchesAlreadyOwnedErrorFragments(<Object?>[
+      error.toString(),
+      code,
+      message,
+      details,
+    ]);
+  }
+
+  static bool _matchesAlreadyOwnedErrorFragments(Iterable<Object?> fragments) {
+    final normalized = fragments
+        .map((value) => (value?.toString() ?? '').trim().toLowerCase())
+        .where((value) => value.isNotEmpty)
+        .join(' ');
+
+    return normalized == '7' ||
+        normalized.contains('code: 7') ||
+        normalized.contains('code=7') ||
+        normalized.contains('response code: 7') ||
+        normalized.contains('responsecode:7') ||
+        normalized.contains('billingresponsecode.item_already_owned') ||
+        normalized.contains('billingresponse.itemalreadyowned') ||
+        normalized.contains('itemalreadyowned') ||
+        normalized.contains('item_already_owned') ||
+        normalized.contains('already own') ||
+        normalized.contains('already owned');
+  }
+
+  static Future<EntitlementCheckResult> _recoverOwnedPurchase({
+    required String reason,
+  }) async {
+    return verifyEntitlement(
+      reason: reason,
+      forceStoreCheck: true,
+      attemptOwnershipSyncIfMissingToken: true,
+      forceOwnershipSyncIfMissingToken: true,
+    );
+  }
+
   static Future<void> _handlePurchaseUpdates(
     List<PurchaseDetails> purchaseDetailsList,
   ) async {
     if (_processingPurchaseUpdate) {
+      _deferredPurchaseUpdates.addAll(purchaseDetailsList);
       return;
     }
     _processingPurchaseUpdate = true;
@@ -1164,7 +1684,7 @@ class BillingService {
     try {
       var handledAnyRelevant = false;
       for (final purchase in purchaseDetailsList) {
-        if (purchase.productID != _productId) {
+        if (!_isRelevantPurchaseUpdate(purchase)) {
           continue;
         }
         handledAnyRelevant = true;
@@ -1174,6 +1694,7 @@ class BillingService {
         final status = purchase.status;
         if (status == PurchaseStatus.pending) {
           await _setStatus(BillingStatus.pending);
+          await _publishSnapshot();
           if (purchase.pendingCompletePurchase) {
             await _inAppPurchase.completePurchase(purchase);
           }
@@ -1181,8 +1702,43 @@ class BillingService {
         }
 
         if (status == PurchaseStatus.error) {
+          if (_isAlreadyOwnedPurchaseError(purchase)) {
+            final recovered = await _recoverOwnedPurchase(
+              reason: 'purchase_already_owned',
+            );
+            if (_purchaseCompleter != null &&
+                !_purchaseCompleter!.isCompleted) {
+              _purchaseCompleter!.complete(
+                PurchasePremiumResult(
+                  success: recovered.snapshot.adFreeActive,
+                  message: recovered.snapshot.adFreeActive
+                      ? 'Remove Ads is already active for your account.'
+                      : recovered.message,
+                  snapshot: recovered.snapshot,
+                ),
+              );
+            }
+            if (_restoreCompleter != null && !_restoreCompleter!.isCompleted) {
+              _restoreCompleter!.complete(
+                RestorePurchaseResult(
+                  success: recovered.snapshot.adFreeActive,
+                  message: recovered.snapshot.adFreeActive
+                      ? 'Restore completed. Remove Ads is active.'
+                      : recovered.message,
+                  attemptCount: 1,
+                  snapshot: recovered.snapshot,
+                ),
+              );
+            }
+            if (purchase.pendingCompletePurchase) {
+              await _inAppPurchase.completePurchase(purchase);
+            }
+            continue;
+          }
+
           await _setStatus(BillingStatus.none);
           await _setVerified(false);
+          await _publishSnapshot();
           if (_purchaseCompleter != null && !_purchaseCompleter!.isCompleted) {
             _purchaseCompleter!.complete(
               PurchasePremiumResult(
@@ -1212,10 +1768,15 @@ class BillingService {
 
         if (status == PurchaseStatus.purchased ||
             status == PurchaseStatus.restored) {
-          final securityPosture = await _getSecurityPosture(forceRefresh: true);
+          final prefs = await SharedPreferences.getInstance();
+          final securityPosture = await _loadSecurityPosture(
+            prefs: prefs,
+            forceRefresh: true,
+          );
           if (securityPosture.hardBlocked) {
             await _setStatus(BillingStatus.pending);
             await _setVerified(false);
+            await _publishSnapshot(prefs: prefs);
             if (_purchaseCompleter != null &&
                 !_purchaseCompleter!.isCompleted) {
               _purchaseCompleter!.complete(
@@ -1260,6 +1821,7 @@ class BillingService {
                 !proofClaims.trusted) {
               await _setStatus(BillingStatus.pending);
               await _setVerified(false);
+              await _publishSnapshot(prefs: prefs);
               await OperationalEventService.logEvent(
                 'billing_verification_failed',
                 fields: {
@@ -1325,17 +1887,32 @@ class BillingService {
               );
             }
           } else {
-            final prefs = await SharedPreferences.getInstance();
-            await _invalidateLocalEntitlement(
-              prefs,
-              clearStoredProof: true,
-              reason: 'purchase_update_backend_verification_failed',
-            );
-            await prefs.setString(_statusKey, BillingStatus.pending.name);
-            await OperationalEventService.logEvent(
-              'billing_verification_failed',
-              fields: {'reason': verification.message},
-            );
+            if (verification.definitiveFailure) {
+              await _invalidateLocalEntitlement(
+                prefs,
+                clearStoredProof: true,
+                reason: 'purchase_update_backend_verification_failed',
+              );
+              await prefs.setString(_statusKey, BillingStatus.pending.name);
+              await OperationalEventService.logEvent(
+                'billing_verification_failed',
+                fields: {'reason': verification.message},
+              );
+            } else {
+              final currentlyVerified =
+                  prefs.getBool(_verifiedPurchaseKey) ?? false;
+              await prefs.setString(
+                _statusKey,
+                currentlyVerified
+                    ? BillingStatus.active.name
+                    : BillingStatus.pending.name,
+              );
+              await OperationalEventService.logEvent(
+                'billing_verification_deferred',
+                fields: {'reason': verification.message},
+              );
+            }
+            await _publishSnapshot(prefs: prefs);
 
             if (_purchaseCompleter != null &&
                 !_purchaseCompleter!.isCompleted) {
@@ -1391,6 +1968,13 @@ class BillingService {
       }
     } finally {
       _processingPurchaseUpdate = false;
+      if (_deferredPurchaseUpdates.isNotEmpty) {
+        final deferredUpdates = List<PurchaseDetails>.from(
+          _deferredPurchaseUpdates,
+        );
+        _deferredPurchaseUpdates.clear();
+        unawaited(_handlePurchaseUpdates(deferredUpdates));
+      }
     }
   }
 
@@ -1403,6 +1987,8 @@ class BillingService {
     final orderId = purchase.purchaseID?.trim();
     if (orderId != null && orderId.isNotEmpty) {
       await prefs.setString(_lastOrderIdKey, orderId);
+    } else {
+      await prefs.remove(_lastOrderIdKey);
     }
   }
 
@@ -1475,6 +2061,117 @@ class BillingService {
     return '';
   }
 
+  static Future<void> _deleteLastPurchaseToken(SharedPreferences prefs) async {
+    _sessionPurchaseToken = null;
+    await _deleteSecureValue(_secureLastPurchaseTokenKey);
+    await _deleteSecureValue(_secureLastPurchaseTokenSavedAtMsKey);
+    await prefs.remove(_lastPurchaseTokenKey);
+  }
+
+  static Future<void> _resetOwnershipRefreshState(
+    SharedPreferences prefs, {
+    required bool hasOwnedPurchase,
+  }) async {
+    await prefs.setInt(_lastCheckedAtMsKey, 0);
+    await prefs.setInt(_lastRestoreAttemptAtMsKey, 0);
+    await prefs.setBool(_lastAutoOwnershipSyncHadTokenKey, hasOwnedPurchase);
+    await prefs.setInt(_verificationWindowStartedAtMsKey, 0);
+    await prefs.setInt(_verificationAttemptCountKey, 0);
+    await prefs.setInt(_verificationBackoffUntilMsKey, 0);
+    await prefs.setInt(_verificationServerBackoffUntilMsKey, 0);
+  }
+
+  static Future<void> _clearStoredOwnedPurchaseContext(
+    SharedPreferences prefs, {
+    required String reason,
+  }) async {
+    await _deleteLastPurchaseToken(prefs);
+    await prefs.remove(_lastOrderIdKey);
+    await _invalidateLocalEntitlement(
+      prefs,
+      clearStoredProof: true,
+      reason: reason,
+    );
+    if (reason == 'store_owned_purchase_missing_for_current_account') {
+      await prefs.setString(
+        _lastEntitlementNoticeCodeKey,
+        _currentAccountPurchaseMissingNoticeCode,
+      );
+    } else {
+      await prefs.remove(_lastEntitlementNoticeCodeKey);
+    }
+    await _resetOwnershipRefreshState(prefs, hasOwnedPurchase: false);
+  }
+
+  static PurchaseDetails? _findOwnedRemoveAdsPurchase(
+    QueryPurchaseDetailsResponse response,
+  ) {
+    for (final purchase in response.pastPurchases) {
+      if (purchase.productID.trim() != _productId) {
+        continue;
+      }
+      if (purchase.status == PurchaseStatus.error) {
+        continue;
+      }
+      return purchase;
+    }
+    return null;
+  }
+
+  static Future<_OwnedPurchaseStoreQueryResult> _queryOwnedPurchaseFromStore({
+    required String reason,
+  }) async {
+    final override = _testingOverridesEnabled
+        ? _debugQueryPastPurchasesOverride
+        : null;
+
+    try {
+      final response = override != null
+          ? await override()
+          : await _androidBillingAddition?.queryPastPurchases();
+      if (response == null) {
+        return const _OwnedPurchaseStoreQueryResult(
+          querySucceeded: false,
+          message:
+              'Google Play purchase lookup is unavailable right now. Please retry.',
+        );
+      }
+
+      final error = response.error;
+      if (error != null) {
+        await OperationalEventService.logEvent(
+          'billing_owned_purchase_query_failed',
+          fields: {
+            'reason': reason,
+            'error_code': error.code,
+            'error_message': error.message,
+          },
+        );
+        return _OwnedPurchaseStoreQueryResult(
+          querySucceeded: false,
+          message:
+              'Google Play purchase lookup is unavailable right now. Please retry.',
+          errorCode: error.code.trim().toLowerCase(),
+        );
+      }
+
+      return _OwnedPurchaseStoreQueryResult(
+        querySucceeded: true,
+        purchase: _findOwnedRemoveAdsPurchase(response),
+      );
+    } catch (_) {
+      await OperationalEventService.logEvent(
+        'billing_owned_purchase_query_exception',
+        fields: {'reason': reason},
+      );
+      return const _OwnedPurchaseStoreQueryResult(
+        querySucceeded: false,
+        message:
+            'Google Play purchase lookup is unavailable right now. Please retry.',
+      );
+    }
+  }
+
   static Future<void> _refreshProductDetails({required bool force}) async {
     if (!force && _cachedProductDetails != null) {
       return;
@@ -1544,6 +2241,8 @@ class BillingService {
         proofPayloadB64: (raw['proofPayloadB64'] as String?)?.trim(),
         proofSignatureB64: (raw['proofSignatureB64'] as String?)?.trim(),
         proofClaims: overrideProofClaims,
+        definitiveFailure: raw['definitiveFailure'] == true,
+        failureCode: (raw['failureCode'] as String?)?.trim().toLowerCase(),
       );
     }
 
@@ -1552,6 +2251,8 @@ class BillingService {
       return const _BackendVerificationResult(
         success: false,
         message: 'Missing purchase token from Google Play.',
+        definitiveFailure: true,
+        failureCode: 'missing_purchase_token',
       );
     }
 
@@ -1561,6 +2262,7 @@ class BillingService {
       return const _BackendVerificationResult(
         success: false,
         message: 'Secure billing verification service is unavailable.',
+        definitiveFailure: false,
       );
     }
 
@@ -1570,12 +2272,17 @@ class BillingService {
       return const _BackendVerificationResult(
         success: false,
         message: _secureTransportUnavailableMessage,
+        definitiveFailure: false,
       );
     }
 
     final gate = await _consumeVerificationAttemptBudget();
     if (!gate.allowed) {
-      return _BackendVerificationResult(success: false, message: gate.message);
+      return _BackendVerificationResult(
+        success: false,
+        message: gate.message,
+        definitiveFailure: false,
+      );
     }
 
     final allowedHosts = <String>{
@@ -1597,6 +2304,7 @@ class BillingService {
       return const _BackendVerificationResult(
         success: false,
         message: _secureTransportUnavailableMessage,
+        definitiveFailure: false,
       );
     }
 
@@ -1613,6 +2321,8 @@ class BillingService {
         return _BackendVerificationResult(
           success: false,
           message: sessionResult.message,
+          definitiveFailure: false,
+          failureCode: sessionResult.failureCode,
         );
       }
 
@@ -1641,21 +2351,36 @@ class BillingService {
                     )),
       );
 
-      final integrityPayload = await _requestPlayIntegrityPayload(
-        nonce: verificationSession.integrityNonce,
-      );
+      _IntegrityPayload? integrityPayload;
+      if (verificationSession.requiresIntegrity) {
+        final integrityRequestHash = await _buildIntegrityRequestHash(
+          purchaseToken: normalizedToken,
+          orderId: orderId,
+          reason: reason,
+          purchaseTimeMs: purchaseTimeMs,
+          verificationSession: verificationSession,
+          expectedAccountBindingHash: expectedAccountBindingHash,
+          expectedDeviceBindingHash: expectedDeviceBindingHash,
+        );
+        integrityPayload = await _requestPlayIntegrityPayload(
+          requestHash: integrityRequestHash,
+          integrityMode: verificationSession.integrityMode,
+          nonce: verificationSession.integrityNonce,
+        );
+      }
 
       if (verificationSession.requiresIntegrity && integrityPayload == null) {
         return const _BackendVerificationResult(
           success: false,
           message:
               'Could not obtain Play Integrity validation. Please try again.',
+          definitiveFailure: false,
         );
       }
 
       final body = <String, Object?>{
         'platform': 'android',
-        'packageName': 'com.lockin.app',
+        'packageName': 'com.lockin.study',
         'productId': _productId,
         'purchaseToken': normalizedToken,
         'orderId': (orderId ?? '').trim(),
@@ -1679,8 +2404,9 @@ class BillingService {
         },
         if (integrityPayload != null)
           'integrity': {
+            'mode': integrityPayload.mode,
             'token': integrityPayload.token,
-            'nonce': integrityPayload.nonce,
+            if (integrityPayload.nonce != null) 'nonce': integrityPayload.nonce,
             'cloudProjectNumber': _playIntegrityCloudProjectNumber,
           },
       };
@@ -1703,29 +2429,43 @@ class BillingService {
           success: false,
           message:
               'Billing verification timed out. Please check your connection and retry.',
+          definitiveFailure: false,
         );
-      } on PinnedTransportException {
+      } on PinnedTransportException catch (error) {
         await OperationalEventService.logEvent(
           'billing_verify_transport_pinning_failed',
+          fields: {'code': error.code},
         );
-        return const _BackendVerificationResult(
+        return _BackendVerificationResult(
           success: false,
-          message: _secureTransportFailureMessage,
+          message: _messageForPinnedTransportFailure(
+            code: error.code,
+            duringSessionStart: false,
+          ),
+          definitiveFailure: false,
         );
       } catch (_) {
         return const _BackendVerificationResult(
           success: false,
           message:
               'Could not reach billing verification service. Please try again.',
+          definitiveFailure: false,
         );
       }
 
       if (response.statusCode < 200 || response.statusCode >= 300) {
+        final backendError = _readBackendErrorResponse(response);
         if (response.statusCode == 401 || response.statusCode == 403) {
-          return const _BackendVerificationResult(
+          return _BackendVerificationResult(
             success: false,
-            message:
-                'Secure billing session expired. Please retry purchase verification.',
+            message: _messageForBackendFailure(
+              statusCode: response.statusCode,
+              errorCode: backendError.errorCode,
+              serverMessage: backendError.message,
+              duringSessionStart: false,
+            ),
+            definitiveFailure: false,
+            failureCode: backendError.errorCode,
           );
         }
         if (response.statusCode == 429) {
@@ -1736,12 +2476,45 @@ class BillingService {
           return _BackendVerificationResult(
             success: false,
             message: _serverRateLimitMessage(cooldown),
+            definitiveFailure: false,
           );
         }
-        return const _BackendVerificationResult(
+        if (response.statusCode == 409) {
+          return _BackendVerificationResult(
+            success: false,
+            message: _messageForBackendFailure(
+              statusCode: response.statusCode,
+              errorCode: backendError.errorCode,
+              serverMessage: backendError.message,
+              duringSessionStart: false,
+            ),
+            definitiveFailure: false,
+            failureCode: backendError.errorCode,
+          );
+        }
+        if (response.statusCode >= 500) {
+          return _BackendVerificationResult(
+            success: false,
+            message: _messageForBackendFailure(
+              statusCode: response.statusCode,
+              errorCode: backendError.errorCode,
+              serverMessage: backendError.message,
+              duringSessionStart: false,
+            ),
+            definitiveFailure: false,
+            failureCode: backendError.errorCode,
+          );
+        }
+        return _BackendVerificationResult(
           success: false,
-          message:
-              'Billing verification failed. Please retry or tap Restore Purchases.',
+          message: _messageForBackendFailure(
+            statusCode: response.statusCode,
+            errorCode: backendError.errorCode,
+            serverMessage: backendError.message,
+            duringSessionStart: false,
+          ),
+          definitiveFailure: false,
+          failureCode: backendError.errorCode,
         );
       }
 
@@ -1752,12 +2525,17 @@ class BillingService {
         return const _BackendVerificationResult(
           success: false,
           message: 'Billing verification response was invalid.',
+          definitiveFailure: false,
         );
       }
 
       await _storeRevocationHintsFromServerPayload(payload);
 
       final verified = payload['verified'] == true;
+      final serverMessage =
+          (payload['message'] as String?)?.trim() ??
+          (payload['error'] as String?)?.trim() ??
+          'Billing verification failed.';
       final entitlement = Map<String, dynamic>.from(
         (payload['entitlement'] as Map?) ?? <String, dynamic>{},
       );
@@ -1773,18 +2551,24 @@ class BillingService {
           revocation['revoked'] == true;
 
       if (entitlementRevoked) {
-        return const _BackendVerificationResult(
+        return _BackendVerificationResult(
           success: false,
-          message:
-              'This Remove Ads entitlement was revoked. Use Restore Purchases to revalidate.',
+          message: serverMessage.isNotEmpty
+              ? serverMessage
+              : 'This Remove Ads entitlement was revoked. Use Restore Purchases to revalidate.',
+          definitiveFailure: true,
+          failureCode: 'entitlement_revoked',
         );
       }
 
       if (!verified || !active || responseProductId != _productId) {
-        return const _BackendVerificationResult(
+        return _BackendVerificationResult(
           success: false,
-          message:
-              'Purchase could not be verified securely. Please use Restore Purchases.',
+          message: serverMessage.isNotEmpty
+              ? serverMessage
+              : 'Purchase could not be verified securely. Please use Restore Purchases.',
+          definitiveFailure: true,
+          failureCode: 'inactive_or_unverified_purchase',
         );
       }
 
@@ -1799,12 +2583,16 @@ class BillingService {
           return const _BackendVerificationResult(
             success: false,
             message: 'Secure entitlement proof is missing from the server.',
+            definitiveFailure: true,
+            failureCode: 'missing_secure_proof',
           );
         }
         return const _BackendVerificationResult(
           success: false,
           message:
               'Debug billing verification requires signed proof payload and signature.',
+          definitiveFailure: true,
+          failureCode: 'missing_secure_proof',
         );
       }
 
@@ -1817,6 +2605,8 @@ class BillingService {
         return const _BackendVerificationResult(
           success: false,
           message: 'Entitlement proof signature check failed.',
+          definitiveFailure: true,
+          failureCode: 'invalid_secure_proof_signature',
         );
       }
 
@@ -1833,6 +2623,8 @@ class BillingService {
         return const _BackendVerificationResult(
           success: false,
           message: 'Entitlement proof payload check failed.',
+          definitiveFailure: true,
+          failureCode: 'invalid_secure_proof_payload',
         );
       }
 
@@ -1845,6 +2637,8 @@ class BillingService {
           success: false,
           message:
               'Entitlement proof was rejected by replay or revocation policy.',
+          definitiveFailure: true,
+          failureCode: 'proof_replay_or_revocation_rejected',
         );
       }
 
@@ -1860,6 +2654,128 @@ class BillingService {
     } finally {
       pinnedClient.close();
     }
+  }
+
+  static String _messageForPinnedTransportFailure({
+    required String code,
+    required bool duringSessionStart,
+  }) {
+    switch (code.trim().toLowerCase()) {
+      case 'tls_pin_mismatch':
+      case 'proxy_not_supported':
+        return _secureTransportFailureMessage;
+      case 'tls_connect_timeout':
+        return _secureTransportTimeoutMessage;
+      case 'missing_pinned_hosts':
+      case 'missing_tls_pins':
+      case 'unpinned_host':
+      case 'https_required':
+        return _secureTransportUnavailableMessage;
+      case 'missing_peer_certificate':
+        return _secureVerificationUnavailableMessage;
+      default:
+        return duringSessionStart
+            ? 'Could not start secure billing verification. Please check your connection and retry.'
+            : _secureVerificationUnavailableMessage;
+    }
+  }
+
+  static _BackendErrorResponse _readBackendErrorResponse(
+    http.Response response,
+  ) {
+    try {
+      final decoded = jsonDecode(response.body);
+      if (decoded is! Map) {
+        return const _BackendErrorResponse();
+      }
+      final payload = Map<String, dynamic>.from(decoded);
+      return _BackendErrorResponse(
+        errorCode: (payload['error'] as String?)?.trim().toLowerCase(),
+        message:
+            (payload['message'] as String?)?.trim() ??
+            (payload['error_description'] as String?)?.trim(),
+      );
+    } catch (_) {
+      return const _BackendErrorResponse();
+    }
+  }
+
+  static bool _failureCodeSuggestsOwnershipRefresh(String? code) {
+    switch ((code ?? '').trim().toLowerCase()) {
+      case 'account_binding_mismatch':
+      case 'google_account_binding_mismatch':
+      case 'billing_session_binding_mismatch':
+      case 'billing_flow_binding_mismatch':
+      case 'purchase_token_hash_mismatch':
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  static String _messageForBackendFailure({
+    required int statusCode,
+    required String? errorCode,
+    required String? serverMessage,
+    required bool duringSessionStart,
+  }) {
+    final normalizedCode = (errorCode ?? '').trim().toLowerCase();
+    final message = (serverMessage ?? '').trim();
+
+    switch (normalizedCode) {
+      case 'account_binding_mismatch':
+      case 'google_account_binding_mismatch':
+        return 'This Remove Ads purchase belongs to a different Google Play account. Switch to the owning account or tap Restore Purchases after changing accounts.';
+      case 'device_binding_mismatch':
+        return 'Secure billing validation did not match this device session. Reopen the app and tap Restore Purchases.';
+      case 'missing_integrity_payload':
+      case 'missing_integrity_nonce':
+      case 'integrity_mode_mismatch':
+      case 'integrity_decode_failed':
+        return 'Play Integrity validation could not be completed for this purchase. Please retry on the official Google Play build.';
+      case 'purchase_token_hash_mismatch':
+      case 'billing_session_binding_mismatch':
+      case 'billing_flow_binding_mismatch':
+      case 'billing_flow_mismatch':
+      case 'billing_flow_expired':
+      case 'missing_billing_flow_header':
+      case 'missing_billing_session':
+      case 'invalid_billing_session':
+      case 'billing_session_reused':
+      case 'billing_flow_replayed':
+      case 'integrity_nonce_reused':
+      case 'integrity_token_reused':
+      case 'order_id_reused_with_different_token':
+      case 'stored_order_id_mismatch':
+        return 'Secure billing session changed or expired. Please retry or tap Restore Purchases.';
+      case 'google_play_verification_unavailable':
+        return 'Google Play purchase verification is temporarily unavailable. Please try again shortly.';
+      case 'missing_idempotency_key':
+      case 'idempotency_rejected':
+        return duringSessionStart
+            ? 'Could not start secure billing verification. Please retry.'
+            : 'Billing verification could not be completed safely. Please retry or tap Restore Purchases.';
+      case 'rate_limited':
+        return _secureVerificationUnavailableMessage;
+    }
+
+    if (statusCode == 401 || statusCode == 403) {
+      return 'Secure billing session changed or expired. Please retry or tap Restore Purchases.';
+    }
+    if (statusCode == 409) {
+      return 'Billing verification could not be completed safely. Please retry or tap Restore Purchases.';
+    }
+    if (statusCode >= 500) {
+      return _secureVerificationUnavailableMessage;
+    }
+
+    if (message.isNotEmpty) {
+      return message;
+    }
+
+    return duringSessionStart
+        ? 'Could not start secure billing verification. Please try again.'
+        : 'Billing verification failed. Please retry or tap Restore Purchases.';
   }
 
   static Future<_VerificationSessionResult> _createVerificationSession({
@@ -1897,18 +2813,23 @@ class BillingService {
             body: jsonEncode(body),
           )
           .timeout(const Duration(seconds: 10));
-    } on PinnedTransportException {
+    } on PinnedTransportException catch (error) {
       await OperationalEventService.logEvent(
         'billing_session_transport_pinning_failed',
+        fields: {'code': error.code},
       );
-      return const _VerificationSessionResult(
+      return _VerificationSessionResult(
         success: false,
-        message: _secureTransportFailureMessage,
+        message: _messageForPinnedTransportFailure(
+          code: error.code,
+          duringSessionStart: true,
+        ),
       );
     } on TimeoutException {
       return const _VerificationSessionResult(
         success: false,
-        message: 'Could not start secure billing verification. Please retry.',
+        message:
+            'Could not start secure billing verification. Please check your connection and retry.',
       );
     } catch (_) {
       return const _VerificationSessionResult(
@@ -1919,6 +2840,7 @@ class BillingService {
     }
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
+      final backendError = _readBackendErrorResponse(response);
       if (response.statusCode == 429) {
         final cooldown = await _persistServerRateLimitCooldown(
           headers: response.headers,
@@ -1929,10 +2851,27 @@ class BillingService {
           message: _serverRateLimitMessage(cooldown),
         );
       }
-      return const _VerificationSessionResult(
+      if (response.statusCode >= 500) {
+        return _VerificationSessionResult(
+          success: false,
+          message: _messageForBackendFailure(
+            statusCode: response.statusCode,
+            errorCode: backendError.errorCode,
+            serverMessage: backendError.message,
+            duringSessionStart: true,
+          ),
+          failureCode: backendError.errorCode,
+        );
+      }
+      return _VerificationSessionResult(
         success: false,
-        message:
-            'Could not start secure billing verification. Please try again.',
+        message: _messageForBackendFailure(
+          statusCode: response.statusCode,
+          errorCode: backendError.errorCode,
+          serverMessage: backendError.message,
+          duringSessionStart: true,
+        ),
+        failureCode: backendError.errorCode,
       );
     }
 
@@ -1972,6 +2911,11 @@ class BillingService {
       'verificationFlowId',
       'sessionId',
     ]);
+    final integrityMode = readSessionString(const [
+      'integrityMode',
+      'integrity_mode',
+      'attestationMode',
+    ]).toLowerCase();
     final integrityNonce = readSessionString(const [
       'integrityNonce',
       'nonce',
@@ -2004,22 +2948,65 @@ class BillingService {
           sessionPayload['expires_at_ms'] ??
           sessionPayload['exp'],
     );
+    final verificationPolicy = readSessionString(const [
+      'verificationPolicy',
+      'verification_policy',
+      'policy',
+    ]).toLowerCase();
+    final integrityOptional =
+        _readBoolClaim(
+          primary: sessionPayload['integrityOptional'],
+          fallback:
+              sessionPayload['allowMissingIntegrity'] ??
+              sessionPayload['allowIntegrityBypass'],
+        ) ==
+        true;
+    final billingTestMode =
+        _readBoolClaim(
+          primary: sessionPayload['billingTestMode'],
+          fallback:
+              sessionPayload['licenseTestMode'] ??
+              sessionPayload['isLicenseTest'],
+        ) ==
+        true;
     final requiresIntegrity =
         _readBoolClaim(
           primary: sessionPayload['requiresIntegrity'],
           fallback: sessionPayload['requireIntegrity'],
         ) ??
-        true;
+        !(integrityOptional ||
+            billingTestMode ||
+            verificationPolicy == 'license_test');
     final minIssuedAtMs = _readTimestampClaimMs(
       sessionPayload['minProofIssuedAtMs'] ??
           sessionPayload['minIssuedAtMs'] ??
           sessionPayload['min_iat_ms'],
     );
 
-    if (authToken.isEmpty || flowId.isEmpty || integrityNonce.isEmpty) {
+    final effectiveIntegrityMode = integrityMode.isNotEmpty
+        ? integrityMode
+        : 'standard';
+    if (authToken.isEmpty || flowId.isEmpty) {
       return const _VerificationSessionResult(
         success: false,
         message: 'Secure billing session payload is incomplete.',
+      );
+    }
+    if (requiresIntegrity &&
+        effectiveIntegrityMode == 'classic' &&
+        integrityNonce.isEmpty) {
+      return const _VerificationSessionResult(
+        success: false,
+        message: 'Secure billing session is missing an integrity nonce.',
+      );
+    }
+    if (kReleaseMode &&
+        requiresIntegrity &&
+        effectiveIntegrityMode != 'standard') {
+      return const _VerificationSessionResult(
+        success: false,
+        message:
+            'Secure billing session requires Play Integrity Standard mode.',
       );
     }
 
@@ -2061,6 +3048,7 @@ class BillingService {
       session: _VerificationSession(
         authToken: authToken,
         flowId: flowId,
+        integrityMode: effectiveIntegrityMode,
         integrityNonce: integrityNonce,
         issuedAtMs: issuedAtMs,
         expiresAtMs: expiresAtMs,
@@ -2083,9 +3071,7 @@ class BillingService {
       final remainingMs = serverBackoffUntilMs - nowMs;
       return _VerificationAttemptGate(
         allowed: false,
-        message: _serverRateLimitMessage(
-          Duration(milliseconds: remainingMs),
-        ),
+        message: _serverRateLimitMessage(Duration(milliseconds: remainingMs)),
       );
     }
 
@@ -2144,7 +3130,9 @@ class BillingService {
   }
 
   static Future<_IntegrityPayload?> _requestPlayIntegrityPayload({
-    required String nonce,
+    required String integrityMode,
+    String? requestHash,
+    String? nonce,
   }) async {
     if (!_isAndroidPlatform) {
       return null;
@@ -2154,20 +3142,35 @@ class BillingService {
       return null;
     }
 
-    final normalizedNonce = nonce.trim();
-    if (normalizedNonce.isEmpty) {
+    final normalizedMode = integrityMode.trim().toLowerCase();
+    final normalizedNonce = nonce?.trim() ?? '';
+    final normalizedRequestHash = requestHash?.trim() ?? '';
+    if (normalizedMode.isEmpty) {
+      return null;
+    }
+    if (normalizedMode == 'standard' && normalizedRequestHash.isEmpty) {
+      return null;
+    }
+    if (normalizedMode == 'classic' && normalizedNonce.isEmpty) {
       return null;
     }
 
     try {
       final token = await NativeChannelService.requestPlayIntegrityToken(
-        nonce: normalizedNonce,
+        nonce: normalizedNonce.isNotEmpty ? normalizedNonce : null,
+        requestHash: normalizedRequestHash.isNotEmpty
+            ? normalizedRequestHash
+            : null,
         cloudProjectNumber: _playIntegrityCloudProjectNumber,
       );
       if (token == null || token.trim().isEmpty) {
         return null;
       }
-      return _IntegrityPayload(nonce: normalizedNonce, token: token);
+      return _IntegrityPayload(
+        mode: normalizedMode,
+        nonce: normalizedNonce.isNotEmpty ? normalizedNonce : null,
+        token: token,
+      );
     } catch (_) {
       await OperationalEventService.logEvent('play_integrity_request_failed');
       return null;
@@ -2191,6 +3194,14 @@ class BillingService {
       _lastVerifiedAtMsKey,
       proofClaims.verifiedAtMs ?? DateTime.now().millisecondsSinceEpoch,
     );
+    final appVersionCode = _runtimeConfig.appVersionCode;
+    if (appVersionCode > 0) {
+      await prefs.setInt(_lastVerifiedAppVersionCodeKey, appVersionCode);
+    }
+    await prefs.setInt(_lastRestoreAttemptAtMsKey, 0);
+    await prefs.setBool(_lastAutoOwnershipSyncHadTokenKey, true);
+    await prefs.remove(_lastEntitlementNoticeCodeKey);
+    await _publishSnapshot(prefs: prefs);
   }
 
   static Future<bool> _verifySignedEntitlementProof({
@@ -2321,8 +3332,8 @@ class BillingService {
 
     final now = DateTime.now();
     final storeAvailabilityFresh =
-      lastCheckedAt != null &&
-      now.difference(lastCheckedAt) <= _storeAvailabilityFreshFor;
+        lastCheckedAt != null &&
+        now.difference(lastCheckedAt) <= _storeAvailabilityFreshFor;
     final storeAvailable = storedStoreAvailable && storeAvailabilityFresh;
 
     var offlineGraceActive = false;
@@ -2372,6 +3383,60 @@ class BillingService {
       supportResponseSla: _supportResponseSla,
       lastRefundTicketId: prefs.getString(_lastRefundTicketIdKey),
     );
+  }
+
+  static Future<BillingSnapshot> _publishSnapshot({
+    SharedPreferences? prefs,
+  }) async {
+    final localPrefs = prefs ?? await SharedPreferences.getInstance();
+    final snapshot = _buildSnapshot(localPrefs);
+    final previous = _snapshotNotifier.value;
+    if (!_snapshotsEquivalent(previous, snapshot)) {
+      _snapshotNotifier.value = snapshot;
+    }
+    return snapshot;
+  }
+
+  static bool _snapshotsEquivalent(
+    BillingSnapshot? left,
+    BillingSnapshot right,
+  ) {
+    if (left == null) {
+      return false;
+    }
+
+    bool listEquals(List<String> a, List<String> b) {
+      if (a.length != b.length) {
+        return false;
+      }
+      for (var index = 0; index < a.length; index++) {
+        if (a[index] != b[index]) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    return left.planType == right.planType &&
+        left.status == right.status &&
+        left.trialDays == right.trialDays &&
+        left.renewalTerm == right.renewalTerm &&
+        listEquals(left.includedFeatures, right.includedFeatures) &&
+        left.storeAvailable == right.storeAvailable &&
+        left.verifiedPurchase == right.verifiedPurchase &&
+        left.productId == right.productId &&
+        left.priceLabel == right.priceLabel &&
+        left.lastVerifiedAt?.millisecondsSinceEpoch ==
+            right.lastVerifiedAt?.millisecondsSinceEpoch &&
+        left.lastCheckedAt?.millisecondsSinceEpoch ==
+            right.lastCheckedAt?.millisecondsSinceEpoch &&
+        left.offlineGraceActive == right.offlineGraceActive &&
+        left.offlineGraceRemaining?.inSeconds ==
+            right.offlineGraceRemaining?.inSeconds &&
+        left.requiresAttention == right.requiresAttention &&
+        left.statusMessage == right.statusMessage &&
+        left.supportResponseSla == right.supportResponseSla &&
+        left.lastRefundTicketId == right.lastRefundTicketId;
   }
 
   static BillingStatus _effectiveStatus({
@@ -2426,6 +3491,18 @@ class BillingService {
     return 'Buy Remove Ads for $priceLabel to disable quiz-generation ads permanently.';
   }
 
+  static String _messageForCachedEntitlementNotice({
+    required String? cachedNoticeCode,
+    required BillingSnapshot snapshot,
+  }) {
+    switch ((cachedNoticeCode ?? '').trim()) {
+      case _currentAccountPurchaseMissingNoticeCode:
+        return _currentAccountPurchaseMissingMessage;
+      default:
+        return snapshot.statusMessage;
+    }
+  }
+
   static Future<void> _setStatus(BillingStatus status) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_statusKey, status.name);
@@ -2478,6 +3555,7 @@ class BillingService {
     if (!forceRefresh &&
         _cachedSecurityPosture != null &&
         _cachedSecurityPostureAt != null &&
+        !_cachedSecurityPosture!.requiresLiveValidation &&
         now.difference(_cachedSecurityPostureAt!) <
             const Duration(minutes: 2)) {
       return _cachedSecurityPosture!;
@@ -2507,6 +3585,71 @@ class BillingService {
     return posture;
   }
 
+  static Future<_BillingSecurityPosture> _loadSecurityPosture({
+    required SharedPreferences prefs,
+    required bool forceRefresh,
+  }) async {
+    final posture = await _getSecurityPosture(forceRefresh: forceRefresh);
+    await _reconcileSecurityPostureState(
+      prefs: prefs,
+      securityPosture: posture,
+    );
+    return posture;
+  }
+
+  static Future<void> _reconcileSecurityPostureState({
+    required SharedPreferences prefs,
+    required _BillingSecurityPosture securityPosture,
+  }) async {
+    final nextFingerprint = securityPosture.stateFingerprint.trim();
+    final previousFingerprint =
+        (prefs.getString(_securityPostureFingerprintKey) ?? '').trim();
+    final previousRiskLevel =
+        (prefs.getString(_securityPostureRiskLevelKey) ?? '')
+            .trim()
+            .toLowerCase();
+    final nextRiskLevel = securityPosture.riskLevel.trim().toLowerCase();
+
+    if (nextFingerprint.isNotEmpty &&
+        previousFingerprint.isNotEmpty &&
+        previousFingerprint != nextFingerprint &&
+        previousRiskLevel.isNotEmpty &&
+        previousRiskLevel != 'trusted' &&
+        !securityPosture.hardBlocked) {
+      await _clearTransientSecurityFailureState(prefs);
+    }
+
+    if (nextFingerprint.isNotEmpty && previousFingerprint != nextFingerprint) {
+      await prefs.setString(_securityPostureFingerprintKey, nextFingerprint);
+    }
+    if (nextRiskLevel.isNotEmpty && previousRiskLevel != nextRiskLevel) {
+      await prefs.setString(_securityPostureRiskLevelKey, nextRiskLevel);
+    }
+  }
+
+  static Future<void> _clearTransientSecurityFailureState(
+    SharedPreferences prefs,
+  ) async {
+    await prefs.setBool(_storeAvailableKey, false);
+    await prefs.setInt(_lastCheckedAtMsKey, 0);
+    await prefs.setInt(_lastRestoreAttemptAtMsKey, 0);
+    await prefs.setInt(_lastAutoOwnershipSyncAtMsKey, 0);
+    await prefs.setBool(_lastAutoOwnershipSyncHadTokenKey, false);
+    await prefs.setInt(_verificationWindowStartedAtMsKey, 0);
+    await prefs.setInt(_verificationAttemptCountKey, 0);
+    await prefs.setInt(_verificationBackoffUntilMsKey, 0);
+    await prefs.setInt(_verificationServerBackoffUntilMsKey, 0);
+
+    final verifiedPurchase = prefs.getBool(_verifiedPurchaseKey) ?? false;
+    final status = prefs.getString(_statusKey) ?? BillingStatus.none.name;
+    if (!verifiedPurchase && status == BillingStatus.pending.name) {
+      await prefs.setString(_statusKey, BillingStatus.none.name);
+    }
+    if (!verifiedPurchase) {
+      await prefs.remove(_lastEntitlementNoticeCodeKey);
+    }
+  }
+
   static Future<void> _synchronizeEntitlementFromSecureProof({
     SharedPreferences? prefs,
   }) async {
@@ -2517,99 +3660,122 @@ class BillingService {
     _syncingProofState = true;
     try {
       final localPrefs = prefs ?? await SharedPreferences.getInstance();
-      final flaggedVerified = localPrefs.getBool(_verifiedPurchaseKey) ?? false;
-      final securityPosture = await _getSecurityPosture(forceRefresh: false);
+      try {
+        final flaggedVerified =
+            localPrefs.getBool(_verifiedPurchaseKey) ?? false;
+        final securityPosture = await _loadSecurityPosture(
+          prefs: localPrefs,
+          forceRefresh: false,
+        );
 
-      if (securityPosture.requiresLiveValidation) {
-        if (flaggedVerified) {
-          await _setVerified(false);
-          await _setStatus(BillingStatus.pending);
+        if (securityPosture.requiresLiveValidation) {
+          if (flaggedVerified) {
+            await _setVerified(false);
+            await _setStatus(BillingStatus.pending);
+          }
+          return;
         }
-        return;
-      }
 
-      final proof = await _readStoredProofMaterial();
-      if (proof == null) {
-        if (flaggedVerified) {
+        final currentAppVersionCode = _runtimeConfig.appVersionCode;
+        final storedAppVersionCode =
+            localPrefs.getInt(_lastVerifiedAppVersionCodeKey) ?? 0;
+        if (currentAppVersionCode > 0 &&
+            storedAppVersionCode != currentAppVersionCode) {
           await _invalidateLocalEntitlement(
             localPrefs,
-            clearStoredProof: false,
-            reason: 'missing_secure_proof',
+            clearStoredProof: true,
+            reason: 'app_version_changed',
           );
+          return;
         }
-        return;
-      }
 
-      final expectedPurchaseToken = await _readLastPurchaseToken(localPrefs);
-      if (expectedPurchaseToken.isEmpty) {
-        await _invalidateLocalEntitlement(
-          localPrefs,
-          clearStoredProof: true,
-          reason: 'missing_purchase_token_for_secure_proof',
+        final proof = await _readStoredProofMaterial();
+        if (proof == null) {
+          if (flaggedVerified) {
+            await _invalidateLocalEntitlement(
+              localPrefs,
+              clearStoredProof: false,
+              reason: 'missing_secure_proof',
+            );
+          }
+          return;
+        }
+
+        final expectedPurchaseToken = await _readLastPurchaseToken(localPrefs);
+        if (expectedPurchaseToken.isEmpty) {
+          await _invalidateLocalEntitlement(
+            localPrefs,
+            clearStoredProof: true,
+            reason: 'missing_purchase_token_for_secure_proof',
+          );
+          return;
+        }
+
+        final expectedAccountBindingHash = _normalizeBindingValue(
+          await _readSensitiveString(
+            prefs: localPrefs,
+            secureKey: _secureActiveProofAccountBindingHashKey,
+            legacyKey: _activeProofAccountBindingHashKey,
+            normalizeLowercase: true,
+          ),
         );
-        return;
-      }
+        final expectedDeviceBindingHash = _normalizeBindingValue(
+          securityPosture.deviceBindingHash.isNotEmpty
+              ? securityPosture.deviceBindingHash
+              : await _readSensitiveString(
+                  prefs: localPrefs,
+                  secureKey: _secureActiveProofDeviceBindingHashKey,
+                  legacyKey: _activeProofDeviceBindingHashKey,
+                  normalizeLowercase: true,
+                ),
+        );
 
-      final expectedAccountBindingHash = _normalizeBindingValue(
-        await _readSensitiveString(
+        final signatureValid = await _verifySignedEntitlementProof(
+          payloadB64: proof.payloadB64,
+          signatureB64: proof.signatureB64,
+        );
+        final claimCheck = await _validateProofClaims(
+          payloadB64: proof.payloadB64,
+          now: DateTime.now(),
+          expectedPurchaseTokenHash: await _hashSha256Hex(
+            expectedPurchaseToken,
+          ),
+          expectedAccountBindingHash: expectedAccountBindingHash,
+          expectedDeviceBindingHash: expectedDeviceBindingHash,
+        );
+        final replayReason = await _evaluateProofReplayAndRevocation(
+          proofCheck: claimCheck,
+          allowJtiRotation: false,
+        );
+
+        if (!signatureValid || !claimCheck.trusted || replayReason != null) {
+          await _invalidateLocalEntitlement(
+            localPrefs,
+            clearStoredProof: true,
+            reason: !signatureValid
+                ? 'invalid_secure_proof_signature'
+                : replayReason ?? 'invalid_secure_proof_claims',
+          );
+          return;
+        }
+
+        await _persistProofBindingState(
           prefs: localPrefs,
-          secureKey: _secureActiveProofAccountBindingHashKey,
-          legacyKey: _activeProofAccountBindingHashKey,
-          normalizeLowercase: true,
-        ),
-      );
-      final expectedDeviceBindingHash = _normalizeBindingValue(
-        securityPosture.deviceBindingHash.isNotEmpty
-            ? securityPosture.deviceBindingHash
-            : await _readSensitiveString(
-                prefs: localPrefs,
-                secureKey: _secureActiveProofDeviceBindingHashKey,
-                legacyKey: _activeProofDeviceBindingHashKey,
-                normalizeLowercase: true,
-              ),
-      );
-
-      final signatureValid = await _verifySignedEntitlementProof(
-        payloadB64: proof.payloadB64,
-        signatureB64: proof.signatureB64,
-      );
-      final claimCheck = await _validateProofClaims(
-        payloadB64: proof.payloadB64,
-        now: DateTime.now(),
-        expectedPurchaseTokenHash: await _hashSha256Hex(expectedPurchaseToken),
-        expectedAccountBindingHash: expectedAccountBindingHash,
-        expectedDeviceBindingHash: expectedDeviceBindingHash,
-      );
-      final replayReason = await _evaluateProofReplayAndRevocation(
-        proofCheck: claimCheck,
-        allowJtiRotation: false,
-      );
-
-      if (!signatureValid || !claimCheck.trusted || replayReason != null) {
-        await _invalidateLocalEntitlement(
-          localPrefs,
-          clearStoredProof: true,
-          reason: !signatureValid
-              ? 'invalid_secure_proof_signature'
-              : replayReason ?? 'invalid_secure_proof_claims',
+          proofCheck: claimCheck,
         );
-        return;
-      }
 
-      await _persistProofBindingState(
-        prefs: localPrefs,
-        proofCheck: claimCheck,
-      );
-
-      final shouldMarkVerified = !flaggedVerified;
-      final hasVerifiedTimestamp =
-          (localPrefs.getInt(_lastVerifiedAtMsKey) ?? 0) > 0;
-      if (shouldMarkVerified || !hasVerifiedTimestamp) {
-        final verifiedAtMs =
-            claimCheck.verifiedAtMs ?? DateTime.now().millisecondsSinceEpoch;
-        await _setVerified(true);
-        await _setStatus(BillingStatus.active);
-        await localPrefs.setInt(_lastVerifiedAtMsKey, verifiedAtMs);
+        final shouldMarkVerified = !flaggedVerified;
+        final hasVerifiedTimestamp =
+            (localPrefs.getInt(_lastVerifiedAtMsKey) ?? 0) > 0;
+        if (shouldMarkVerified || !hasVerifiedTimestamp) {
+          final verifiedAtMs =
+              claimCheck.verifiedAtMs ?? DateTime.now().millisecondsSinceEpoch;
+          await _setVerified(true);
+          await _setStatus(BillingStatus.active);
+          await localPrefs.setInt(_lastVerifiedAtMsKey, verifiedAtMs);
+        }
+      } finally {
+        await _publishSnapshot(prefs: localPrefs);
       }
     } finally {
       _syncingProofState = false;
@@ -2970,9 +4136,7 @@ class BillingService {
     if (retryAfter == null || retryAfter.inMilliseconds <= 0) {
       return fallback;
     }
-    if (
-        retryAfter.inMilliseconds >
-        _maxServerRateLimitBackoff.inMilliseconds) {
+    if (retryAfter.inMilliseconds > _maxServerRateLimitBackoff.inMilliseconds) {
       return _maxServerRateLimitBackoff;
     }
     return retryAfter;
@@ -3027,6 +4191,35 @@ class BillingService {
     final digest = await _hashSha256Hex(raw);
     final suffix = digest.isEmpty ? '$bucket' : digest.substring(0, 24);
     return 'billsess-$bucket-$suffix';
+  }
+
+  static Future<String> _buildIntegrityRequestHash({
+    required String purchaseToken,
+    required String? orderId,
+    required String reason,
+    required String? purchaseTimeMs,
+    required _VerificationSession verificationSession,
+    required String? expectedAccountBindingHash,
+    required String? expectedDeviceBindingHash,
+  }) async {
+    final purchaseTokenHash = await _hashSha256Hex(purchaseToken);
+    final canonicalPayload = <String, Object?>{
+      'version': 1,
+      'action': 'google_play_remove_ads_verify',
+      'packageName': _androidPackageName,
+      'productId': _productId,
+      'purchaseTokenHash': purchaseTokenHash,
+      'orderId': (orderId ?? '').trim(),
+      'purchaseTimeMs': (purchaseTimeMs ?? '').trim(),
+      'verificationReason': reason.trim(),
+      'flowId': verificationSession.flowId,
+      'sessionIssuedAtMs': verificationSession.issuedAtMs,
+      'sessionExpiresAtMs': verificationSession.expiresAtMs,
+      'expectedAccountBindingHash': expectedAccountBindingHash ?? '',
+      'expectedDeviceBindingHash': expectedDeviceBindingHash ?? '',
+      'minProofIssuedAtMs': verificationSession.minIssuedAtMs,
+    };
+    return _hashSha256Hex(jsonEncode(canonicalPayload));
   }
 
   static List<String> _readStringListClaim(Object? raw) {
@@ -3708,7 +4901,9 @@ class BillingService {
   }) async {
     await prefs.setBool(_verifiedPurchaseKey, false);
     await prefs.setString(_statusKey, BillingStatus.none.name);
+    await prefs.remove(_lastEntitlementNoticeCodeKey);
     await prefs.setInt(_lastVerifiedAtMsKey, 0);
+    await prefs.setInt(_lastVerifiedAppVersionCodeKey, 0);
     await _writeSensitiveString(
       prefs: prefs,
       secureKey: _secureActiveProofJtiKey,
@@ -3757,6 +4952,7 @@ class BillingService {
       'billing_entitlement_invalidated',
       fields: {'reason': reason},
     );
+    await _publishSnapshot(prefs: prefs);
   }
 }
 
@@ -3767,6 +4963,8 @@ class _BackendVerificationResult {
     this.proofPayloadB64,
     this.proofSignatureB64,
     this.proofClaims,
+    this.definitiveFailure = false,
+    this.failureCode,
   });
 
   final bool success;
@@ -3774,6 +4972,8 @@ class _BackendVerificationResult {
   final String? proofPayloadB64;
   final String? proofSignatureB64;
   final _ProofClaimCheck? proofClaims;
+  final bool definitiveFailure;
+  final String? failureCode;
 }
 
 class _VerificationSessionResult {
@@ -3781,17 +4981,59 @@ class _VerificationSessionResult {
     required this.success,
     required this.message,
     this.session,
+    this.failureCode,
   });
 
   final bool success;
   final String message;
   final _VerificationSession? session;
+  final String? failureCode;
+}
+
+class _OwnedPurchaseStoreQueryResult {
+  const _OwnedPurchaseStoreQueryResult({
+    required this.querySucceeded,
+    this.purchase,
+    this.message,
+    this.errorCode,
+  });
+
+  final bool querySucceeded;
+  final PurchaseDetails? purchase;
+  final String? message;
+  final String? errorCode;
+}
+
+class _OwnedPurchaseSyncResult {
+  const _OwnedPurchaseSyncResult({
+    required this.hasOwnedPurchase,
+    required this.storeQueryAttempted,
+    required this.storeQuerySucceeded,
+    required this.tokenChanged,
+    required this.ownershipCleared,
+    this.message,
+  });
+
+  final bool hasOwnedPurchase;
+  final bool storeQueryAttempted;
+  final bool storeQuerySucceeded;
+  final bool tokenChanged;
+  final bool ownershipCleared;
+  final String? message;
+}
+
+class _BackendErrorResponse {
+  const _BackendErrorResponse({this.errorCode, this.message});
+
+  final String? errorCode;
+  final String? message;
 }
 
 class _VerificationSession {
   const _VerificationSession({
     required this.authToken,
     required this.flowId,
+    required this.integrityMode,
     required this.integrityNonce,
     required this.issuedAtMs,
     required this.expiresAtMs,
@@ -3803,12 +5045,14 @@ class _VerificationSession {
 
   final String authToken;
   final String flowId;
+  final String integrityMode;
   final String integrityNonce;
   final int? issuedAtMs;
   final int expiresAtMs;
   final bool requiresIntegrity;
   final String accountBindingHint;
   final String deviceBindingHint;
+
   final int? minIssuedAtMs;
 }
 
@@ -3823,9 +5067,14 @@ class _VerificationAttemptGate {
 }
 
 class _IntegrityPayload {
-  const _IntegrityPayload({required this.nonce, required this.token});
+  const _IntegrityPayload({
+    required this.mode,
+    required this.token,
+    this.nonce,
+  });
 
-  final String nonce;
+  final String mode;
+  final String? nonce;
   final String token;
 }
 
@@ -3835,6 +5084,8 @@ class _BillingSecurityPosture {
     required this.elevatedRisk,
     required this.requiresLiveValidation,
     required this.userMessage,
+    required this.riskLevel,
+    required this.stateFingerprint,
     required this.backendPayload,
     required this.deviceBindingHash,
   });
@@ -3844,6 +5095,8 @@ class _BillingSecurityPosture {
       elevatedRisk = false,
       requiresLiveValidation = false,
       userMessage = '',
+      riskLevel = 'trusted',
+      stateFingerprint = 'trusted|default',
       deviceBindingHash = '',
       backendPayload = const <String, Object?>{
         'riskLevel': 'trusted',
@@ -3854,6 +5107,8 @@ class _BillingSecurityPosture {
   final bool elevatedRisk;
   final bool requiresLiveValidation;
   final String userMessage;
+  final String riskLevel;
+  final String stateFingerprint;
   final Map<String, Object?> backendPayload;
   final String deviceBindingHash;
 
@@ -3862,8 +5117,27 @@ class _BillingSecurityPosture {
     required String expectedSigningDigest,
     required bool releaseMode,
   }) {
+    const trustedInstallerPackages = <String>{
+      'com.android.vending',
+      'com.google.android.feedback',
+    };
+
     bool readBool(String key) => raw[key] == true;
     String readString(String key) => ((raw[key] as String?) ?? '').trim();
+    int readInt(String key) {
+      final rawValue = raw[key];
+      if (rawValue is int) {
+        return rawValue;
+      }
+      if (rawValue is num) {
+        return rawValue.toInt();
+      }
+      if (rawValue is String) {
+        return int.tryParse(rawValue.trim()) ?? 0;
+      }
+      return 0;
+    }
+
     List<String> readStrings(String key) {
       final rawValue = raw[key];
       if (rawValue is! List) {
@@ -3878,12 +5152,50 @@ class _BillingSecurityPosture {
 
     final signingCerts = readStrings(
       'signingCertSha256',
-    ).map((value) => value.toLowerCase()).toList(growable: false);
-    final installerPackage = readString('installerPackage');
-    final storeInstallerTrusted = readBool('storeInstallerTrusted');
+    ).map((value) => value.toLowerCase()).toList()..sort();
+    final installerPackage = readString('installerPackage').toLowerCase();
+    final installSourceTrustedPackage = readString(
+      'installSourceTrustedPackage',
+    ).toLowerCase();
+    final installingPackage = readString('installingPackage').toLowerCase();
+    final initiatingPackage = readString('initiatingPackage').toLowerCase();
+    final originatingPackage = readString('originatingPackage').toLowerCase();
+    final updateOwnerPackage = readString('updateOwnerPackage').toLowerCase();
+    final packageSourceName = readString('packageSourceName').toLowerCase();
+    final packageSourceIsStore =
+        readBool('packageSourceIsStore') ||
+        packageSourceName == 'store' ||
+        readInt('packageSource') == 2;
+    final installSourcePackages = <String>{
+      if (installerPackage.isNotEmpty) installerPackage,
+      if (installSourceTrustedPackage.isNotEmpty) installSourceTrustedPackage,
+      if (installingPackage.isNotEmpty) installingPackage,
+      if (initiatingPackage.isNotEmpty) initiatingPackage,
+      if (originatingPackage.isNotEmpty) originatingPackage,
+      if (updateOwnerPackage.isNotEmpty) updateOwnerPackage,
+      ...readStrings(
+        'installSourcePackages',
+      ).map((value) => value.toLowerCase()),
+    }.toList()..sort();
+    final trustedPlaySourcePackage = installSourcePackages.firstWhere(
+      trustedInstallerPackages.contains,
+      orElse: () => '',
+    );
+    final storeInstallerTrusted =
+        readBool('storeInstallerTrusted') ||
+        trustedPlaySourcePackage.isNotEmpty ||
+        (installSourceTrustedPackage.isNotEmpty &&
+            trustedInstallerPackages.contains(installSourceTrustedPackage));
     final signingCertTrusted = expectedSigningDigest.isEmpty
         ? readBool('signingCertTrusted') || signingCerts.isNotEmpty
         : signingCerts.contains(expectedSigningDigest);
+    final storeSourceTrustedViaPackageSource =
+        releaseMode &&
+        !storeInstallerTrusted &&
+        packageSourceIsStore &&
+        signingCertTrusted;
+    final effectiveStoreInstallerTrusted =
+        storeInstallerTrusted || storeSourceTrustedViaPackageSource;
     final appDebuggable = readBool('appDebuggable');
     final adbEnabled = readBool('adbEnabled');
     final developerOptionsEnabled = readBool('developerOptionsEnabled');
@@ -3898,11 +5210,15 @@ class _BillingSecurityPosture {
 
     final riskCodes = <String>[];
 
+    final signatureMismatchOnTrustedPlayInstall =
+        releaseMode && effectiveStoreInstallerTrusted && !signingCertTrusted;
     final computedHardBlocked =
-        releaseMode &&
-        (!storeInstallerTrusted || !signingCertTrusted || appDebuggable);
-    if (releaseMode && !storeInstallerTrusted) {
+        releaseMode && (!effectiveStoreInstallerTrusted || appDebuggable);
+    if (releaseMode && !effectiveStoreInstallerTrusted) {
       riskCodes.add('untrusted_installer');
+    }
+    if (storeSourceTrustedViaPackageSource) {
+      riskCodes.add('store_source_inferred');
     }
     if (releaseMode && !signingCertTrusted) {
       riskCodes.add('signature_mismatch');
@@ -3950,8 +5266,12 @@ class _BillingSecurityPosture {
     }
 
     final hardBlocked = explicitHardBlocked || computedHardBlocked;
+    final computedElevatedRisk =
+        storeSourceTrustedViaPackageSource ||
+        signatureMismatchOnTrustedPlayInstall ||
+        riskScore >= 2;
     final elevatedRisk =
-        !hardBlocked && (explicitElevatedRisk || riskScore >= 2);
+        !hardBlocked && (explicitElevatedRisk || computedElevatedRisk);
     final userMessage = explicitUserMessage.isNotEmpty
         ? explicitUserMessage
         : hardBlocked
@@ -3961,22 +5281,59 @@ class _BillingSecurityPosture {
         : '';
     final requiresLiveValidation =
         hardBlocked || elevatedRisk || explicitRequiresLiveValidation;
+    final riskLevel = hardBlocked
+        ? 'blocked'
+        : elevatedRisk
+        ? 'elevated'
+        : 'trusted';
+    final stateFingerprint = <String>[
+      releaseMode ? 'release' : 'debug',
+      riskLevel,
+      packageSourceIsStore ? 'store' : 'non_store',
+      packageSourceName,
+      storeSourceTrustedViaPackageSource
+          ? 'store_source_inferred'
+          : 'store_source_explicit',
+      trustedPlaySourcePackage,
+      installSourceTrustedPackage,
+      installerPackage,
+      signingCertTrusted ? 'signing_trusted' : 'signing_untrusted',
+      appDebuggable ? 'debuggable' : 'not_debuggable',
+      adbEnabled ? 'adb_enabled' : 'adb_disabled',
+      developerOptionsEnabled ? 'dev_options_on' : 'dev_options_off',
+      rootLikely ? 'root_like' : 'root_clean',
+      hookFrameworkLikely ? 'hook_like' : 'hook_clean',
+      emulatorLikely ? 'emulator_like' : 'device_like',
+      testKeysLikely ? 'test_keys' : 'release_keys',
+      ...installSourcePackages,
+      ...signingCerts,
+    ].where((value) => value.isNotEmpty).join('|');
+    final deviceBindingHash = readString('deviceBindingHash').toLowerCase();
 
     return _BillingSecurityPosture(
       hardBlocked: hardBlocked,
       elevatedRisk: elevatedRisk,
       requiresLiveValidation: requiresLiveValidation,
       userMessage: userMessage,
-      deviceBindingHash: readString('deviceBindingHash').toLowerCase(),
+      riskLevel: riskLevel,
+      stateFingerprint: stateFingerprint,
+      deviceBindingHash: deviceBindingHash,
       backendPayload: <String, Object?>{
-        'riskLevel': hardBlocked
-            ? 'blocked'
-            : elevatedRisk
-            ? 'elevated'
-            : 'trusted',
+        'riskLevel': riskLevel,
         'riskCodes': riskCodes,
         'installerPackage': installerPackage,
-        'storeInstallerTrusted': storeInstallerTrusted,
+        'storeInstallerTrusted': effectiveStoreInstallerTrusted,
+        'storeInstallerDerivedFromPackageSource':
+            storeSourceTrustedViaPackageSource,
+        'installSourcePackages': installSourcePackages,
+        'installSourceTrustedPackage': installSourceTrustedPackage,
+        'installingPackage': installingPackage,
+        'initiatingPackage': initiatingPackage,
+        'originatingPackage': originatingPackage,
+        'updateOwnerPackage': updateOwnerPackage,
+        'packageSourceIsStore': packageSourceIsStore,
+        'packageSourceName': packageSourceName,
+        'trustedPlaySourcePackage': trustedPlaySourcePackage,
         'signingCertTrusted': signingCertTrusted,
         'signingCertSha256': signingCerts,
         'appDebuggable': appDebuggable,
@@ -3988,7 +5345,7 @@ class _BillingSecurityPosture {
         'testKeysLikely': testKeysLikely,
         'deviceManufacturer': readString('deviceManufacturer'),
         'deviceModel': readString('deviceModel'),
-        'deviceBindingHash': readString('deviceBindingHash').toLowerCase(),
+        'deviceBindingHash': deviceBindingHash,
         'sdkInt': raw['sdkInt'],
       },
     );

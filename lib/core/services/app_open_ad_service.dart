@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 
+import 'admob_runtime_diagnostics_service.dart';
+import 'ad_timing_policy.dart';
 import 'app_launch_session_service.dart';
 import 'billing_service.dart';
 import 'monetization_runtime_config_service.dart';
@@ -15,19 +17,31 @@ class AppOpenAdService {
 
   static const String _googleTestAndroidAppOpenAdUnitId =
       'ca-app-pub-3940256099942544/9257395921';
+  static const Duration appOpenAdDuration =
+      AdTimingPolicy.appOpenPreferredDuration;
+  static const Duration appOpenAdMaxDuration =
+      AdTimingPolicy.appOpenMaxDuration;
   static const Duration _adLoadTimeout = Duration(seconds: 10);
-  static const Duration _adShowTimeout = Duration(seconds: 16);
+  static const Duration _adShowTimeout = appOpenAdMaxDuration;
+  static const Duration _adShowReadinessWait = Duration(milliseconds: 1200);
+  static const Duration _appOpenAdMaxAge = Duration(hours: 4);
+  static const Duration _retryAfterNoFill = Duration(seconds: 30);
+  static const Duration _retryAfterLoadFailure = Duration(seconds: 12);
   static const String startupAdExplanation = 'This process may contain ads.';
 
   static bool _initialized = false;
-  static bool _initializing = false;
-  static bool _loadingAd = false;
+  static Future<void>? _initializationFuture;
   static bool _showingAd = false;
   static AppOpenAd? _appOpenAd;
+  static DateTime? _appOpenAdLoadedAt;
+  static Future<AppOpenAd?>? _adLoadFuture;
+  static Timer? _adRetryTimer;
   static String? _lastLoadError;
   static Future<bool> Function()? _debugShowColdStartAdOverride;
   static Future<bool> Function({required bool forceRefresh})?
-      _debugEntitlementAccessOverride;
+  _debugEntitlementAccessOverride;
+  static bool _billingListenerAttached = false;
+  static bool _adsSuppressedByEntitlement = false;
   static bool get _testingOverridesEnabled => !kReleaseMode;
 
   static bool get _hasConfiguredAppOpenAdUnit =>
@@ -35,8 +49,7 @@ class AppOpenAdService {
       _androidAppOpenAdUnitId != _googleTestAndroidAppOpenAdUnitId;
   static String get _androidAppOpenAdUnitId =>
       MonetizationRuntimeConfigService.instance.config.appOpenAdUnitId;
-  static String get appOpenAdUnitId =>
-      kDebugMode ? _googleTestAndroidAppOpenAdUnitId : _androidAppOpenAdUnitId;
+  static String get appOpenAdUnitId => _androidAppOpenAdUnitId;
 
   static void _debugLog(String message) {
     if (!_testingOverridesEnabled) {
@@ -64,32 +77,39 @@ class AppOpenAdService {
       return false;
     }
   }
+
   static bool get _isProductionAdConfigMissing =>
       kReleaseMode && !_hasConfiguredAppOpenAdUnit;
+
+  static bool get _hasFreshCachedAd {
+    final ad = _appOpenAd;
+    final loadedAt = _appOpenAdLoadedAt;
+    if (ad == null || loadedAt == null) {
+      return false;
+    }
+    return DateTime.now().difference(loadedAt) < _appOpenAdMaxAge;
+  }
 
   static Future<void> initializeForSession() async {
     AppLaunchSessionService.startSessionIfNeeded();
     await MonetizationRuntimeConfigService.instance.ensureLoaded();
+    _attachBillingSnapshotListener();
     if (!Platform.isAndroid || _isProductionAdConfigMissing) {
       return;
     }
+    if (_adsSuppressedByEntitlement) {
+      _cancelScheduledRetry();
+      _disposeCachedAd();
+      return;
+    }
     if (await _hasEntitlementAccess(forceRefresh: false)) {
+      _cancelScheduledRetry();
+      _disposeCachedAd();
       return;
     }
 
-    if (!_initialized && !_initializing) {
-      _initializing = true;
-      try {
-        await MobileAds.instance.initialize();
-        _initialized = true;
-      } finally {
-        _initializing = false;
-      }
-    }
-
-    if (_appOpenAd == null && !_loadingAd) {
-      unawaited(_primeAdIfNeeded());
-    }
+    await _ensureMobileAdsInitialized();
+    unawaited(_primeAdIfNeeded());
   }
 
   static void onLifecycleStateChanged(AppLifecycleState state) {
@@ -104,9 +124,51 @@ class AppOpenAdService {
           },
         ),
       );
-      if (!_showingAd && _appOpenAd == null && !_loadingAd) {
+      if (!_showingAd) {
         unawaited(_primeAdIfNeeded());
       }
+    }
+  }
+
+  static void _attachBillingSnapshotListener() {
+    if (_billingListenerAttached) {
+      return;
+    }
+    BillingService.snapshotListenable.addListener(
+      _handleBillingSnapshotChanged,
+    );
+    _billingListenerAttached = true;
+    _handleBillingSnapshotChanged();
+  }
+
+  static void _detachBillingSnapshotListener() {
+    if (!_billingListenerAttached) {
+      return;
+    }
+    BillingService.snapshotListenable.removeListener(
+      _handleBillingSnapshotChanged,
+    );
+    _billingListenerAttached = false;
+  }
+
+  static void _handleBillingSnapshotChanged() {
+    final active = BillingService.currentSnapshot?.adFreeActive ?? false;
+    if (_adsSuppressedByEntitlement == active) {
+      if (active) {
+        _cancelScheduledRetry();
+        _disposeCachedAd();
+      }
+      return;
+    }
+
+    _adsSuppressedByEntitlement = active;
+    if (active) {
+      _cancelScheduledRetry();
+      _disposeCachedAd();
+      return;
+    }
+    if (!_showingAd) {
+      unawaited(_primeAdIfNeeded());
     }
   }
 
@@ -177,7 +239,7 @@ class AppOpenAdService {
 
     await initializeForSession();
 
-    final ad = _appOpenAd ?? await _loadAppOpenAd();
+    final ad = await _obtainReadyAdForShow();
     if (ad == null || _showingAd) {
       unawaited(
         OperationalEventService.logEvent(
@@ -195,12 +257,15 @@ class AppOpenAdService {
         '[lastLoadError=${_lastLoadError ?? 'none'}] '
         '[adUnit=$appOpenAdUnitId]',
       );
+      unawaited(_primeAdIfNeeded());
       return false;
     }
 
     if (!AppLaunchSessionService.consumeStartupAdTrigger()) {
       unawaited(
-        OperationalEventService.logEvent('app_open_ad_skipped_trigger_consumed'),
+        OperationalEventService.logEvent(
+          'app_open_ad_skipped_trigger_consumed',
+        ),
       );
       return false;
     }
@@ -210,46 +275,217 @@ class AppOpenAdService {
       await Future<void>.delayed(explanationLeadIn);
     }
 
-    _appOpenAd = null;
+    _detachCachedAd(ad);
     return _showAd(ad);
   }
 
-  static Future<void> _primeAdIfNeeded() async {
-    await MonetizationRuntimeConfigService.instance.ensureLoaded();
-    if (_appOpenAd != null || _loadingAd || !Platform.isAndroid) {
+  static Future<void> _ensureMobileAdsInitialized() async {
+    if (_initialized) {
+      await AdMobRuntimeDiagnosticsService.instance
+          .ensureReleaseSafeRequestConfiguration(caller: 'app_open');
       return;
+    }
+    final inFlight = _initializationFuture;
+    if (inFlight != null) {
+      await inFlight;
+      await AdMobRuntimeDiagnosticsService.instance
+          .ensureReleaseSafeRequestConfiguration(caller: 'app_open');
+      return;
+    }
+
+    final future = MobileAds.instance.initialize().then((_) {
+      _initialized = true;
+    });
+    _initializationFuture = future;
+    try {
+      await future;
+      await AdMobRuntimeDiagnosticsService.instance
+          .ensureReleaseSafeRequestConfiguration(caller: 'app_open');
+    } finally {
+      if (identical(_initializationFuture, future)) {
+        _initializationFuture = null;
+      }
+    }
+  }
+
+  static void _disposeCachedAd() {
+    _appOpenAd?.dispose();
+    _appOpenAd = null;
+    _appOpenAdLoadedAt = null;
+  }
+
+  static void _detachCachedAd(AppOpenAd ad) {
+    if (!identical(_appOpenAd, ad)) {
+      return;
+    }
+    _appOpenAd = null;
+    _appOpenAdLoadedAt = null;
+  }
+
+  static void _disposeStaleAdIfNeeded() {
+    if (_appOpenAd == null || _hasFreshCachedAd) {
+      return;
+    }
+    _debugLog(
+      'Discarding stale app-open ad instance [adUnit=$appOpenAdUnitId]',
+    );
+    unawaited(
+      OperationalEventService.logEvent(
+        'app_open_ad_discarded_stale',
+        fields: {'ad_unit_id': appOpenAdUnitId},
+      ),
+    );
+    _disposeCachedAd();
+  }
+
+  static void _cancelScheduledRetry() {
+    _adRetryTimer?.cancel();
+    _adRetryTimer = null;
+  }
+
+  static void _scheduleRetryLoad({
+    required Duration delay,
+    required String reason,
+  }) {
+    if (_appOpenAd != null || _adsSuppressedByEntitlement) {
+      return;
+    }
+    _adRetryTimer?.cancel();
+    _debugLog(
+      'Scheduling app-open ad retry in ${delay.inMilliseconds}ms '
+      '[reason=$reason] [adUnit=$appOpenAdUnitId]',
+    );
+    _adRetryTimer = Timer(delay, () {
+      _adRetryTimer = null;
+      unawaited(_primeAdIfNeeded());
+    });
+  }
+
+  static Future<AppOpenAd?> _obtainReadyAdForShow() async {
+    _disposeStaleAdIfNeeded();
+    if (_appOpenAd != null) {
+      return _appOpenAd;
+    }
+    final loadFuture = _primeAdIfNeeded();
+    return loadFuture.timeout(
+      _adShowReadinessWait,
+      onTimeout: () {
+        _debugLog(
+          'App-open ad readiness wait timed out '
+          '[waitMs=${_adShowReadinessWait.inMilliseconds}] '
+          '[adUnit=$appOpenAdUnitId]',
+        );
+        return null;
+      },
+    );
+  }
+
+  static Future<AppOpenAd?> _primeAdIfNeeded() async {
+    await MonetizationRuntimeConfigService.instance.ensureLoaded();
+    if (!Platform.isAndroid || _isProductionAdConfigMissing) {
+      return null;
+    }
+    if (_adsSuppressedByEntitlement) {
+      _cancelScheduledRetry();
+      _disposeCachedAd();
+      return null;
     }
     if (await _hasEntitlementAccess(forceRefresh: false)) {
-      return;
+      _cancelScheduledRetry();
+      _disposeCachedAd();
+      return null;
     }
-    await _loadAppOpenAd();
+    await _ensureMobileAdsInitialized();
+    _disposeStaleAdIfNeeded();
+
+    if (_appOpenAd != null) {
+      return _appOpenAd;
+    }
+    final inFlight = _adLoadFuture;
+    if (inFlight != null) {
+      return inFlight;
+    }
+    return _loadAppOpenAd();
   }
 
   static Future<AppOpenAd?> _loadAppOpenAd() async {
-    if (_loadingAd) {
-      for (var attempt = 0; attempt < 18; attempt++) {
-        await Future<void>.delayed(const Duration(milliseconds: 180));
-        if (!_loadingAd) {
-          return _appOpenAd;
-        }
-      }
+    _disposeStaleAdIfNeeded();
+    if (_appOpenAd != null) {
       return _appOpenAd;
     }
+    final inFlight = _adLoadFuture;
+    if (inFlight != null) {
+      return inFlight;
+    }
 
-    _loadingAd = true;
+    _cancelScheduledRetry();
     final completer = Completer<AppOpenAd?>();
+    var requestOpen = true;
+    Timer? timeoutTimer;
 
+    void finish(AppOpenAd? ad) {
+      if (!requestOpen) {
+        ad?.dispose();
+        return;
+      }
+      requestOpen = false;
+      timeoutTimer?.cancel();
+      if (ad != null) {
+        if (_adsSuppressedByEntitlement) {
+          ad.dispose();
+          if (!completer.isCompleted) {
+            completer.complete(null);
+          }
+          return;
+        }
+        _disposeCachedAd();
+        _appOpenAd = ad;
+        _appOpenAdLoadedAt = DateTime.now();
+        _lastLoadError = null;
+      }
+      if (!completer.isCompleted) {
+        completer.complete(ad);
+      }
+    }
+
+    timeoutTimer = Timer(_adLoadTimeout, () {
+      if (!requestOpen) {
+        return;
+      }
+      requestOpen = false;
+      _lastLoadError = 'App-open ad load timed out.';
+      _debugLog('App-open ad load timed out [adUnit=$appOpenAdUnitId]');
+      unawaited(
+        OperationalEventService.logEvent(
+          'app_open_ad_load_timeout',
+          fields: {'ad_unit_id': appOpenAdUnitId},
+        ),
+      );
+      if (!completer.isCompleted) {
+        completer.complete(null);
+      }
+      _scheduleRetryLoad(delay: _retryAfterLoadFailure, reason: 'timeout');
+    });
+
+    AdMobRuntimeDiagnosticsService.instance.logAdUnitSelection(
+      format: 'app_open',
+      adUnitId: appOpenAdUnitId,
+    );
     AppOpenAd.load(
       adUnitId: appOpenAdUnitId,
       request: const AdRequest(),
       adLoadCallback: AppOpenAdLoadCallback(
         onAdLoaded: (ad) {
-          _lastLoadError = null;
-          if (!completer.isCompleted) {
-            completer.complete(ad);
+          if (!requestOpen) {
+            ad.dispose();
+            return;
           }
+          finish(ad);
         },
         onAdFailedToLoad: (error) {
+          if (!requestOpen) {
+            return;
+          }
           _lastLoadError = error.message;
           _debugLog(
             'App-open ad load failed '
@@ -271,32 +507,27 @@ class AppOpenAdService {
               },
             ),
           );
-          if (!completer.isCompleted) {
-            completer.complete(null);
-          }
+          final retryDelay = error.code == 3
+              ? _retryAfterNoFill
+              : _retryAfterLoadFailure;
+          _scheduleRetryLoad(
+            delay: retryDelay,
+            reason: error.code == 3 ? 'no_fill' : 'load_failed',
+          );
+          finish(null);
         },
       ),
     );
 
+    final future = completer.future;
+    _adLoadFuture = future;
     try {
-      final ad = await completer.future.timeout(
-        _adLoadTimeout,
-        onTimeout: () {
-          _lastLoadError = 'App-open ad load timed out.';
-          _debugLog('App-open ad load timed out [adUnit=$appOpenAdUnitId]');
-          unawaited(
-            OperationalEventService.logEvent(
-              'app_open_ad_load_timeout',
-              fields: {'ad_unit_id': appOpenAdUnitId},
-            ),
-          );
-          return null;
-        },
-      );
-      _appOpenAd = ad;
-      return ad;
+      return await future;
     } finally {
-      _loadingAd = false;
+      if (identical(_adLoadFuture, future)) {
+        _adLoadFuture = null;
+      }
+      timeoutTimer.cancel();
     }
   }
 
@@ -321,6 +552,7 @@ class AppOpenAdService {
     ad.fullScreenContentCallback = FullScreenContentCallback(
       onAdShowedFullScreenContent: (_) {
         unawaited(OperationalEventService.logEvent('app_open_ad_shown'));
+        unawaited(_primeAdIfNeeded());
       },
       onAdDismissedFullScreenContent: (_) {
         safeDispose();
@@ -381,22 +613,22 @@ class AppOpenAdService {
 
   @visibleForTesting
   static void resetForTesting() {
-    _appOpenAd?.dispose();
-    _appOpenAd = null;
+    _cancelScheduledRetry();
+    _disposeCachedAd();
+    _detachBillingSnapshotListener();
     _initialized = false;
-    _initializing = false;
-    _loadingAd = false;
+    _initializationFuture = null;
     _showingAd = false;
+    _adLoadFuture = null;
     _lastLoadError = null;
+    _adsSuppressedByEntitlement = false;
     _debugShowColdStartAdOverride = null;
     _debugEntitlementAccessOverride = null;
     MonetizationRuntimeConfigService.instance.debugReset();
   }
 
   @visibleForTesting
-  static void debugSetShowColdStartAdOverride(
-    Future<bool> Function()? value,
-  ) {
+  static void debugSetShowColdStartAdOverride(Future<bool> Function()? value) {
     _debugShowColdStartAdOverride = value;
   }
 

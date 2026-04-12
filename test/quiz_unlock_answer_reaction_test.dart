@@ -150,128 +150,64 @@ void main() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
   });
 
-  testWidgets(
-    'correct answers show an upper-right happy overlay for about four seconds',
-    (tester) async {
-      await tester.pumpWidget(
-        const MaterialApp(
-          home: QuizUnlockScreen(
-            packageName: 'manual.practice.reaction',
-            practiceMode: true,
-            shuffleQuestions: false,
-          ),
+  testWidgets('correct answers advance immediately without reaction overlay', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: QuizUnlockScreen(
+          packageName: 'manual.practice.reaction',
+          practiceMode: true,
+          shuffleQuestions: false,
         ),
-      );
+      ),
+    );
 
-      await tester.pumpAndSettle();
+    await tester.pumpAndSettle();
 
-      expect(find.text('Question 1 prompt'), findsOneWidget);
-      expect(find.text('Correct'), findsNothing);
-      expect(find.text('Incorrect'), findsNothing);
+    expect(find.text('Question 1 prompt'), findsOneWidget);
+    expect(find.text('Correct'), findsNothing);
+    expect(find.text('Incorrect'), findsNothing);
 
-      await tester.ensureVisible(find.text('Correct 1'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Correct 1'));
-      await tester.pump();
+    await tester.ensureVisible(find.text('Correct 1'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Correct 1'));
+    await tester.pump();
 
-      expect(
-        find.byKey(const ValueKey<String>('quiz-answer-reaction-overlay')),
-        findsOneWidget,
-      );
-      expect(
-        find.byKey(const ValueKey<String>('quiz-answer-reaction-happy-1')),
-        findsOneWidget,
-      );
+    expect(
+      find.byKey(const ValueKey<String>('quiz-answer-reaction-overlay')),
+      findsNothing,
+    );
+    expect(find.text('Question 2 prompt'), findsOneWidget);
+  });
 
-      final overlayCenter = tester.getCenter(
-        find.byKey(const ValueKey<String>('quiz-answer-reaction-overlay')),
-      );
-      final screenSize =
-          tester.view.physicalSize / tester.view.devicePixelRatio;
-      expect(overlayCenter.dx, greaterThan(screenSize.width * 0.68));
-      expect(overlayCenter.dy, lessThan(screenSize.height * 0.34));
-
-      await tester.pump(const Duration(milliseconds: 260));
-      expect(
-        find.byKey(const ValueKey<String>('quiz-answer-reaction-happy-4')),
-        findsOneWidget,
-      );
-
-      await tester.pump(const Duration(milliseconds: 3200));
-      expect(
-        find.byKey(const ValueKey<String>('quiz-answer-reaction-overlay')),
-        findsOneWidget,
-      );
-
-      await tester.pump(const Duration(milliseconds: 900));
-      expect(
-        find.byKey(const ValueKey<String>('quiz-answer-reaction-overlay')),
-        findsNothing,
-      );
-
-      await tester.pump(const Duration(seconds: 4));
-    },
-  );
-
-  testWidgets(
-    'wrong answers show an upper-right sad overlay for about four seconds',
-    (tester) async {
-      await tester.pumpWidget(
-        const MaterialApp(
-          home: QuizUnlockScreen(
-            packageName: 'manual.practice.reaction',
-            practiceMode: true,
-            shuffleQuestions: false,
-          ),
+  testWidgets('wrong answers keep manual review without reaction overlay', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: QuizUnlockScreen(
+          packageName: 'manual.practice.reaction',
+          practiceMode: true,
+          shuffleQuestions: false,
         ),
-      );
+      ),
+    );
 
-      await tester.pumpAndSettle();
+    await tester.pumpAndSettle();
 
-      await tester.ensureVisible(find.text('Wrong 1'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Wrong 1'));
-      await tester.pump();
+    await tester.ensureVisible(find.text('Wrong 1'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Wrong 1'));
+    await tester.pump();
 
-      expect(
-        find.byKey(const ValueKey<String>('quiz-answer-reaction-overlay')),
-        findsOneWidget,
-      );
-      expect(
-        find.byKey(const ValueKey<String>('quiz-answer-reaction-sad-1')),
-        findsOneWidget,
-      );
-
-      final overlayCenter = tester.getCenter(
-        find.byKey(const ValueKey<String>('quiz-answer-reaction-overlay')),
-      );
-      final screenSize =
-          tester.view.physicalSize / tester.view.devicePixelRatio;
-      expect(overlayCenter.dx, greaterThan(screenSize.width * 0.68));
-      expect(overlayCenter.dy, lessThan(screenSize.height * 0.34));
-      expect(find.text('Review the correct answer'), findsOneWidget);
-
-      await tester.pump(const Duration(milliseconds: 260));
-      expect(
-        find.byKey(const ValueKey<String>('quiz-answer-reaction-sad-4')),
-        findsOneWidget,
-      );
-
-      await tester.pump(const Duration(milliseconds: 3200));
-      expect(
-        find.byKey(const ValueKey<String>('quiz-answer-reaction-overlay')),
-        findsOneWidget,
-      );
-
-      await tester.pump(const Duration(milliseconds: 900));
-      expect(
-        find.byKey(const ValueKey<String>('quiz-answer-reaction-overlay')),
-        findsNothing,
-      );
-
-      await tester.pump(const Duration(seconds: 4));
-    },
-  );
+    expect(
+      find.byKey(const ValueKey<String>('quiz-answer-reaction-overlay')),
+      findsNothing,
+    );
+    expect(find.text('Review the correct answer'), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, 'Next'), findsOneWidget);
+  });
 
   testWidgets(
     'Unlock by Studying uses a readable status panel and stays overflow-free on compact sizes',
@@ -314,7 +250,7 @@ void main() {
   );
 
   testWidgets(
-    'strict unlock flow shows happy reaction overlay for correct answers',
+    'strict unlock flow advances immediately without reaction overlay for correct answers',
     (tester) async {
       await configureStrictReactionHarness();
 
@@ -340,23 +276,14 @@ void main() {
 
       expect(
         find.byKey(const ValueKey<String>('quiz-answer-reaction-overlay')),
-        findsOneWidget,
+        findsNothing,
       );
-      expect(
-        find.byKey(const ValueKey<String>('quiz-answer-reaction-happy-1')),
-        findsOneWidget,
-      );
-
-      await tester.pump(const Duration(milliseconds: 260));
-      expect(
-        find.byKey(const ValueKey<String>('quiz-answer-reaction-happy-4')),
-        findsOneWidget,
-      );
+      expect(find.text('Strict Question 2'), findsOneWidget);
     },
   );
 
   testWidgets(
-    'strict unlock flow shows sad reaction overlay for wrong answers',
+    'strict unlock flow keeps wrong-answer review without reaction overlay',
     (tester) async {
       await configureStrictReactionHarness();
 
@@ -382,18 +309,9 @@ void main() {
 
       expect(
         find.byKey(const ValueKey<String>('quiz-answer-reaction-overlay')),
-        findsOneWidget,
+        findsNothing,
       );
-      expect(
-        find.byKey(const ValueKey<String>('quiz-answer-reaction-sad-1')),
-        findsOneWidget,
-      );
-
-      await tester.pump(const Duration(milliseconds: 260));
-      expect(
-        find.byKey(const ValueKey<String>('quiz-answer-reaction-sad-4')),
-        findsOneWidget,
-      );
+      expect(find.text('Review the correct answer'), findsOneWidget);
     },
   );
 }

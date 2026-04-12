@@ -268,7 +268,7 @@ void main() {
 
       await tester.tap(find.byTooltip('Increase Identification count'));
       await tester.pumpAndSettle();
-      expect(find.text('Available: 8'), findsOneWidget);
+      expect(find.text('Available: 4'), findsWidgets);
       expect(find.text('Selected: 1'), findsOneWidget);
 
       await tester.scrollUntilVisible(find.text('Start Quiz'), 200);
@@ -278,6 +278,114 @@ void main() {
 
       expect(startedCounts, const {QuizType.identification: 1});
       expect(startedItemCount, 1);
+    },
+  );
+
+  testWidgets(
+    'plus and minus support tap-and-hold auto stepping while preserving single-step taps',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: TakeQuizSetupScreen(
+            quizSetLoader: () async => <AvailableQuizSet>[
+              buildSet(
+                id: 1,
+                name: 'Lesson 1.pdf',
+                questionCount: 12,
+                quizTypes: {QuizType.identification},
+                questionCountByType: const {
+                  QuizType.identification: 12,
+                },
+              ),
+            ],
+            onStartQuiz:
+                (
+                  context,
+                  quizSet,
+                  selectedQuestionCountByType,
+                  orderMode,
+                  itemCount,
+                ) async {},
+          ),
+        ),
+      );
+
+      await tester.pumpAndSettle();
+
+      int selectedCount() {
+        for (var count = 0; count <= 30; count++) {
+          if (find.text('Selected: $count').evaluate().isNotEmpty) {
+            return count;
+          }
+        }
+        return 0;
+      }
+
+      final decreaseButton = find.byTooltip('Decrease Identification count');
+      final increaseButton = find.byTooltip('Increase Identification count');
+
+      await tester.scrollUntilVisible(decreaseButton, 200);
+      await tester.pumpAndSettle();
+
+      await tester.tap(decreaseButton);
+      await tester.pumpAndSettle();
+      expect(selectedCount(), 11);
+
+      final holdDecreaseGesture = await tester.startGesture(
+        tester.getCenter(decreaseButton),
+      );
+      await tester.pump(const Duration(milliseconds: 950));
+      await holdDecreaseGesture.up();
+      await tester.pumpAndSettle();
+
+      final afterDecreaseHold = selectedCount();
+      expect(afterDecreaseHold, lessThan(11));
+
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(selectedCount(), afterDecreaseHold);
+
+      final holdDecreaseToMinGesture = await tester.startGesture(
+        tester.getCenter(decreaseButton),
+      );
+      await tester.pump(const Duration(seconds: 2));
+      await holdDecreaseToMinGesture.up();
+      await tester.pumpAndSettle();
+
+      expect(selectedCount(), 0);
+
+      await tester.tap(decreaseButton);
+      await tester.pumpAndSettle();
+      expect(selectedCount(), 0);
+
+      await tester.tap(increaseButton);
+      await tester.pumpAndSettle();
+      expect(selectedCount(), 1);
+
+      final holdIncreaseGesture = await tester.startGesture(
+        tester.getCenter(increaseButton),
+      );
+      await tester.pump(const Duration(milliseconds: 950));
+      await holdIncreaseGesture.up();
+      await tester.pumpAndSettle();
+
+      final afterIncreaseHold = selectedCount();
+      expect(afterIncreaseHold, greaterThan(1));
+
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(selectedCount(), afterIncreaseHold);
+
+      final holdIncreaseToMaxGesture = await tester.startGesture(
+        tester.getCenter(increaseButton),
+      );
+      await tester.pump(const Duration(seconds: 2));
+      await holdIncreaseToMaxGesture.up();
+      await tester.pumpAndSettle();
+
+      expect(selectedCount(), 12);
+
+      await tester.tap(increaseButton);
+      await tester.pumpAndSettle();
+      expect(selectedCount(), 12);
     },
   );
 

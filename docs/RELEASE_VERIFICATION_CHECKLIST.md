@@ -1,5 +1,16 @@
 # Release Verification Checklist
 
+## PR Changelog (Release Gate Summary)
+
+- Internal track status: READY.
+- Public rollout status: NO-GO.
+- Public rollout remains blocked because Section 5 real-device evidence is still incomplete.
+- Required blocking evidence still missing:
+	- Lock/unlock and offline smoke validation on real devices.
+	- Real-device purchase execution evidence (Section 5.8).
+	- Real-device restore execution evidence (Section 5.9).
+- Gate rule: final public-rollout decision is locked. Do not flip any public-rollout decision checkbox until Steps 1 through 6 are complete, Section 5.1 through 5.9 have real execution evidence attached, and QA plus Release Owner signoff is recorded.
+
 Use this checklist for every production candidate build.
 
 ## 1) Environment and signing prerequisites
@@ -56,23 +67,126 @@ APK (device smoke testing):
 - [x] APK build succeeds.
 - [x] Build artifacts are generated under `build/app/outputs/`.
 
-## 5) Device smoke tests (real devices)
+## 5) Device smoke tests (real devices, evidence required)
 
 Minimum matrix:
 - Android 10 (API 29)
 - Android 12 (API 31)
 - Android 14+ (API 34+)
 
-- [ ] Lock trigger appears for selected locked apps.
-- [ ] Unlock challenge cannot be dismissed by outside tap/back/gesture.
-- [ ] Unlock completes only after required correct answers.
-- [ ] Temporary unlock expires and relock works.
-- [ ] Offline mode still allows lock and quiz flow.
-- [ ] AI-only mode clearly fails with message if local endpoint is unavailable/invalid.
-- [ ] Upload extraction works for PDF, DOCX, PPTX, TXT.
-- [ ] Real-device purchase flow succeeds on Play internal track.
-- [ ] Real-device restore flow succeeds on Play internal track.
-- [x] Internal-track billing smoke test script and evidence template prepared (`docs/INTERNAL_TRACK_BILLING_SMOKE_TEST.md`).
+Evidence rule:
+- Every required item in 5.1 through 5.9 must remain unchecked until real execution evidence is attached.
+- "Script/template prepared" is not execution evidence.
+
+### 5.1 Lock trigger appears for selected locked apps
+- [ ] Completed with attached real-device evidence.
+Evidence:
+- Tester:
+- Device:
+- OS version:
+- Date:
+- Result:
+- Evidence link or file reference:
+- Notes:
+
+### 5.2 Unlock challenge cannot be dismissed by outside tap/back/gesture
+- [ ] Completed with attached real-device evidence.
+Evidence:
+- Tester:
+- Device:
+- OS version:
+- Date:
+- Result:
+- Evidence link or file reference:
+- Notes:
+
+### 5.3 Unlock completes only after required correct answers
+- [ ] Completed with attached real-device evidence.
+Evidence:
+- Tester:
+- Device:
+- OS version:
+- Date:
+- Result:
+- Evidence link or file reference:
+- Notes:
+
+### 5.4 Temporary unlock expires and relock works
+- [ ] Completed with attached real-device evidence.
+Evidence:
+- Tester:
+- Device:
+- OS version:
+- Date:
+- Result:
+- Evidence link or file reference:
+- Notes:
+
+### 5.5 Offline mode still allows lock and quiz flow
+- [ ] Completed with attached real-device evidence.
+Evidence:
+- Tester:
+- Device:
+- OS version:
+- Date:
+- Result:
+- Evidence link or file reference:
+- Notes:
+
+### 5.6 AI-only mode clearly fails with message if local endpoint is unavailable/invalid
+- [ ] Completed with attached real-device evidence.
+Evidence:
+- Tester:
+- Device:
+- OS version:
+- Date:
+- Result:
+- Evidence link or file reference:
+- Notes:
+
+### 5.7 Upload extraction works for PDF, DOCX, PPTX, TXT
+- [ ] Completed with attached real-device evidence.
+Evidence:
+- Tester:
+- Device:
+- OS version:
+- Date:
+- Result:
+- Evidence link or file reference:
+- Notes:
+
+### 5.8 Real-device purchase flow succeeds on Play internal track
+- [ ] Completed with attached real-device evidence.
+Evidence:
+- Tester:
+- Device:
+- OS version:
+- Date:
+- Result:
+- Evidence link or file reference:
+- Notes:
+
+### 5.9 Real-device restore flow succeeds on Play internal track
+- [ ] Completed with attached real-device evidence.
+Evidence:
+- Tester:
+- Device:
+- OS version:
+- Date:
+- Result:
+- Evidence link or file reference:
+- Notes:
+
+### 5.10 Internal-track billing smoke test script and evidence template prepared
+- [x] Prepared (`docs/INTERNAL_TRACK_BILLING_SMOKE_TEST.md`).
+Evidence:
+- Tester: N/A
+- Device: N/A
+- OS version: N/A
+- Date: 2026-04-04
+- Result: Template ready (not execution evidence)
+- Evidence link or file reference: `docs/INTERNAL_TRACK_BILLING_SMOKE_TEST.md`
+- Notes: This item does not satisfy 5.8 or 5.9 until real-device execution evidence is attached.
 
 ## 6) Compliance and disclosures
 
@@ -86,17 +200,39 @@ References:
 - `docs/PRIVACY_POLICY.md`
 - `docs/INTERNAL_TRACK_BILLING_SMOKE_TEST.md`
 
-## 7) Go/No-Go signoff
+## 7) Release decision (strict and separated)
 
+Automated blockers summary:
 - [x] Crash or ANR blocker: none from automated release gate signals.
 - [x] Security/privacy blocker: none identified in current release candidate.
 - [x] Lock bypass blocker: none identified in current automated gate.
 - [x] Rollback plan prepared.
 
-Decision:
-- [x] GO for Play internal track release candidate.
-- [ ] GO for public rollout.
-- [x] NO-GO for public rollout until Section 5 real-device matrix and billing smoke execution are completed.
+Internal-track readiness:
+- [x] READY for Play internal track release candidate.
+
+Public-rollout decision lock (non-optional):
+- Steps 1 through 6 must all be fully complete.
+- Step 6 is mandatory and cannot be treated as optional.
+- Section 5.1 through 5.9 must have attached real execution evidence.
+- Real-device purchase execution evidence for 5.8 must be attached.
+- Real-device restore execution evidence for 5.9 must be attached.
+- QA signoff must be recorded after evidence review.
+- Release Owner signoff must be recorded after evidence review.
+- If any lock condition above is incomplete, KEEP NO-GO checked and KEEP READY unchecked.
+- Partial completion must never be interpreted as release approval.
+
+When and only when all lock conditions above are complete:
+- Flip public-rollout decision items in this order: READY, NO-GO, then the evidence summary items.
+- Do not flip any of those items early by assumption.
+
+Public-rollout readiness:
+- [ ] READY for public rollout (check only after every lock condition above is complete).
+- [x] NO-GO for public rollout (must stay checked while any lock condition above is incomplete).
+- [ ] All required Section 5 items (5.1 through 5.9) completed with attached evidence (must remain unchecked until verified complete).
+- [ ] Real-device purchase execution evidence attached (5.8) (must remain unchecked until verified complete).
+- [ ] Real-device restore execution evidence attached (5.9) (must remain unchecked until verified complete).
+- [ ] QA/Release owner signoff recorded after evidence review.
 
 ## 8) Implementation Evidence (Completed)
 
@@ -121,4 +257,10 @@ Decision:
 
 Approver: Release Engineering automated gate + QA/Release owner for manual Section 5 execution
 Date: 2026-04-04
-Build ID/Version: 1.0.2+2026040402
+Build ID/Version: 1.0.3+2026041103
+
+## 9) Non-overridable public release gate
+
+Public rollout must remain NO-GO until Steps 1 through 6 are fully complete, all required Section 5 items are completed with attached evidence, and QA plus Release Owner signoff is recorded.
+Final public-rollout decision checkboxes are locked until all prerequisites above are verified complete.
+Internal-track READY does not imply public-rollout READY.

@@ -13,7 +13,7 @@ void main() {
   test('share message uses the centralized Play Store link', () {
     expect(
       AppFeatureConfig.playStoreUrl,
-      'https://play.google.com/store/apps/details?id=com.lockin.app',
+      'https://play.google.com/store/apps/details?id=com.lockin.study',
     );
     expect(
       AppShareService.buildShareMessage(),

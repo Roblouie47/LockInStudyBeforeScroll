@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 
 import '../services/banner_ad_service.dart';
+import '../services/billing_service.dart';
 
 bool _isWidgetTestEnvironment() {
   final bindingName = WidgetsBinding.instance.runtimeType.toString();
@@ -42,6 +43,7 @@ class InlineBannerAdSlot extends StatefulWidget {
 class _InlineBannerAdSlotState extends State<InlineBannerAdSlot>
     with WidgetsBindingObserver {
   BannerAd? _bannerAd;
+  BannerAd? _loadingBannerAd;
   AdSize? _adSize;
 
   bool _eligibilityResolved = false;
@@ -49,10 +51,27 @@ class _InlineBannerAdSlotState extends State<InlineBannerAdSlot>
   bool _isLoading = false;
   bool _loadFailed = false;
   bool _refreshingEligibility = false;
+  bool _billingListenerAttached = false;
+  bool? _lastKnownAdFreeActive;
 
   int _loadTicket = 0;
+  int? _adaptiveSizeRequestTicket;
   int _lastRequestedWidth = 0;
   DateTime? _nextRetryAt;
+  Timer? _loadTimeoutTimer;
+
+  static const Duration _loadTimeout = Duration(seconds: 20);
+
+  void _logLifecycle(String message) {
+    if (!kDebugMode) {
+      return;
+    }
+    debugPrint(
+      'InlineBannerAdSlot '
+      '[placement=${widget.placement.name}] '
+      '$message',
+    );
+  }
 
   void _logBannerLoadFailure({
     required LoadAdError error,
@@ -88,13 +107,26 @@ class _InlineBannerAdSlotState extends State<InlineBannerAdSlot>
       return;
     }
     WidgetsBinding.instance.addObserver(this);
+    BillingService.snapshotListenable.addListener(
+      _handleBillingSnapshotChanged,
+    );
+    _billingListenerAttached = true;
+    _logLifecycle('init');
+    _handleBillingSnapshotChanged();
     unawaited(_refreshEligibility());
   }
 
   @override
   void dispose() {
+    if (_billingListenerAttached) {
+      BillingService.snapshotListenable.removeListener(
+        _handleBillingSnapshotChanged,
+      );
+      _billingListenerAttached = false;
+    }
     WidgetsBinding.instance.removeObserver(this);
-    _disposeAd();
+    _disposeAd(reason: 'widget_dispose');
+    _logLifecycle('dispose');
     super.dispose();
   }
 
@@ -103,6 +135,32 @@ class _InlineBannerAdSlotState extends State<InlineBannerAdSlot>
     if (state == AppLifecycleState.resumed) {
       unawaited(_refreshEligibility());
     }
+  }
+
+  void _handleBillingSnapshotChanged() {
+    final adFreeActive = BillingService.currentSnapshot?.adFreeActive ?? false;
+    if (_lastKnownAdFreeActive == adFreeActive) {
+      return;
+    }
+    _lastKnownAdFreeActive = adFreeActive;
+
+    if (!mounted) {
+      return;
+    }
+
+    if (adFreeActive) {
+      _loadTicket += 1;
+      _disposeAd(reason: 'entitlement_activated');
+      setState(() {
+        _eligibilityResolved = true;
+        _shouldShow = false;
+        _isLoading = false;
+        _loadFailed = false;
+      });
+      return;
+    }
+
+    unawaited(_refreshEligibility());
   }
 
   Future<void> _refreshEligibility() async {
@@ -121,7 +179,7 @@ class _InlineBannerAdSlotState extends State<InlineBannerAdSlot>
 
       if (!canShow) {
         _loadTicket += 1;
-        _disposeAd();
+        _disposeAd(reason: 'eligibility_false');
         setState(() {
           _eligibilityResolved = true;
           _shouldShow = false;
@@ -149,6 +207,12 @@ class _InlineBannerAdSlotState extends State<InlineBannerAdSlot>
 
     final requestedWidth = maxWidth.clamp(0.0, widget.maxBannerWidth).floor();
     if (requestedWidth < 200) {
+      if (requestedWidth != _lastRequestedWidth) {
+        _logLifecycle(
+          'ad_load_skipped_small_width [requestedWidth=$requestedWidth]',
+        );
+      }
+      _lastRequestedWidth = requestedWidth;
       return;
     }
 
@@ -159,28 +223,48 @@ class _InlineBannerAdSlotState extends State<InlineBannerAdSlot>
       return;
     }
 
+    final hasLoadingBanner = _loadingBannerAd != null;
     final hasBanner = _bannerAd != null && _adSize != null;
+    final hasAdaptiveSizeRequestInFlight = _adaptiveSizeRequestTicket != null;
     final widthDelta = (requestedWidth - _lastRequestedWidth).abs();
-    if (_isLoading && widthDelta < 24) {
+    if (hasAdaptiveSizeRequestInFlight && widthDelta < 24) {
+      return;
+    }
+    if (_isLoading && hasLoadingBanner && widthDelta < 24) {
       return;
     }
     if (hasBanner && widthDelta < 24) {
       return;
     }
 
+    if (hasLoadingBanner) {
+      _disposeLoadingAd(reason: 'restart_for_width_change:$requestedWidth');
+    }
+
     _lastRequestedWidth = requestedWidth;
     final previousAd = _bannerAd;
     final ticket = ++_loadTicket;
 
-    if (mounted) {
-      setState(() {
-        _isLoading = true;
-      });
+    if (!_isLoading || _loadFailed) {
+      _isLoading = true;
+      _loadFailed = false;
     }
 
-    final size = await BannerAdService.adaptiveSizeForWidth(
-      requestedWidth.toDouble(),
+    _logLifecycle(
+      'ad_load_start [ticket=$ticket] [requestedWidth=$requestedWidth]',
     );
+
+    AdSize? size;
+    _adaptiveSizeRequestTicket = ticket;
+    try {
+      size = await BannerAdService.adaptiveSizeForWidth(
+        requestedWidth.toDouble(),
+      );
+    } finally {
+      if (_adaptiveSizeRequestTicket == ticket) {
+        _adaptiveSizeRequestTicket = null;
+      }
+    }
     if (!mounted || ticket != _loadTicket) {
       return;
     }
@@ -199,34 +283,68 @@ class _InlineBannerAdSlotState extends State<InlineBannerAdSlot>
         });
       }
       _nextRetryAt = DateTime.now().add(const Duration(seconds: 25));
+      _logLifecycle(
+        'ad_load_skipped_invalid_size [ticket=$ticket] [requestedWidth=$requestedWidth]',
+      );
       return;
     }
 
+    final requestedSize = size;
+
+    _logLifecycle(
+      'ad_create [ticket=$ticket] [requestedWidth=$requestedWidth] '
+      '[requestedSize=${requestedSize.width}x${requestedSize.height}]',
+    );
+
     final ad = BannerAd(
       adUnitId: BannerAdService.bannerAdUnitId,
-      size: size,
+      size: requestedSize,
       request: AdRequest(keywords: <String>['lockin', widget.placement.name]),
       listener: BannerAdListener(
         onAdLoaded: (loadedAd) {
           final loadedBanner = loadedAd as BannerAd;
-          if (!mounted || ticket != _loadTicket) {
+          if (!identical(_loadingBannerAd, loadedBanner)) {
             loadedBanner.dispose();
+            _logLifecycle('ad_loaded_disposed_stale [ticket=$ticket]');
             return;
           }
 
+          if (!mounted || ticket != _loadTicket) {
+            _loadingBannerAd = null;
+            _cancelLoadTimeout();
+            loadedBanner.dispose();
+            _logLifecycle(
+              'ad_loaded_disposed_unmounted_or_stale [ticket=$ticket]',
+            );
+            return;
+          }
+
+          _loadingBannerAd = null;
+          _cancelLoadTimeout();
+
           if (previousAd != null && !identical(previousAd, loadedBanner)) {
+            _logLifecycle('ad_dispose_previous_after_load [ticket=$ticket]');
             previousAd.dispose();
           }
 
           setState(() {
             _bannerAd = loadedBanner;
-            _adSize = size;
+            _adSize = requestedSize;
             _isLoading = false;
             _loadFailed = false;
             _nextRetryAt = null;
           });
+
+          _logLifecycle(
+            'onAdLoaded [ticket=$ticket] '
+            '[size=${requestedSize.width}x${requestedSize.height}]',
+          );
         },
         onAdFailedToLoad: (failedAd, error) {
+          if (identical(_loadingBannerAd, failedAd)) {
+            _loadingBannerAd = null;
+            _cancelLoadTimeout();
+          }
           failedAd.dispose();
           if (!mounted || ticket != _loadTicket) {
             return;
@@ -235,7 +353,11 @@ class _InlineBannerAdSlotState extends State<InlineBannerAdSlot>
           _logBannerLoadFailure(
             error: error,
             requestedWidth: requestedWidth,
-            requestedSize: size,
+            requestedSize: requestedSize,
+          );
+          _logLifecycle(
+            'onAdFailedToLoad [ticket=$ticket] '
+            '[code=${error.code}] [domain=${error.domain}] [message=${error.message}]',
           );
 
           setState(() {
@@ -247,14 +369,90 @@ class _InlineBannerAdSlotState extends State<InlineBannerAdSlot>
           });
           _nextRetryAt = DateTime.now().add(const Duration(seconds: 25));
         },
+        onAdOpened: (ad) {
+          _logLifecycle('onAdOpened [ticket=$ticket]');
+        },
+        onAdClosed: (ad) {
+          _logLifecycle('onAdClosed [ticket=$ticket]');
+        },
       ),
     );
 
+    _loadingBannerAd = ad;
+    _startLoadTimeout(
+      ticket: ticket,
+      loadingAd: ad,
+      requestedWidth: requestedWidth,
+      requestedSize: requestedSize,
+    );
     ad.load();
+    _logLifecycle(
+      'ad_load_invoked [ticket=$ticket] '
+      '[requestedWidth=$requestedWidth] [requestedSize=${requestedSize.width}x${requestedSize.height}]',
+    );
   }
 
-  void _disposeAd() {
-    _bannerAd?.dispose();
+  void _cancelLoadTimeout() {
+    _loadTimeoutTimer?.cancel();
+    _loadTimeoutTimer = null;
+  }
+
+  void _startLoadTimeout({
+    required int ticket,
+    required BannerAd loadingAd,
+    required int requestedWidth,
+    required AdSize requestedSize,
+  }) {
+    _cancelLoadTimeout();
+    _loadTimeoutTimer = Timer(_loadTimeout, () {
+      if (!mounted || ticket != _loadTicket) {
+        return;
+      }
+      if (!identical(_loadingBannerAd, loadingAd)) {
+        return;
+      }
+
+      _logLifecycle(
+        'ad_load_timeout [ticket=$ticket] '
+        '[requestedWidth=$requestedWidth] '
+        '[requestedSize=${requestedSize.width}x${requestedSize.height}]',
+      );
+
+      _loadingBannerAd = null;
+      _cancelLoadTimeout();
+      loadingAd.dispose();
+
+      setState(() {
+        _isLoading = false;
+        _loadFailed = _bannerAd == null;
+        if (_bannerAd == null) {
+          _adSize = null;
+        }
+      });
+      _nextRetryAt = DateTime.now().add(const Duration(seconds: 25));
+    });
+  }
+
+  void _disposeLoadingAd({required String reason}) {
+    final loadingAd = _loadingBannerAd;
+    if (loadingAd == null) {
+      _cancelLoadTimeout();
+      return;
+    }
+    _loadingBannerAd = null;
+    _cancelLoadTimeout();
+    _logLifecycle('ad_dispose_loading [reason=$reason]');
+    loadingAd.dispose();
+  }
+
+  void _disposeAd({required String reason}) {
+    _disposeLoadingAd(reason: '$reason:inflight');
+    _adaptiveSizeRequestTicket = null;
+    final loadedAd = _bannerAd;
+    if (loadedAd != null) {
+      _logLifecycle('ad_dispose_loaded [reason=$reason]');
+      loadedAd.dispose();
+    }
     _bannerAd = null;
     _adSize = null;
   }
@@ -287,8 +485,13 @@ class _InlineBannerAdSlotState extends State<InlineBannerAdSlot>
         }
 
         final hasLoadedBanner = _bannerAd != null && _adSize != null;
+        final canRequestBannerForWidth = clampedWidth >= 200;
         final showPlaceholder =
-            _shouldShow && _isLoading && !hasLoadedBanner && !_loadFailed;
+            _shouldShow &&
+            canRequestBannerForWidth &&
+            _isLoading &&
+            !hasLoadedBanner &&
+            !_loadFailed;
 
         if (!hasLoadedBanner && !showPlaceholder) {
           return const SizedBox.shrink();
@@ -327,7 +530,13 @@ class _InlineBannerAdSlotState extends State<InlineBannerAdSlot>
                       width: double.infinity,
                       height: slotHeight,
                       child: hasLoadedBanner
-                          ? AdWidget(ad: _bannerAd!)
+                          ? Center(
+                              child: SizedBox(
+                                width: _adSize!.width.toDouble(),
+                                height: _adSize!.height.toDouble(),
+                                child: AdWidget(ad: _bannerAd!),
+                              ),
+                            )
                           : const _BannerLoadingPlaceholder(),
                     ),
                   ),

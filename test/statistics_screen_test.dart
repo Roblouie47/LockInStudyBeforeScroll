@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:lockin_study_before_scroll/core/services/achievement_service.dart';
+import 'package:lockin_study_before_scroll/core/services/annual_focus_streak_service.dart';
 import 'package:lockin_study_before_scroll/features/statistics/presentation/achievements_screen.dart';
 import 'package:lockin_study_before_scroll/features/statistics/presentation/missing_quiz_screen.dart';
 import 'package:lockin_study_before_scroll/features/statistics/presentation/review_notes_screen.dart';
@@ -65,6 +66,7 @@ void main() {
         },
       }),
     });
+    AnnualFocusStreakService.resetForTesting();
 
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
@@ -210,7 +212,26 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, null);
     SharedPreferences.setMockInitialValues({});
+    AnnualFocusStreakService.resetForTesting();
   });
+
+  testWidgets(
+    'Annual Focus streak reads the persisted app-open streak value',
+    (tester) async {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt('annual_focus_streak_v1', 42);
+      await prefs.setInt(
+        'annual_focus_last_increment_at_ms_v1',
+        DateTime.utc(2026, 3, 28, 8).millisecondsSinceEpoch,
+      );
+      AnnualFocusStreakService.resetForTesting();
+
+      await pumpStatisticsScreen(tester);
+
+      expect(find.text('Annual Focus'), findsOneWidget);
+      expect(find.text('42'), findsOneWidget);
+    },
+  );
 
   testWidgets(
     'Practice again opens Missing Quiz and guided quiz action is removed',
@@ -229,6 +250,7 @@ void main() {
 
       expect(find.text('Practice again'), findsOneWidget);
       expect(find.text('Review notes'), findsOneWidget);
+      expect(find.widgetWithText(TextButton, 'More'), findsNothing);
       expect(find.text('Take a guided quiz'), findsNothing);
 
       await tester.tap(find.text('Practice again'));
@@ -308,6 +330,7 @@ void main() {
 
     expect(find.text('Practice again'), findsOneWidget);
     expect(find.text('Review notes'), findsOneWidget);
+    expect(find.widgetWithText(TextButton, 'More'), findsNothing);
 
     await tester.tap(find.text('Review notes'));
     await tester.pumpAndSettle();
@@ -457,41 +480,46 @@ void main() {
       );
       expect(unreadBadgeAfterNewUnlock, findsOneWidget);
       expect(
-        find.descendant(of: unreadBadgeAfterNewUnlock, matching: find.text('1')),
+        find.descendant(
+          of: unreadBadgeAfterNewUnlock,
+          matching: find.text('1'),
+        ),
         findsOneWidget,
       );
     },
   );
 
-  testWidgets('Statistics stays overflow-free on compact portrait and landscape',
-      (tester) async {
-    tester.view.physicalSize = const Size(320, 640);
-    tester.view.devicePixelRatio = 1.0;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
+  testWidgets(
+    'Statistics stays overflow-free on compact portrait and landscape',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
 
-    await pumpStatisticsScreen(tester);
-    await expectNoOverflow(tester);
+      await pumpStatisticsScreen(tester);
+      await expectNoOverflow(tester);
 
-    await tester.scrollUntilVisible(
-      find.text('communication'),
-      300,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.longPress(find.text('communication'));
-    await tester.pumpAndSettle();
-    await expectNoOverflow(tester);
+      await tester.scrollUntilVisible(
+        find.text('communication'),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.longPress(find.text('communication'));
+      await tester.pumpAndSettle();
+      await expectNoOverflow(tester);
 
-    await tester.tap(find.text('Practice again'));
-    await tester.pumpAndSettle();
-    await expectNoOverflow(tester);
+      await tester.tap(find.text('Practice again'));
+      await tester.pumpAndSettle();
+      await expectNoOverflow(tester);
 
-    await tester.pageBack();
-    await tester.pumpAndSettle();
+      await tester.pageBack();
+      await tester.pumpAndSettle();
 
-    tester.view.physicalSize = const Size(640, 320);
-    await tester.pump();
-    await tester.pumpAndSettle();
-    await expectNoOverflow(tester);
-  });
+      tester.view.physicalSize = const Size(640, 320);
+      await tester.pump();
+      await tester.pumpAndSettle();
+      await expectNoOverflow(tester);
+    },
+  );
 }

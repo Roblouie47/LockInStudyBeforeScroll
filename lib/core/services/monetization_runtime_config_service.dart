@@ -5,6 +5,16 @@ import 'package:flutter/foundation.dart';
 import 'native_channel_service.dart';
 
 class MonetizationRuntimeConfig {
+  static const String googleTestAdmobAppId =
+      'ca-app-pub-3940256099942544~3347511713';
+  static const String googleTestBannerAdUnitId =
+      'ca-app-pub-3940256099942544/6300978111';
+  static const String googleTestRewardedAdUnitId =
+      'ca-app-pub-3940256099942544/5224354917';
+  static const String googleTestAppOpenAdUnitId =
+      'ca-app-pub-3940256099942544/9257395921';
+  static const String _googleTestPublisherId = 'ca-app-pub-3940256099942544';
+
   const MonetizationRuntimeConfig({
     required this.admobAndroidAppId,
     required this.bannerAdUnitId,
@@ -16,49 +26,66 @@ class MonetizationRuntimeConfig {
     required this.playIntegrityCloudProjectNumber,
     required this.expectedReleaseSigningCertSha256,
     this.billingBackendTlsPins = '',
+    this.appVersionCode = 0,
   });
 
   factory MonetizationRuntimeConfig.defaults() {
-    return const MonetizationRuntimeConfig(
-      admobAndroidAppId: String.fromEnvironment(
+    const useReleaseDefaults = bool.fromEnvironment('dart.vm.product');
+    const defaultAdmobAppId = useReleaseDefaults ? '' : googleTestAdmobAppId;
+    const defaultBannerAdUnitId = useReleaseDefaults
+        ? ''
+        : googleTestBannerAdUnitId;
+    const defaultRewardedAdUnitId = useReleaseDefaults
+        ? ''
+        : googleTestRewardedAdUnitId;
+    const defaultAppOpenAdUnitId = useReleaseDefaults
+        ? ''
+        : googleTestAppOpenAdUnitId;
+
+    return MonetizationRuntimeConfig(
+      admobAndroidAppId: const String.fromEnvironment(
         'ADMOB_ANDROID_APP_ID',
-        defaultValue: 'ca-app-pub-3940256099942544~3347511713',
+        defaultValue: defaultAdmobAppId,
       ),
-      bannerAdUnitId: String.fromEnvironment(
+      bannerAdUnitId: const String.fromEnvironment(
         'ADMOB_ANDROID_BANNER_AD_UNIT_ID',
-        defaultValue: 'ca-app-pub-3940256099942544/6300978111',
+        defaultValue: defaultBannerAdUnitId,
       ),
-      rewardedAdUnitId: String.fromEnvironment(
+      rewardedAdUnitId: const String.fromEnvironment(
         'ADMOB_ANDROID_REWARDED_AD_UNIT_ID',
-        defaultValue: 'ca-app-pub-3940256099942544/5224354917',
+        defaultValue: defaultRewardedAdUnitId,
       ),
-      appOpenAdUnitId: String.fromEnvironment(
+      appOpenAdUnitId: const String.fromEnvironment(
         'ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID',
-        defaultValue: 'ca-app-pub-3940256099942544/9257395921',
+        defaultValue: defaultAppOpenAdUnitId,
       ),
-      removeAdsProductId: String.fromEnvironment(
+      removeAdsProductId: const String.fromEnvironment(
         'REMOVE_ADS_PRODUCT_ID',
         defaultValue: 'remove_ads_99_php',
       ),
-      billingBackendBaseUrl: String.fromEnvironment(
+      billingBackendBaseUrl: const String.fromEnvironment(
         'BILLING_BACKEND_BASE_URL',
         defaultValue: '',
       ),
-      billingBackendSigningPublicKeyB64: String.fromEnvironment(
+      billingBackendSigningPublicKeyB64: const String.fromEnvironment(
         'BILLING_BACKEND_SIGNING_PUBLIC_KEY_B64',
         defaultValue: '',
       ),
-      billingBackendTlsPins: String.fromEnvironment(
+      billingBackendTlsPins: const String.fromEnvironment(
         'BILLING_BACKEND_TLS_PINS',
         defaultValue: '',
       ),
-      playIntegrityCloudProjectNumber: int.fromEnvironment(
+      playIntegrityCloudProjectNumber: const int.fromEnvironment(
         'PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER',
         defaultValue: 0,
       ),
-      expectedReleaseSigningCertSha256: String.fromEnvironment(
+      expectedReleaseSigningCertSha256: const String.fromEnvironment(
         'EXPECTED_RELEASE_SIGNING_CERT_SHA256',
         defaultValue: '',
+      ),
+      appVersionCode: const int.fromEnvironment(
+        'APP_VERSION_CODE',
+        defaultValue: 0,
       ),
     );
   }
@@ -73,6 +100,47 @@ class MonetizationRuntimeConfig {
   final String billingBackendTlsPins;
   final int playIntegrityCloudProjectNumber;
   final String expectedReleaseSigningCertSha256;
+  final int appVersionCode;
+
+  static bool isGoogleSampleAdmobAppId(String value) {
+    final normalized = value.trim();
+    return normalized == googleTestAdmobAppId ||
+        normalized.startsWith('$_googleTestPublisherId~');
+  }
+
+  static bool isGoogleSampleAdUnitId(String value) {
+    final normalized = value.trim();
+    return normalized == googleTestBannerAdUnitId ||
+        normalized == googleTestRewardedAdUnitId ||
+        normalized == googleTestAppOpenAdUnitId ||
+        normalized.startsWith('$_googleTestPublisherId/');
+  }
+
+  static String classifyAdUnitId(String value) {
+    final normalized = value.trim();
+    if (normalized.isEmpty) {
+      return 'missing';
+    }
+    return isGoogleSampleAdUnitId(normalized) ? 'google_test' : 'live';
+  }
+
+  bool get usesAnyLiveAdConfiguration {
+    final configuredValues = <String>[
+      admobAndroidAppId.trim(),
+      bannerAdUnitId.trim(),
+      rewardedAdUnitId.trim(),
+      appOpenAdUnitId.trim(),
+    ];
+    return configuredValues.any((value) {
+      if (value.isEmpty) {
+        return false;
+      }
+      if (value.contains('~')) {
+        return !isGoogleSampleAdmobAppId(value);
+      }
+      return !isGoogleSampleAdUnitId(value);
+    });
+  }
 
   MonetizationRuntimeConfig copyWith({
     String? admobAndroidAppId,
@@ -85,6 +153,7 @@ class MonetizationRuntimeConfig {
     String? billingBackendTlsPins,
     int? playIntegrityCloudProjectNumber,
     String? expectedReleaseSigningCertSha256,
+    int? appVersionCode,
   }) {
     return MonetizationRuntimeConfig(
       admobAndroidAppId: admobAndroidAppId ?? this.admobAndroidAppId,
@@ -105,6 +174,7 @@ class MonetizationRuntimeConfig {
       expectedReleaseSigningCertSha256:
           expectedReleaseSigningCertSha256 ??
           this.expectedReleaseSigningCertSha256,
+      appVersionCode: appVersionCode ?? this.appVersionCode,
     );
   }
 
@@ -166,6 +236,7 @@ class MonetizationRuntimeConfig {
         'expectedReleaseSigningCertSha256',
         fallback.expectedReleaseSigningCertSha256,
       ),
+      appVersionCode: readInt('appVersionCode', fallback.appVersionCode),
     );
   }
 }
