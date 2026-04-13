@@ -274,8 +274,8 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
       unawaited(
         _syncBillingOwnership(
           reason: 'app_foreground',
-          forceOwnershipQuery: true,
-          forceEntitlementRefresh: true,
+          forceOwnershipQuery: false,
+          forceEntitlementRefresh: false,
         ),
       );
       _startLockRequestPolling();

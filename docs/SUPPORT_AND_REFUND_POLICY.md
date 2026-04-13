@@ -3,7 +3,7 @@
 Effective date: 2026-03-15
 
 ## Support contact
-- Email: support@lockinapp.dev
+- Email: roblouie670@gmail.com
 - Response target: within 24 hours on weekdays
 
 ## Support scope

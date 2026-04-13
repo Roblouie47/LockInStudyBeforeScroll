@@ -528,7 +528,7 @@ class QuizActionAdService {
     final normalizedRequiredCompletions = requiredCompletions < 1
         ? 1
         : requiredCompletions;
-    final hasPremium = await _hasEntitlementAccess(forceRefresh: true);
+    final hasPremium = await _hasEntitlementAccess(forceRefresh: false);
     if (hasPremium) {
       return QuizAdGateResult(
         granted: true,

@@ -85,7 +85,7 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
           forceEntitlementRefresh: true,
         );
       }
-      final snapshot = await BillingService.getSnapshot(refreshIfStale: true);
+      final snapshot = await BillingService.getSnapshot(refreshIfStale: false);
       if (!mounted) {
         return;
       }
@@ -94,7 +94,7 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
       if (!mounted) {
         return;
       }
-      setState(() => _billingSnapshot = null);
+      setState(() => _billingSnapshot = BillingService.currentSnapshot);
     }
   }
 

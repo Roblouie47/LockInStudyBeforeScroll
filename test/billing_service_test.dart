@@ -490,6 +490,47 @@ void main() {
   );
 
   test(
+    'only inferred official Play-source posture can retain verified proof while awaiting live validation',
+    () {
+      final inferredPlayAllowed =
+          BillingService.debugCanRetainVerifiedEntitlementDuringLiveValidationForTesting(
+            <String, dynamic>{
+              'packageSourceIsStore': true,
+              'packageSourceName': 'store',
+              'signingCertSha256': <String>[expectedReleaseSigningDigest],
+            },
+            releaseMode: true,
+            expectedSigningDigest: expectedReleaseSigningDigest,
+          );
+      final rootedDeviceAllowed =
+          BillingService.debugCanRetainVerifiedEntitlementDuringLiveValidationForTesting(
+            <String, dynamic>{
+              'packageSourceIsStore': true,
+              'packageSourceName': 'store',
+              'signingCertSha256': <String>[expectedReleaseSigningDigest],
+              'rootLikely': true,
+            },
+            releaseMode: true,
+            expectedSigningDigest: expectedReleaseSigningDigest,
+          );
+      final signatureMismatchAllowed =
+          BillingService.debugCanRetainVerifiedEntitlementDuringLiveValidationForTesting(
+            <String, dynamic>{
+              'installerPackage': 'com.android.vending',
+              'storeInstallerTrusted': true,
+              'signingCertSha256': <String>[mismatchedReleaseSigningDigest],
+            },
+            releaseMode: true,
+            expectedSigningDigest: expectedReleaseSigningDigest,
+          );
+
+      expect(inferredPlayAllowed, isTrue);
+      expect(rootedDeviceAllowed, isFalse);
+      expect(signatureMismatchAllowed, isFalse);
+    },
+  );
+
+  test(
     'blocked secure-entitlement posture is not reused after a trusted Play reinstall',
     () async {
       var blocked = true;
@@ -1280,6 +1321,304 @@ void main() {
   );
 
   test(
+    'successful purchase update retries transient verification and activates remove ads',
+    () async {
+      var backendCalls = 0;
+
+      BillingService.debugSetOnlineOverride(() async => true);
+      BillingService.debugSetStoreAvailabilityOverride(() async => true);
+      BillingService.debugSetSecurityPostureOverride(({
+        required bool forceRefresh,
+      }) async {
+        return trustedPlayTrackPosture();
+      });
+      BillingService.debugSetSignedProofVerificationOverride(
+        ({required String payloadB64, required String signatureB64}) async =>
+            true,
+      );
+      BillingService.debugSetProofClaimValidationOverride(({
+        required String payloadB64,
+        required DateTime now,
+      }) {
+        return <String, Object?>{
+          'trusted': true,
+          'jti': 'proof-jti-purchase-retry-1',
+          'purchaseTokenHash': fakePurchaseTokenHash,
+          'accountBindingHash': 'acct-binding-purchase-retry-1',
+          'deviceBindingHash': 'device-binding-purchase-retry-1',
+          'issuedAtMs': now.millisecondsSinceEpoch,
+          'expiresAtMs': now
+              .add(const Duration(hours: 1))
+              .millisecondsSinceEpoch,
+          'verifiedAtMs': now.millisecondsSinceEpoch,
+        };
+      });
+      BillingService.debugSetBackendVerificationOverride(({
+        required String purchaseToken,
+        required String? orderId,
+        required String reason,
+        required String? purchaseTimeMs,
+        required Map<String, Object?> securityPosture,
+      }) async {
+        backendCalls += 1;
+        if (backendCalls == 1) {
+          return <String, dynamic>{
+            'success': false,
+            'message':
+                'Could not reach billing verification service. Please try again.',
+            'definitiveFailure': false,
+          };
+        }
+        final now = DateTime.now();
+        return <String, dynamic>{
+          'success': true,
+          'message': 'verified',
+          'proofPayloadB64': 'payload',
+          'proofSignatureB64': 'signature',
+          'proofClaims': <String, Object?>{
+            'trusted': true,
+            'jti': 'proof-jti-purchase-retry-1',
+            'purchaseTokenHash': fakePurchaseTokenHash,
+            'accountBindingHash': 'acct-binding-purchase-retry-1',
+            'deviceBindingHash': 'device-binding-purchase-retry-1',
+            'issuedAtMs': now.millisecondsSinceEpoch,
+            'expiresAtMs': now
+                .add(const Duration(hours: 1))
+                .millisecondsSinceEpoch,
+            'verifiedAtMs': now.millisecondsSinceEpoch,
+          },
+        };
+      });
+
+      final purchaseFuture =
+          BillingService.debugBeginPurchaseTrackingForTesting();
+      await BillingService.debugHandlePurchaseUpdatesForTesting(
+        <PurchaseDetails>[
+          storePurchase(
+            token: 'purchase-retry-token',
+            orderId: 'GPA.purchase-retry-order',
+          ),
+        ],
+      );
+      final result = await purchaseFuture;
+
+      expect(result.success, isTrue);
+      expect(result.snapshot.adFreeActive, isTrue);
+      expect(result.message, contains('now active'));
+      expect(backendCalls, equals(2));
+      expect(BillingService.currentSnapshot?.adFreeActive, isTrue);
+    },
+  );
+
+  test(
+    'successful purchase update clears stale local verification backoff before activation',
+    () async {
+      await BillingService.debugSeedLocalVerificationBackoffForTesting(
+        attemptsInWindow: 9,
+        backoff: const Duration(minutes: 2),
+      );
+
+      BillingService.debugSetOnlineOverride(() async => true);
+      BillingService.debugSetStoreAvailabilityOverride(() async => true);
+      BillingService.debugSetSecurityPostureOverride(({
+        required bool forceRefresh,
+      }) async {
+        return trustedPlayTrackPosture();
+      });
+      BillingService.debugSetSignedProofVerificationOverride(
+        ({required String payloadB64, required String signatureB64}) async =>
+            true,
+      );
+      BillingService.debugSetProofClaimValidationOverride(({
+        required String payloadB64,
+        required DateTime now,
+      }) {
+        return <String, Object?>{
+          'trusted': true,
+          'jti': 'proof-jti-purchase-throttle-reset-1',
+          'purchaseTokenHash': fakePurchaseTokenHash,
+          'accountBindingHash': 'acct-binding-purchase-throttle-reset-1',
+          'deviceBindingHash': 'device-binding-purchase-throttle-reset-1',
+          'issuedAtMs': now.millisecondsSinceEpoch,
+          'expiresAtMs': now
+              .add(const Duration(hours: 1))
+              .millisecondsSinceEpoch,
+          'verifiedAtMs': now.millisecondsSinceEpoch,
+        };
+      });
+      BillingService.debugSetBackendVerificationOverride(({
+        required String purchaseToken,
+        required String? orderId,
+        required String reason,
+        required String? purchaseTimeMs,
+        required Map<String, Object?> securityPosture,
+      }) async {
+        final now = DateTime.now();
+        return <String, dynamic>{
+          'success': true,
+          'message': 'verified',
+          'proofPayloadB64': 'payload',
+          'proofSignatureB64': 'signature',
+          'proofClaims': <String, Object?>{
+            'trusted': true,
+            'jti': 'proof-jti-purchase-throttle-reset-1',
+            'purchaseTokenHash': fakePurchaseTokenHash,
+            'accountBindingHash': 'acct-binding-purchase-throttle-reset-1',
+            'deviceBindingHash': 'device-binding-purchase-throttle-reset-1',
+            'issuedAtMs': now.millisecondsSinceEpoch,
+            'expiresAtMs': now
+                .add(const Duration(hours: 1))
+                .millisecondsSinceEpoch,
+            'verifiedAtMs': now.millisecondsSinceEpoch,
+          },
+        };
+      });
+
+      final purchaseFuture =
+          BillingService.debugBeginPurchaseTrackingForTesting();
+      await BillingService.debugHandlePurchaseUpdatesForTesting(
+        <PurchaseDetails>[
+          storePurchase(
+            token: 'purchase-throttle-reset-token',
+            orderId: 'GPA.purchase-throttle-reset',
+          ),
+        ],
+      );
+      final result = await purchaseFuture;
+      final throttleState =
+          await BillingService.debugReadVerificationThrottleStateForTesting();
+
+      expect(result.success, isTrue);
+      expect(result.snapshot.adFreeActive, isTrue);
+      expect(throttleState['attemptCount'], equals(0));
+      expect(throttleState['backoffUntilMs'], equals(0));
+    },
+  );
+
+  test(
+    'manual restore retries transient verification without surfacing attempt-limit errors',
+    () async {
+      var backendCalls = 0;
+
+      BillingService.debugSetOnlineOverride(() async => true);
+      BillingService.debugSetStoreAvailabilityOverride(() async => true);
+      BillingService.debugSetSecurityPostureOverride(({
+        required bool forceRefresh,
+      }) async {
+        return trustedPlayTrackPosture();
+      });
+      BillingService.debugSetSignedProofVerificationOverride(
+        ({required String payloadB64, required String signatureB64}) async =>
+            true,
+      );
+      BillingService.debugSetProofClaimValidationOverride(({
+        required String payloadB64,
+        required DateTime now,
+      }) {
+        return <String, Object?>{
+          'trusted': true,
+          'jti': 'proof-jti-restore-retry-1',
+          'purchaseTokenHash': fakePurchaseTokenHash,
+          'accountBindingHash': 'acct-binding-restore-retry-1',
+          'deviceBindingHash': 'device-binding-restore-retry-1',
+          'issuedAtMs': now.millisecondsSinceEpoch,
+          'expiresAtMs': now
+              .add(const Duration(hours: 1))
+              .millisecondsSinceEpoch,
+          'verifiedAtMs': now.millisecondsSinceEpoch,
+        };
+      });
+      BillingService.debugSetRestorePurchasesOverride(() async {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('billing_last_purchase_token', 'restore-retry');
+        throw Exception('force_direct_restore_verification');
+      });
+      BillingService.debugSetBackendVerificationOverride(({
+        required String purchaseToken,
+        required String? orderId,
+        required String reason,
+        required String? purchaseTimeMs,
+        required Map<String, Object?> securityPosture,
+      }) async {
+        backendCalls += 1;
+        if (backendCalls == 1) {
+          return <String, dynamic>{
+            'success': false,
+            'message':
+                'Secure connection validation failed. Please switch to a trusted network and try again.',
+            'definitiveFailure': false,
+          };
+        }
+        final now = DateTime.now();
+        return <String, dynamic>{
+          'success': true,
+          'message': 'verified',
+          'proofPayloadB64': 'payload',
+          'proofSignatureB64': 'signature',
+          'proofClaims': <String, Object?>{
+            'trusted': true,
+            'jti': 'proof-jti-restore-retry-1',
+            'purchaseTokenHash': fakePurchaseTokenHash,
+            'accountBindingHash': 'acct-binding-restore-retry-1',
+            'deviceBindingHash': 'device-binding-restore-retry-1',
+            'issuedAtMs': now.millisecondsSinceEpoch,
+            'expiresAtMs': now
+                .add(const Duration(hours: 1))
+                .millisecondsSinceEpoch,
+            'verifiedAtMs': now.millisecondsSinceEpoch,
+          },
+        };
+      });
+
+      final result = await BillingService.restorePurchase();
+
+      expect(result.success, isTrue);
+      expect(result.snapshot.adFreeActive, isTrue);
+      expect(result.message, contains('Restore completed'));
+      expect(
+        result.message,
+        isNot(contains('Too many verification attempts detected')),
+      );
+      expect(backendCalls, equals(2));
+    },
+  );
+
+  test(
+    'manual restore can be retried immediately without a false client cooldown',
+    () async {
+      var restoreCalls = 0;
+
+      BillingService.debugSetOnlineOverride(() async => true);
+      BillingService.debugSetStoreAvailabilityOverride(() async => true);
+      BillingService.debugSetSecurityPostureOverride(({
+        required bool forceRefresh,
+      }) async {
+        return trustedPlayTrackPosture();
+      });
+      BillingService.debugSetRestorePurchasesOverride(() async {
+        restoreCalls += 1;
+      });
+      BillingService.debugSetQueryPastPurchasesOverride(() async {
+        return queryOwnedPurchasesResponse();
+      });
+
+      final firstResult = await BillingService.restorePurchase();
+      final secondResult = await BillingService.restorePurchase();
+      final throttleState =
+          await BillingService.debugReadVerificationThrottleStateForTesting();
+
+      expect(firstResult.success, isFalse);
+      expect(secondResult.success, isFalse);
+      expect(
+        secondResult.message,
+        isNot(contains('Please wait a moment before trying restore again')),
+      );
+      expect(restoreCalls, equals(2));
+      expect(throttleState['lastRestoreAttemptAtMs'], equals(0));
+    },
+  );
+
+  test(
     'live Play ownership sync clears stale entitlement after account switch',
     () async {
       SharedPreferences.setMockInitialValues(<String, Object>{
@@ -1461,6 +1800,188 @@ void main() {
       expect(result.snapshot.verifiedPurchase, isFalse);
       expect(result.message, contains('current Google Play account'));
       expect(result.message, isNot(contains('trusted network')));
+    },
+  );
+
+  test(
+    'cached ad entitlement access does not repeat live verification for trusted Play track recovery state',
+    () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'billing_last_purchase_token': 'cached-live-token',
+      });
+
+      var backendCalls = 0;
+
+      BillingService.debugSetOnlineOverride(() async => true);
+      BillingService.debugSetStoreAvailabilityOverride(() async => true);
+      BillingService.debugSetSecurityPostureOverride(({
+        required bool forceRefresh,
+      }) async {
+        return <String, dynamic>{
+          'packageSourceIsStore': true,
+          'packageSourceName': 'store',
+          'signingCertSha256': <String>[expectedReleaseSigningDigest],
+        };
+      });
+      BillingService.debugSetSignedProofVerificationOverride(
+        ({required String payloadB64, required String signatureB64}) async =>
+            true,
+      );
+      BillingService.debugSetProofClaimValidationOverride(({
+        required String payloadB64,
+        required DateTime now,
+      }) {
+        return <String, Object?>{
+          'trusted': true,
+          'jti': 'proof-jti-live-cache-1',
+          'purchaseTokenHash': fakePurchaseTokenHash,
+          'accountBindingHash': 'acct-binding-live-cache-1',
+          'deviceBindingHash': 'device-binding-live-cache-1',
+          'issuedAtMs': now.millisecondsSinceEpoch,
+          'expiresAtMs': now
+              .add(const Duration(hours: 1))
+              .millisecondsSinceEpoch,
+          'verifiedAtMs': now.millisecondsSinceEpoch,
+        };
+      });
+      BillingService.debugSetBackendVerificationOverride(({
+        required String purchaseToken,
+        required String? orderId,
+        required String reason,
+        required String? purchaseTimeMs,
+        required Map<String, Object?> securityPosture,
+      }) async {
+        backendCalls += 1;
+        final now = DateTime.now();
+        return <String, dynamic>{
+          'success': true,
+          'message': 'verified',
+          'proofPayloadB64': 'payload',
+          'proofSignatureB64': 'signature',
+          'proofClaims': <String, Object?>{
+            'trusted': true,
+            'jti': 'proof-jti-live-cache-1',
+            'purchaseTokenHash': fakePurchaseTokenHash,
+            'accountBindingHash': 'acct-binding-live-cache-1',
+            'deviceBindingHash': 'device-binding-live-cache-1',
+            'issuedAtMs': now.millisecondsSinceEpoch,
+            'expiresAtMs': now
+                .add(const Duration(hours: 1))
+                .millisecondsSinceEpoch,
+            'verifiedAtMs': now.millisecondsSinceEpoch,
+          },
+        };
+      });
+
+      final verified = await BillingService.verifyEntitlement(
+        reason: 'test_live_cache_prime',
+        forceStoreCheck: true,
+        attemptOwnershipSyncIfMissingToken: false,
+      );
+      final firstAccess = await BillingService.hasEntitlementAccess(
+        forceRefresh: false,
+      );
+      final secondAccess = await BillingService.hasEntitlementAccess(
+        forceRefresh: false,
+      );
+
+      expect(verified.success, isTrue);
+      expect(firstAccess, isTrue);
+      expect(secondAccess, isTrue);
+      expect(backendCalls, equals(1));
+    },
+  );
+
+  test(
+    'passive entitlement access does not reverify stale verified ownership',
+    () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'billing_last_purchase_token': 'stale-owner-token',
+      });
+
+      var backendCalls = 0;
+
+      BillingService.debugSetOnlineOverride(() async => true);
+      BillingService.debugSetStoreAvailabilityOverride(() async => true);
+      BillingService.debugSetSecurityPostureOverride(({
+        required bool forceRefresh,
+      }) async {
+        return trustedPlayTrackPosture();
+      });
+      BillingService.debugSetSignedProofVerificationOverride(
+        ({required String payloadB64, required String signatureB64}) async =>
+            true,
+      );
+      BillingService.debugSetProofClaimValidationOverride(({
+        required String payloadB64,
+        required DateTime now,
+      }) {
+        return <String, Object?>{
+          'trusted': true,
+          'jti': 'proof-jti-stale-passive-1',
+          'purchaseTokenHash': fakePurchaseTokenHash,
+          'accountBindingHash': 'acct-binding-stale-passive-1',
+          'deviceBindingHash': 'device-binding-stale-passive-1',
+          'issuedAtMs': now.millisecondsSinceEpoch,
+          'expiresAtMs': now
+              .add(const Duration(hours: 1))
+              .millisecondsSinceEpoch,
+          'verifiedAtMs': now.millisecondsSinceEpoch,
+        };
+      });
+      BillingService.debugSetBackendVerificationOverride(({
+        required String purchaseToken,
+        required String? orderId,
+        required String reason,
+        required String? purchaseTimeMs,
+        required Map<String, Object?> securityPosture,
+      }) async {
+        backendCalls += 1;
+        final now = DateTime.now();
+        return <String, dynamic>{
+          'success': true,
+          'message': 'verified',
+          'proofPayloadB64': 'payload',
+          'proofSignatureB64': 'signature',
+          'proofClaims': <String, Object?>{
+            'trusted': true,
+            'jti': 'proof-jti-stale-passive-1',
+            'purchaseTokenHash': fakePurchaseTokenHash,
+            'accountBindingHash': 'acct-binding-stale-passive-1',
+            'deviceBindingHash': 'device-binding-stale-passive-1',
+            'issuedAtMs': now.millisecondsSinceEpoch,
+            'expiresAtMs': now
+                .add(const Duration(hours: 1))
+                .millisecondsSinceEpoch,
+            'verifiedAtMs': now.millisecondsSinceEpoch,
+          },
+        };
+      });
+
+      final verified = await BillingService.verifyEntitlement(
+        reason: 'test_stale_passive_prime',
+        forceStoreCheck: true,
+        attemptOwnershipSyncIfMissingToken: false,
+      );
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(
+        'billing_last_verified_at_ms',
+        DateTime.now()
+            .subtract(const Duration(hours: 7))
+            .millisecondsSinceEpoch,
+      );
+
+      final firstAccess = await BillingService.hasEntitlementAccess(
+        forceRefresh: false,
+      );
+      final secondAccess = await BillingService.hasEntitlementAccess(
+        forceRefresh: false,
+      );
+
+      expect(verified.success, isTrue);
+      expect(firstAccess, isTrue);
+      expect(secondAccess, isTrue);
+      expect(backendCalls, equals(1));
     },
   );
 
@@ -1717,6 +2238,53 @@ void main() {
       expect(queryCalls, greaterThanOrEqualTo(2));
       expect(backendCalls, equals(1));
       expect(BillingService.currentSnapshot?.adFreeActive, isTrue);
+    },
+  );
+
+  test(
+    'manual restore ignores pending one-time purchases until Google Play reports ownership',
+    () async {
+      var queryCalls = 0;
+      var backendCalls = 0;
+
+      BillingService.debugSetOnlineOverride(() async => true);
+      BillingService.debugSetStoreAvailabilityOverride(() async => true);
+      BillingService.debugSetSecurityPostureOverride(({
+        required bool forceRefresh,
+      }) async {
+        return trustedPlayTrackPosture();
+      });
+      BillingService.debugSetRestorePurchasesOverride(() async {});
+      BillingService.debugSetQueryPastPurchasesOverride(() async {
+        queryCalls += 1;
+        return queryOwnedPurchasesResponse(
+          purchases: <GooglePlayPurchaseDetails>[
+            storePurchase(
+              token: 'pending-remove-ads-token',
+              status: PurchaseStatus.pending,
+            ),
+          ],
+        );
+      });
+      BillingService.debugSetBackendVerificationOverride(({
+        required String purchaseToken,
+        required String? orderId,
+        required String reason,
+        required String? purchaseTimeMs,
+        required Map<String, Object?> securityPosture,
+      }) async {
+        backendCalls += 1;
+        return <String, dynamic>{'success': false, 'message': 'unexpected'};
+      });
+
+      final result = await BillingService.restorePurchase();
+
+      expect(result.success, isFalse);
+      expect(result.snapshot.adFreeActive, isFalse);
+      expect(result.message, contains('No Remove Ads purchase was found'));
+      expect(queryCalls, equals(2));
+      expect(backendCalls, equals(0));
+      expect(BillingService.currentSnapshot?.adFreeActive ?? false, isFalse);
     },
   );
 

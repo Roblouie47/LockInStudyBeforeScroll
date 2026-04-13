@@ -231,7 +231,6 @@ class BillingService {
   static const Duration _verificationFreshFor = Duration(hours: 6);
   static const Duration _offlineGraceWindow = Duration(days: 7);
   static const Duration _storeAvailabilityFreshFor = Duration(minutes: 20);
-  static const Duration _restoreCooldown = Duration(seconds: 25);
   static const Duration _autoOwnershipSyncCooldown = Duration(minutes: 2);
   static const Duration _autoOwnershipSyncMissingTokenRetryCooldown = Duration(
     seconds: 20,
@@ -244,6 +243,12 @@ class BillingService {
   static const Duration _maxProofTtl = Duration(hours: 6);
   static const Duration _verificationAttemptWindow = Duration(minutes: 3);
   static const Duration _verificationBackoff = Duration(minutes: 2);
+  static const Duration _transientVerificationRetryBaseDelay = Duration(
+    milliseconds: 400,
+  );
+  static const Duration _maxTransientVerificationRetryDelay = Duration(
+    seconds: 3,
+  );
   static const Duration _maxServerRateLimitBackoff = Duration(minutes: 30);
   static const Duration _verificationSessionIdempotencyBucket = Duration(
     minutes: 2,
@@ -253,12 +258,17 @@ class BillingService {
   static const Duration _maxStoredPurchaseTokenAge = Duration(days: 30);
   static const int _maxVerificationAttemptsPerWindow = 8;
   static const int _maxRevocationEntries = 128;
+  static const int _maxTransientVerificationRetries = 3;
 
   static bool _initialized = false;
-  static bool _initializing = false;
+  static Future<void>? _initializationFuture;
   static bool _processingPurchaseUpdate = false;
   static bool _syncingProofState = false;
   static Future<_OwnedPurchaseSyncResult>? _ownershipSyncInProgress;
+  static Future<void>? _restoreQueryInProgress;
+  static final Map<String, Future<_BackendVerificationResult>>
+  _backendVerificationInFlightByToken =
+      <String, Future<_BackendVerificationResult>>{};
   static final List<PurchaseDetails> _deferredPurchaseUpdates =
       <PurchaseDetails>[];
   static bool? _debugAndroidPlatformOverride;
@@ -367,10 +377,28 @@ class BillingService {
   }
 
   static Future<void> initialize() async {
-    if (_initialized || _initializing) {
+    if (_initialized) {
       return;
     }
 
+    final initialization = _initializationFuture;
+    if (initialization != null) {
+      await initialization;
+      return;
+    }
+
+    final future = _runInitialization();
+    _initializationFuture = future;
+    try {
+      await future;
+    } finally {
+      if (identical(_initializationFuture, future)) {
+        _initializationFuture = null;
+      }
+    }
+  }
+
+  static Future<void> _runInitialization() async {
     await MonetizationRuntimeConfigService.instance.ensureLoaded();
 
     if (!_isAndroidPlatform) {
@@ -388,7 +416,6 @@ class BillingService {
       return;
     }
 
-    _initializing = true;
     try {
       _purchaseSubscription ??= _inAppPurchase.purchaseStream.listen(
         (purchases) {
@@ -404,9 +431,7 @@ class BillingService {
       await _refreshProductDetails(force: true);
       await verifyEntitlement(reason: 'initialize', forceStoreCheck: false);
       _initialized = true;
-    } finally {
-      _initializing = false;
-    }
+    } finally {}
   }
 
   @visibleForTesting
@@ -532,10 +557,12 @@ class BillingService {
       return;
     }
     _initialized = false;
-    _initializing = false;
+    _initializationFuture = null;
     _processingPurchaseUpdate = false;
     _syncingProofState = false;
     _ownershipSyncInProgress = null;
+    _restoreQueryInProgress = null;
+    _backendVerificationInFlightByToken.clear();
     _purchaseCompleter = null;
     _restoreCompleter = null;
     _deferredPurchaseUpdates.clear();
@@ -618,6 +645,59 @@ class BillingService {
   }
 
   @visibleForTesting
+  static bool debugCanRetainVerifiedEntitlementDuringLiveValidationForTesting(
+    Map<String, dynamic> raw, {
+    required bool releaseMode,
+    String expectedSigningDigest = '',
+  }) {
+    final posture = _BillingSecurityPosture.fromNativeMap(
+      raw,
+      expectedSigningDigest: expectedSigningDigest.trim().toLowerCase(),
+      releaseMode: releaseMode,
+    );
+    return _canRetainVerifiedEntitlementDuringLiveValidation(posture);
+  }
+
+  @visibleForTesting
+  static Future<void> debugSeedLocalVerificationBackoffForTesting({
+    required int attemptsInWindow,
+    required Duration backoff,
+  }) async {
+    if (!_testingOverridesEnabled) {
+      throw StateError(
+        'debugSeedLocalVerificationBackoffForTesting is test-only.',
+      );
+    }
+    final prefs = await SharedPreferences.getInstance();
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    await prefs.setInt(_verificationWindowStartedAtMsKey, nowMs);
+    await prefs.setInt(_verificationAttemptCountKey, attemptsInWindow);
+    await prefs.setInt(
+      _verificationBackoffUntilMsKey,
+      nowMs + backoff.inMilliseconds,
+    );
+  }
+
+  @visibleForTesting
+  static Future<Map<String, int>>
+  debugReadVerificationThrottleStateForTesting() async {
+    if (!_testingOverridesEnabled) {
+      throw StateError(
+        'debugReadVerificationThrottleStateForTesting is test-only.',
+      );
+    }
+    final prefs = await SharedPreferences.getInstance();
+    return <String, int>{
+      'windowStartedAtMs': prefs.getInt(_verificationWindowStartedAtMsKey) ?? 0,
+      'attemptCount': prefs.getInt(_verificationAttemptCountKey) ?? 0,
+      'backoffUntilMs': prefs.getInt(_verificationBackoffUntilMsKey) ?? 0,
+      'serverBackoffUntilMs':
+          prefs.getInt(_verificationServerBackoffUntilMsKey) ?? 0,
+      'lastRestoreAttemptAtMs': prefs.getInt(_lastRestoreAttemptAtMsKey) ?? 0,
+    };
+  }
+
+  @visibleForTesting
   static String debugMapPinnedTransportMessageForTesting(
     String code, {
     required bool duringSessionStart,
@@ -670,6 +750,8 @@ class BillingService {
       prefs: prefs,
       forceRefresh: forceStoreCheck,
     );
+    final canRetainVerifiedEntitlementDuringLiveValidation =
+        _canRetainVerifiedEntitlementDuringLiveValidation(securityPosture);
     final now = DateTime.now();
     final previousCheckMs = prefs.getInt(_lastCheckedAtMsKey) ?? 0;
     await prefs.setInt(_lastCheckedAtMsKey, now.millisecondsSinceEpoch);
@@ -688,10 +770,7 @@ class BillingService {
       );
     }
 
-    final requiresLiveValidation =
-        forceStoreCheck || securityPosture.requiresLiveValidation;
-
-    if (!requiresLiveValidation &&
+    if (!forceStoreCheck &&
         _checkedRecently(lastCheckMs: previousCheckMs, now: now)) {
       final snapshot = await _publishSnapshot(prefs: prefs);
       return EntitlementCheckResult(
@@ -714,7 +793,9 @@ class BillingService {
     if (!online) {
       await prefs.setBool(_storeAvailableKey, false);
       final snapshot = await _publishSnapshot(prefs: prefs);
-      if (securityPosture.requiresLiveValidation) {
+      if (securityPosture.requiresLiveValidation &&
+          !(canRetainVerifiedEntitlementDuringLiveValidation &&
+              snapshot.verifiedPurchase)) {
         await _setVerified(false);
         await _setStatus(BillingStatus.pending);
         final refreshedSnapshot = await _publishSnapshot(prefs: prefs);
@@ -741,7 +822,9 @@ class BillingService {
     await prefs.setBool(_storeAvailableKey, storeAvailable);
     if (!storeAvailable) {
       final snapshot = await _publishSnapshot(prefs: prefs);
-      if (securityPosture.requiresLiveValidation) {
+      if (securityPosture.requiresLiveValidation &&
+          !(canRetainVerifiedEntitlementDuringLiveValidation &&
+              snapshot.verifiedPurchase)) {
         await _setVerified(false);
         await _setStatus(BillingStatus.pending);
         final refreshedSnapshot = await _publishSnapshot(prefs: prefs);
@@ -840,6 +923,15 @@ class BillingService {
       }
     }
 
+    verification = await _retryTransientVerificationWithBackoff(
+      initialResult: verification,
+      purchaseToken: purchaseToken,
+      orderId: prefs.getString(_lastOrderIdKey),
+      reason: reason,
+      purchaseTimeMs: null,
+      securityPosture: securityPosture,
+    );
+
     if (!verification.success) {
       if (verification.definitiveFailure) {
         await _invalidateLocalEntitlement(
@@ -923,7 +1015,7 @@ class BillingService {
   static Future<PurchasePremiumResult> purchaseRemoveAds() async {
     await initialize();
 
-    final current = await getSnapshot(refreshIfStale: true);
+    final current = await getSnapshot(refreshIfStale: false);
     if (current.adFreeActive) {
       return PurchasePremiumResult(
         success: true,
@@ -974,6 +1066,7 @@ class BillingService {
       );
     }
 
+    await _resetLocalVerificationAttemptState();
     await syncOwnedPurchasesOnAppOpen(
       reason: 'pre_purchase_owner_check',
       forceOwnershipQuery: true,
@@ -1021,6 +1114,7 @@ class BillingService {
         reason: _isAlreadyOwnedLaunchFailure(error)
             ? 'purchase_launch_already_owned'
             : 'purchase_launch_exception',
+        resetLocalVerificationAttemptState: true,
       );
       if (recovered.snapshot.adFreeActive) {
         return PurchasePremiumResult(
@@ -1045,6 +1139,7 @@ class BillingService {
       _purchaseCompleter = null;
       final recovered = await _recoverOwnedPurchase(
         reason: 'purchase_launch_not_started',
+        resetLocalVerificationAttemptState: true,
       );
       if (recovered.snapshot.adFreeActive) {
         return PurchasePremiumResult(
@@ -1120,22 +1215,6 @@ class BillingService {
       );
     }
 
-    final now = DateTime.now();
-    final lastRestoreAtMs = prefs.getInt(_lastRestoreAttemptAtMsKey) ?? 0;
-    if (lastRestoreAtMs > 0 &&
-        now.difference(DateTime.fromMillisecondsSinceEpoch(lastRestoreAtMs)) <
-            _restoreCooldown) {
-      final snapshot = await getSnapshot(refreshIfStale: false);
-      return RestorePurchaseResult(
-        success: snapshot.adFreeActive,
-        message: 'Please wait a moment before trying restore again.',
-        attemptCount: 0,
-        snapshot: snapshot,
-      );
-    }
-
-    await prefs.setInt(_lastRestoreAttemptAtMsKey, now.millisecondsSinceEpoch);
-
     _restoreCompleter = Completer<RestorePurchaseResult>();
 
     try {
@@ -1143,12 +1222,17 @@ class BillingService {
     } catch (_) {
       final refreshed = await _recoverOwnedPurchase(
         reason: 'restore_exception',
+        resetLocalVerificationAttemptState: true,
       );
       return _restoreResultFromEntitlementCheck(refreshed);
     }
 
     try {
-      final refreshed = await _recoverOwnedPurchase(reason: 'manual_restore');
+      await _resetLocalVerificationAttemptState(clearRestoreCooldown: true);
+      final refreshed = await _recoverOwnedPurchase(
+        reason: 'manual_restore',
+        resetLocalVerificationAttemptState: false,
+      );
       if (!_restoreCompleter!.isCompleted) {
         _restoreCompleter!.complete(
           _restoreResultFromEntitlementCheck(refreshed),
@@ -1214,13 +1298,16 @@ class BillingService {
 
   static Future<bool> hasEntitlementAccess({bool forceRefresh = false}) async {
     await initialize();
+    if (!forceRefresh) {
+      final snapshot = await getSnapshot(refreshIfStale: false);
+      return snapshot.adFreeActive;
+    }
+
     final refreshed = await verifyEntitlement(
       reason: 'access_check',
-      forceStoreCheck: forceRefresh,
+      forceStoreCheck: true,
     );
-    return refreshed.snapshot.verifiedPurchase &&
-        (refreshed.snapshot.storeAvailable ||
-            refreshed.snapshot.offlineGraceActive);
+    return refreshed.snapshot.adFreeActive;
   }
 
   static Future<bool> hasVerifiedPurchase() async {
@@ -1561,9 +1648,22 @@ class BillingService {
     );
   }
 
-  static Future<void> _triggerStoreRestoreQuery({
-    required String reason,
-  }) async {
+  static Future<void> _triggerStoreRestoreQuery({required String reason}) {
+    final inProgress = _restoreQueryInProgress;
+    if (inProgress != null) {
+      return inProgress;
+    }
+
+    final restoreFuture = _runStoreRestoreQuery(reason: reason);
+    _restoreQueryInProgress = restoreFuture;
+    return restoreFuture.whenComplete(() {
+      if (identical(_restoreQueryInProgress, restoreFuture)) {
+        _restoreQueryInProgress = null;
+      }
+    });
+  }
+
+  static Future<void> _runStoreRestoreQuery({required String reason}) async {
     final override = _testingOverridesEnabled
         ? _debugRestorePurchasesOverride
         : null;
@@ -1663,7 +1763,11 @@ class BillingService {
 
   static Future<EntitlementCheckResult> _recoverOwnedPurchase({
     required String reason,
+    bool resetLocalVerificationAttemptState = false,
   }) async {
+    if (resetLocalVerificationAttemptState) {
+      await _resetLocalVerificationAttemptState(clearRestoreCooldown: true);
+    }
     return verifyEntitlement(
       reason: reason,
       forceStoreCheck: true,
@@ -1703,6 +1807,9 @@ class BillingService {
 
         if (status == PurchaseStatus.error) {
           if (_isAlreadyOwnedPurchaseError(purchase)) {
+            await _resetLocalVerificationAttemptState(
+              clearRestoreCooldown: true,
+            );
             final recovered = await _recoverOwnedPurchase(
               reason: 'purchase_already_owned',
             );
@@ -1768,6 +1875,7 @@ class BillingService {
 
         if (status == PurchaseStatus.purchased ||
             status == PurchaseStatus.restored) {
+          await _resetLocalVerificationAttemptState(clearRestoreCooldown: true);
           final prefs = await SharedPreferences.getInstance();
           final securityPosture = await _loadSecurityPosture(
             prefs: prefs,
@@ -1810,11 +1918,20 @@ class BillingService {
             purchaseTimeMs: purchase.transactionDate,
             securityPosture: securityPosture,
           );
+          final effectiveVerification =
+              await _retryTransientVerificationWithBackoff(
+                initialResult: verification,
+                purchaseToken: purchase.verificationData.serverVerificationData,
+                orderId: purchase.purchaseID,
+                reason: 'purchase_update_${status.name}',
+                purchaseTimeMs: purchase.transactionDate,
+                securityPosture: securityPosture,
+              );
 
-          if (verification.success) {
-            final proofPayloadB64 = verification.proofPayloadB64;
-            final proofSignatureB64 = verification.proofSignatureB64;
-            final proofClaims = verification.proofClaims;
+          if (effectiveVerification.success) {
+            final proofPayloadB64 = effectiveVerification.proofPayloadB64;
+            final proofSignatureB64 = effectiveVerification.proofSignatureB64;
+            final proofClaims = effectiveVerification.proofClaims;
             if (proofPayloadB64 == null ||
                 proofSignatureB64 == null ||
                 proofClaims == null ||
@@ -1887,7 +2004,7 @@ class BillingService {
               );
             }
           } else {
-            if (verification.definitiveFailure) {
+            if (effectiveVerification.definitiveFailure) {
               await _invalidateLocalEntitlement(
                 prefs,
                 clearStoredProof: true,
@@ -1896,7 +2013,7 @@ class BillingService {
               await prefs.setString(_statusKey, BillingStatus.pending.name);
               await OperationalEventService.logEvent(
                 'billing_verification_failed',
-                fields: {'reason': verification.message},
+                fields: {'reason': effectiveVerification.message},
               );
             } else {
               final currentlyVerified =
@@ -1909,7 +2026,7 @@ class BillingService {
               );
               await OperationalEventService.logEvent(
                 'billing_verification_deferred',
-                fields: {'reason': verification.message},
+                fields: {'reason': effectiveVerification.message},
               );
             }
             await _publishSnapshot(prefs: prefs);
@@ -1919,7 +2036,7 @@ class BillingService {
               _purchaseCompleter!.complete(
                 PurchasePremiumResult(
                   success: false,
-                  message: verification.message,
+                  message: effectiveVerification.message,
                   snapshot: await getSnapshot(refreshIfStale: false),
                 ),
               );
@@ -1929,7 +2046,7 @@ class BillingService {
               _restoreCompleter!.complete(
                 RestorePurchaseResult(
                   success: false,
-                  message: verification.message,
+                  message: effectiveVerification.message,
                   attemptCount: 1,
                   snapshot: await getSnapshot(refreshIfStale: false),
                 ),
@@ -2110,7 +2227,8 @@ class BillingService {
       if (purchase.productID.trim() != _productId) {
         continue;
       }
-      if (purchase.status == PurchaseStatus.error) {
+      if (purchase.status != PurchaseStatus.purchased &&
+          purchase.status != PurchaseStatus.restored) {
         continue;
       }
       return purchase;
@@ -2199,6 +2317,7 @@ class BillingService {
     required String reason,
     required String? purchaseTimeMs,
     required _BillingSecurityPosture securityPosture,
+    bool consumeAttemptBudget = true,
   }) async {
     final override = _testingOverridesEnabled
         ? _debugBackendVerificationOverride
@@ -2256,404 +2375,534 @@ class BillingService {
       );
     }
 
-    final verifyEndpoint = _resolveBackendVerifyUri();
-    final sessionEndpoint = _resolveBackendSessionUri();
-    if (verifyEndpoint == null || sessionEndpoint == null) {
-      return const _BackendVerificationResult(
-        success: false,
-        message: 'Secure billing verification service is unavailable.',
-        definitiveFailure: false,
-      );
+    final existingVerification =
+        _backendVerificationInFlightByToken[normalizedToken];
+    if (existingVerification != null) {
+      return existingVerification;
     }
 
-    final pinSet = _backendTlsPins;
-    if (pinSet.isEmpty) {
-      await OperationalEventService.logEvent('billing_transport_pins_missing');
-      return const _BackendVerificationResult(
-        success: false,
-        message: _secureTransportUnavailableMessage,
-        definitiveFailure: false,
-      );
-    }
-
-    final gate = await _consumeVerificationAttemptBudget();
-    if (!gate.allowed) {
-      return _BackendVerificationResult(
-        success: false,
-        message: gate.message,
-        definitiveFailure: false,
-      );
-    }
-
-    final allowedHosts = <String>{
-      verifyEndpoint.host.trim().toLowerCase(),
-      sessionEndpoint.host.trim().toLowerCase(),
-    };
-
-    late final http.Client pinnedClient;
-    try {
-      pinnedClient = PinnedHttpClient(
-        allowedHosts: allowedHosts,
-        sha256Pins: pinSet,
-        connectTimeout: const Duration(seconds: 12),
-      );
-    } on PinnedTransportException {
-      await OperationalEventService.logEvent(
-        'billing_transport_client_init_failed',
-      );
-      return const _BackendVerificationResult(
-        success: false,
-        message: _secureTransportUnavailableMessage,
-        definitiveFailure: false,
-      );
-    }
-
-    try {
-      final sessionResult = await _createVerificationSession(
-        endpoint: sessionEndpoint,
-        purchaseToken: normalizedToken,
-        reason: reason,
-        securityPosture: securityPosture,
-        client: pinnedClient,
-      );
-      final verificationSession = sessionResult.session;
-      if (!sessionResult.success || verificationSession == null) {
-        return _BackendVerificationResult(
-          success: false,
-          message: sessionResult.message,
-          definitiveFailure: false,
-          failureCode: sessionResult.failureCode,
-        );
-      }
-
-      final prefs = await SharedPreferences.getInstance();
-      final expectedPurchaseTokenHash = await _hashSha256Hex(normalizedToken);
-      final expectedAccountBindingHash = _normalizeBindingValue(
-        verificationSession.accountBindingHint.isNotEmpty
-            ? verificationSession.accountBindingHint
-            : await _readSensitiveString(
-                prefs: prefs,
-                secureKey: _secureActiveProofAccountBindingHashKey,
-                legacyKey: _activeProofAccountBindingHashKey,
-                normalizeLowercase: true,
-              ),
-      );
-      final expectedDeviceBindingHash = _normalizeBindingValue(
-        verificationSession.deviceBindingHint.isNotEmpty
-            ? verificationSession.deviceBindingHint
-            : (securityPosture.deviceBindingHash.isNotEmpty
-                  ? securityPosture.deviceBindingHash
-                  : await _readSensitiveString(
-                      prefs: prefs,
-                      secureKey: _secureActiveProofDeviceBindingHashKey,
-                      legacyKey: _activeProofDeviceBindingHashKey,
-                      normalizeLowercase: true,
-                    )),
-      );
-
-      _IntegrityPayload? integrityPayload;
-      if (verificationSession.requiresIntegrity) {
-        final integrityRequestHash = await _buildIntegrityRequestHash(
-          purchaseToken: normalizedToken,
-          orderId: orderId,
-          reason: reason,
-          purchaseTimeMs: purchaseTimeMs,
-          verificationSession: verificationSession,
-          expectedAccountBindingHash: expectedAccountBindingHash,
-          expectedDeviceBindingHash: expectedDeviceBindingHash,
-        );
-        integrityPayload = await _requestPlayIntegrityPayload(
-          requestHash: integrityRequestHash,
-          integrityMode: verificationSession.integrityMode,
-          nonce: verificationSession.integrityNonce,
-        );
-      }
-
-      if (verificationSession.requiresIntegrity && integrityPayload == null) {
+    late final Future<_BackendVerificationResult> verificationFuture;
+    verificationFuture = (() async {
+      final verifyEndpoint = _resolveBackendVerifyUri();
+      final sessionEndpoint = _resolveBackendSessionUri();
+      if (verifyEndpoint == null || sessionEndpoint == null) {
         return const _BackendVerificationResult(
           success: false,
-          message:
-              'Could not obtain Play Integrity validation. Please try again.',
+          message: 'Secure billing verification service is unavailable.',
           definitiveFailure: false,
         );
       }
 
-      final body = <String, Object?>{
-        'platform': 'android',
-        'packageName': 'com.lockin.study',
-        'productId': _productId,
-        'purchaseToken': normalizedToken,
-        'orderId': (orderId ?? '').trim(),
-        'purchaseTimeMs': purchaseTimeMs,
-        'verificationReason': reason,
-        'clientSecurity': securityPosture.backendPayload,
-        'verificationSession': {
-          'flowId': verificationSession.flowId,
-          'issuedAtMs': verificationSession.issuedAtMs,
-          'expiresAtMs': verificationSession.expiresAtMs,
-        },
-        'proofBinding': {
-          'purchaseTokenHash': expectedPurchaseTokenHash,
-          'purchaseTokenHashAlg': 'sha256',
-          if (expectedAccountBindingHash != null)
-            'expectedAccountBindingHash': expectedAccountBindingHash,
-          if (expectedDeviceBindingHash != null)
-            'expectedDeviceBindingHash': expectedDeviceBindingHash,
-          if (verificationSession.minIssuedAtMs != null)
-            'minIssuedAtMs': verificationSession.minIssuedAtMs,
-        },
-        if (integrityPayload != null)
-          'integrity': {
-            'mode': integrityPayload.mode,
-            'token': integrityPayload.token,
-            if (integrityPayload.nonce != null) 'nonce': integrityPayload.nonce,
-            'cloudProjectNumber': _playIntegrityCloudProjectNumber,
-          },
+      final pinSet = _backendTlsPins;
+      if (pinSet.isEmpty) {
+        await OperationalEventService.logEvent(
+          'billing_transport_pins_missing',
+        );
+        return const _BackendVerificationResult(
+          success: false,
+          message: _secureTransportUnavailableMessage,
+          definitiveFailure: false,
+        );
+      }
+
+      if (consumeAttemptBudget) {
+        final gate = await _consumeVerificationAttemptBudget();
+        if (!gate.allowed) {
+          return _BackendVerificationResult(
+            success: false,
+            message: gate.message,
+            definitiveFailure: false,
+          );
+        }
+      }
+
+      final allowedHosts = <String>{
+        verifyEndpoint.host.trim().toLowerCase(),
+        sessionEndpoint.host.trim().toLowerCase(),
       };
 
-      http.Response response;
+      late final http.Client pinnedClient;
       try {
-        response = await pinnedClient
-            .post(
-              verifyEndpoint,
-              headers: {
-                'content-type': 'application/json',
-                'authorization': 'Bearer ${verificationSession.authToken}',
-                'x-billing-verification-flow-id': verificationSession.flowId,
-              },
-              body: jsonEncode(body),
-            )
-            .timeout(const Duration(seconds: 12));
-      } on TimeoutException {
-        return const _BackendVerificationResult(
-          success: false,
-          message:
-              'Billing verification timed out. Please check your connection and retry.',
-          definitiveFailure: false,
+        pinnedClient = PinnedHttpClient(
+          allowedHosts: allowedHosts,
+          sha256Pins: pinSet,
+          connectTimeout: const Duration(seconds: 12),
         );
-      } on PinnedTransportException catch (error) {
+      } on PinnedTransportException {
         await OperationalEventService.logEvent(
-          'billing_verify_transport_pinning_failed',
-          fields: {'code': error.code},
+          'billing_transport_client_init_failed',
         );
-        return _BackendVerificationResult(
-          success: false,
-          message: _messageForPinnedTransportFailure(
-            code: error.code,
-            duringSessionStart: false,
-          ),
-          definitiveFailure: false,
-        );
-      } catch (_) {
         return const _BackendVerificationResult(
           success: false,
-          message:
-              'Could not reach billing verification service. Please try again.',
+          message: _secureTransportUnavailableMessage,
           definitiveFailure: false,
         );
       }
 
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        final backendError = _readBackendErrorResponse(response);
-        if (response.statusCode == 401 || response.statusCode == 403) {
-          return _BackendVerificationResult(
-            success: false,
-            message: _messageForBackendFailure(
-              statusCode: response.statusCode,
-              errorCode: backendError.errorCode,
-              serverMessage: backendError.message,
-              duringSessionStart: false,
-            ),
-            definitiveFailure: false,
-            failureCode: backendError.errorCode,
-          );
-        }
-        if (response.statusCode == 429) {
-          final cooldown = await _persistServerRateLimitCooldown(
-            headers: response.headers,
-            eventName: 'billing_verify_server_rate_limited',
-          );
-          return _BackendVerificationResult(
-            success: false,
-            message: _serverRateLimitMessage(cooldown),
-            definitiveFailure: false,
-          );
-        }
-        if (response.statusCode == 409) {
-          return _BackendVerificationResult(
-            success: false,
-            message: _messageForBackendFailure(
-              statusCode: response.statusCode,
-              errorCode: backendError.errorCode,
-              serverMessage: backendError.message,
-              duringSessionStart: false,
-            ),
-            definitiveFailure: false,
-            failureCode: backendError.errorCode,
-          );
-        }
-        if (response.statusCode >= 500) {
-          return _BackendVerificationResult(
-            success: false,
-            message: _messageForBackendFailure(
-              statusCode: response.statusCode,
-              errorCode: backendError.errorCode,
-              serverMessage: backendError.message,
-              duringSessionStart: false,
-            ),
-            definitiveFailure: false,
-            failureCode: backendError.errorCode,
-          );
-        }
-        return _BackendVerificationResult(
-          success: false,
-          message: _messageForBackendFailure(
-            statusCode: response.statusCode,
-            errorCode: backendError.errorCode,
-            serverMessage: backendError.message,
-            duringSessionStart: false,
-          ),
-          definitiveFailure: false,
-          failureCode: backendError.errorCode,
-        );
-      }
-
-      Map<String, dynamic> payload;
       try {
-        payload = Map<String, dynamic>.from(jsonDecode(response.body) as Map);
-      } catch (_) {
-        return const _BackendVerificationResult(
-          success: false,
-          message: 'Billing verification response was invalid.',
-          definitiveFailure: false,
+        final sessionResult = await _createVerificationSession(
+          endpoint: sessionEndpoint,
+          purchaseToken: normalizedToken,
+          reason: reason,
+          securityPosture: securityPosture,
+          client: pinnedClient,
         );
-      }
+        final verificationSession = sessionResult.session;
+        if (!sessionResult.success || verificationSession == null) {
+          return _BackendVerificationResult(
+            success: false,
+            message: sessionResult.message,
+            definitiveFailure: false,
+            failureCode: sessionResult.failureCode,
+          );
+        }
 
-      await _storeRevocationHintsFromServerPayload(payload);
-
-      final verified = payload['verified'] == true;
-      final serverMessage =
-          (payload['message'] as String?)?.trim() ??
-          (payload['error'] as String?)?.trim() ??
-          'Billing verification failed.';
-      final entitlement = Map<String, dynamic>.from(
-        (payload['entitlement'] as Map?) ?? <String, dynamic>{},
-      );
-      final revocation = Map<String, dynamic>.from(
-        (payload['revocation'] as Map?) ?? <String, dynamic>{},
-      );
-      final active = entitlement['active'] == true;
-      final responseProductId =
-          (entitlement['productId'] as String?)?.trim() ?? '';
-      final entitlementRevoked =
-          payload['revoked'] == true ||
-          entitlement['revoked'] == true ||
-          revocation['revoked'] == true;
-
-      if (entitlementRevoked) {
-        return _BackendVerificationResult(
-          success: false,
-          message: serverMessage.isNotEmpty
-              ? serverMessage
-              : 'This Remove Ads entitlement was revoked. Use Restore Purchases to revalidate.',
-          definitiveFailure: true,
-          failureCode: 'entitlement_revoked',
+        final prefs = await SharedPreferences.getInstance();
+        final expectedPurchaseTokenHash = await _hashSha256Hex(normalizedToken);
+        final expectedAccountBindingHash = _normalizeBindingValue(
+          verificationSession.accountBindingHint.isNotEmpty
+              ? verificationSession.accountBindingHint
+              : await _readSensitiveString(
+                  prefs: prefs,
+                  secureKey: _secureActiveProofAccountBindingHashKey,
+                  legacyKey: _activeProofAccountBindingHashKey,
+                  normalizeLowercase: true,
+                ),
         );
-      }
-
-      if (!verified || !active || responseProductId != _productId) {
-        return _BackendVerificationResult(
-          success: false,
-          message: serverMessage.isNotEmpty
-              ? serverMessage
-              : 'Purchase could not be verified securely. Please use Restore Purchases.',
-          definitiveFailure: true,
-          failureCode: 'inactive_or_unverified_purchase',
+        final expectedDeviceBindingHash = _normalizeBindingValue(
+          verificationSession.deviceBindingHint.isNotEmpty
+              ? verificationSession.deviceBindingHint
+              : (securityPosture.deviceBindingHash.isNotEmpty
+                    ? securityPosture.deviceBindingHash
+                    : await _readSensitiveString(
+                        prefs: prefs,
+                        secureKey: _secureActiveProofDeviceBindingHashKey,
+                        legacyKey: _activeProofDeviceBindingHashKey,
+                        normalizeLowercase: true,
+                      )),
         );
-      }
 
-      final proof = Map<String, dynamic>.from(
-        (payload['proof'] as Map?) ?? <String, dynamic>{},
-      );
-      final proofPayloadB64 = (proof['payload'] as String?)?.trim() ?? '';
-      final proofSignatureB64 = (proof['signature'] as String?)?.trim() ?? '';
+        _IntegrityPayload? integrityPayload;
+        if (verificationSession.requiresIntegrity) {
+          final integrityRequestHash = await _buildIntegrityRequestHash(
+            purchaseToken: normalizedToken,
+            orderId: orderId,
+            reason: reason,
+            purchaseTimeMs: purchaseTimeMs,
+            verificationSession: verificationSession,
+            expectedAccountBindingHash: expectedAccountBindingHash,
+            expectedDeviceBindingHash: expectedDeviceBindingHash,
+          );
+          integrityPayload = await _requestPlayIntegrityPayload(
+            requestHash: integrityRequestHash,
+            integrityMode: verificationSession.integrityMode,
+            nonce: verificationSession.integrityNonce,
+          );
+        }
 
-      if (proofPayloadB64.isEmpty || proofSignatureB64.isEmpty) {
-        if (kReleaseMode) {
+        if (verificationSession.requiresIntegrity && integrityPayload == null) {
           return const _BackendVerificationResult(
             success: false,
-            message: 'Secure entitlement proof is missing from the server.',
+            message:
+                'Could not obtain Play Integrity validation. Please try again.',
+            definitiveFailure: false,
+          );
+        }
+
+        final body = <String, Object?>{
+          'platform': 'android',
+          'packageName': 'com.lockin.study',
+          'productId': _productId,
+          'purchaseToken': normalizedToken,
+          'orderId': (orderId ?? '').trim(),
+          'purchaseTimeMs': purchaseTimeMs,
+          'verificationReason': reason,
+          'clientSecurity': securityPosture.backendPayload,
+          'verificationSession': {
+            'flowId': verificationSession.flowId,
+            'issuedAtMs': verificationSession.issuedAtMs,
+            'expiresAtMs': verificationSession.expiresAtMs,
+          },
+          'proofBinding': {
+            'purchaseTokenHash': expectedPurchaseTokenHash,
+            'purchaseTokenHashAlg': 'sha256',
+            if (expectedAccountBindingHash != null)
+              'expectedAccountBindingHash': expectedAccountBindingHash,
+            if (expectedDeviceBindingHash != null)
+              'expectedDeviceBindingHash': expectedDeviceBindingHash,
+            if (verificationSession.minIssuedAtMs != null)
+              'minIssuedAtMs': verificationSession.minIssuedAtMs,
+          },
+          if (integrityPayload != null)
+            'integrity': {
+              'mode': integrityPayload.mode,
+              'token': integrityPayload.token,
+              if (integrityPayload.nonce != null)
+                'nonce': integrityPayload.nonce,
+              'cloudProjectNumber': _playIntegrityCloudProjectNumber,
+            },
+        };
+
+        http.Response response;
+        try {
+          response = await pinnedClient
+              .post(
+                verifyEndpoint,
+                headers: {
+                  'content-type': 'application/json',
+                  'authorization': 'Bearer ${verificationSession.authToken}',
+                  'x-billing-verification-flow-id': verificationSession.flowId,
+                },
+                body: jsonEncode(body),
+              )
+              .timeout(const Duration(seconds: 12));
+        } on TimeoutException {
+          return const _BackendVerificationResult(
+            success: false,
+            message:
+                'Billing verification timed out. Please check your connection and retry.',
+            definitiveFailure: false,
+          );
+        } on PinnedTransportException catch (error) {
+          await OperationalEventService.logEvent(
+            'billing_verify_transport_pinning_failed',
+            fields: {'code': error.code},
+          );
+          return _BackendVerificationResult(
+            success: false,
+            message: _messageForPinnedTransportFailure(
+              code: error.code,
+              duringSessionStart: false,
+            ),
+            definitiveFailure: false,
+          );
+        } catch (_) {
+          return const _BackendVerificationResult(
+            success: false,
+            message:
+                'Could not reach billing verification service. Please try again.',
+            definitiveFailure: false,
+          );
+        }
+
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          final backendError = _readBackendErrorResponse(response);
+          if (response.statusCode == 401 || response.statusCode == 403) {
+            return _BackendVerificationResult(
+              success: false,
+              message: _messageForBackendFailure(
+                statusCode: response.statusCode,
+                errorCode: backendError.errorCode,
+                serverMessage: backendError.message,
+                duringSessionStart: false,
+              ),
+              definitiveFailure: false,
+              failureCode: backendError.errorCode,
+            );
+          }
+          if (response.statusCode == 429) {
+            final cooldown = await _persistServerRateLimitCooldown(
+              headers: response.headers,
+              eventName: 'billing_verify_server_rate_limited',
+            );
+            return _BackendVerificationResult(
+              success: false,
+              message: _serverRateLimitMessage(cooldown),
+              definitiveFailure: false,
+            );
+          }
+          if (response.statusCode == 409) {
+            return _BackendVerificationResult(
+              success: false,
+              message: _messageForBackendFailure(
+                statusCode: response.statusCode,
+                errorCode: backendError.errorCode,
+                serverMessage: backendError.message,
+                duringSessionStart: false,
+              ),
+              definitiveFailure: false,
+              failureCode: backendError.errorCode,
+            );
+          }
+          if (response.statusCode >= 500) {
+            return _BackendVerificationResult(
+              success: false,
+              message: _messageForBackendFailure(
+                statusCode: response.statusCode,
+                errorCode: backendError.errorCode,
+                serverMessage: backendError.message,
+                duringSessionStart: false,
+              ),
+              definitiveFailure: false,
+              failureCode: backendError.errorCode,
+            );
+          }
+          return _BackendVerificationResult(
+            success: false,
+            message: _messageForBackendFailure(
+              statusCode: response.statusCode,
+              errorCode: backendError.errorCode,
+              serverMessage: backendError.message,
+              duringSessionStart: false,
+            ),
+            definitiveFailure: false,
+            failureCode: backendError.errorCode,
+          );
+        }
+
+        Map<String, dynamic> payload;
+        try {
+          payload = Map<String, dynamic>.from(jsonDecode(response.body) as Map);
+        } catch (_) {
+          return const _BackendVerificationResult(
+            success: false,
+            message: 'Billing verification response was invalid.',
+            definitiveFailure: false,
+          );
+        }
+
+        await _storeRevocationHintsFromServerPayload(payload);
+
+        final verified = payload['verified'] == true;
+        final serverMessage =
+            (payload['message'] as String?)?.trim() ??
+            (payload['error'] as String?)?.trim() ??
+            'Billing verification failed.';
+        final entitlement = Map<String, dynamic>.from(
+          (payload['entitlement'] as Map?) ?? <String, dynamic>{},
+        );
+        final revocation = Map<String, dynamic>.from(
+          (payload['revocation'] as Map?) ?? <String, dynamic>{},
+        );
+        final active = entitlement['active'] == true;
+        final responseProductId =
+            (entitlement['productId'] as String?)?.trim() ?? '';
+        final entitlementRevoked =
+            payload['revoked'] == true ||
+            entitlement['revoked'] == true ||
+            revocation['revoked'] == true;
+
+        if (entitlementRevoked) {
+          return _BackendVerificationResult(
+            success: false,
+            message: serverMessage.isNotEmpty
+                ? serverMessage
+                : 'This Remove Ads entitlement was revoked. Use Restore Purchases to revalidate.',
+            definitiveFailure: true,
+            failureCode: 'entitlement_revoked',
+          );
+        }
+
+        if (!verified || !active || responseProductId != _productId) {
+          return _BackendVerificationResult(
+            success: false,
+            message: serverMessage.isNotEmpty
+                ? serverMessage
+                : 'Purchase could not be verified securely. Please use Restore Purchases.',
+            definitiveFailure: true,
+            failureCode: 'inactive_or_unverified_purchase',
+          );
+        }
+
+        final proof = Map<String, dynamic>.from(
+          (payload['proof'] as Map?) ?? <String, dynamic>{},
+        );
+        final proofPayloadB64 = (proof['payload'] as String?)?.trim() ?? '';
+        final proofSignatureB64 = (proof['signature'] as String?)?.trim() ?? '';
+
+        if (proofPayloadB64.isEmpty || proofSignatureB64.isEmpty) {
+          if (kReleaseMode) {
+            return const _BackendVerificationResult(
+              success: false,
+              message: 'Secure entitlement proof is missing from the server.',
+              definitiveFailure: true,
+              failureCode: 'missing_secure_proof',
+            );
+          }
+          return const _BackendVerificationResult(
+            success: false,
+            message:
+                'Debug billing verification requires signed proof payload and signature.',
             definitiveFailure: true,
             failureCode: 'missing_secure_proof',
           );
         }
-        return const _BackendVerificationResult(
-          success: false,
-          message:
-              'Debug billing verification requires signed proof payload and signature.',
-          definitiveFailure: true,
-          failureCode: 'missing_secure_proof',
+
+        final proofValid = await _verifySignedEntitlementProof(
+          payloadB64: proofPayloadB64,
+          signatureB64: proofSignatureB64,
         );
-      }
 
-      final proofValid = await _verifySignedEntitlementProof(
-        payloadB64: proofPayloadB64,
-        signatureB64: proofSignatureB64,
-      );
+        if (!proofValid) {
+          return const _BackendVerificationResult(
+            success: false,
+            message: 'Entitlement proof signature check failed.',
+            definitiveFailure: true,
+            failureCode: 'invalid_secure_proof_signature',
+          );
+        }
 
-      if (!proofValid) {
-        return const _BackendVerificationResult(
-          success: false,
-          message: 'Entitlement proof signature check failed.',
-          definitiveFailure: true,
-          failureCode: 'invalid_secure_proof_signature',
+        final proofCheck = await _validateProofClaims(
+          payloadB64: proofPayloadB64,
+          now: DateTime.now(),
+          expectedFlowId: verificationSession.flowId,
+          expectedPurchaseTokenHash: expectedPurchaseTokenHash,
+          expectedAccountBindingHash: expectedAccountBindingHash,
+          expectedDeviceBindingHash: expectedDeviceBindingHash,
+          expectedMinIssuedAtMs: verificationSession.minIssuedAtMs,
         );
-      }
+        if (!proofCheck.trusted) {
+          return const _BackendVerificationResult(
+            success: false,
+            message: 'Entitlement proof payload check failed.',
+            definitiveFailure: true,
+            failureCode: 'invalid_secure_proof_payload',
+          );
+        }
 
-      final proofCheck = await _validateProofClaims(
-        payloadB64: proofPayloadB64,
-        now: DateTime.now(),
-        expectedFlowId: verificationSession.flowId,
-        expectedPurchaseTokenHash: expectedPurchaseTokenHash,
-        expectedAccountBindingHash: expectedAccountBindingHash,
-        expectedDeviceBindingHash: expectedDeviceBindingHash,
-        expectedMinIssuedAtMs: verificationSession.minIssuedAtMs,
-      );
-      if (!proofCheck.trusted) {
-        return const _BackendVerificationResult(
-          success: false,
-          message: 'Entitlement proof payload check failed.',
-          definitiveFailure: true,
-          failureCode: 'invalid_secure_proof_payload',
+        final replayReason = await _evaluateProofReplayAndRevocation(
+          proofCheck: proofCheck,
+          allowJtiRotation: true,
         );
-      }
+        if (replayReason != null) {
+          return const _BackendVerificationResult(
+            success: false,
+            message:
+                'Entitlement proof was rejected by replay or revocation policy.',
+            definitiveFailure: true,
+            failureCode: 'proof_replay_or_revocation_rejected',
+          );
+        }
 
-      final replayReason = await _evaluateProofReplayAndRevocation(
-        proofCheck: proofCheck,
-        allowJtiRotation: true,
-      );
-      if (replayReason != null) {
-        return const _BackendVerificationResult(
-          success: false,
-          message:
-              'Entitlement proof was rejected by replay or revocation policy.',
-          definitiveFailure: true,
-          failureCode: 'proof_replay_or_revocation_rejected',
+        await _recordVerificationSuccess();
+
+        return _BackendVerificationResult(
+          success: true,
+          message: 'Verified',
+          proofPayloadB64: proofPayloadB64,
+          proofSignatureB64: proofSignatureB64,
+          proofClaims: proofCheck,
         );
+      } finally {
+        pinnedClient.close();
       }
+    })();
 
-      await _recordVerificationSuccess();
-
-      return _BackendVerificationResult(
-        success: true,
-        message: 'Verified',
-        proofPayloadB64: proofPayloadB64,
-        proofSignatureB64: proofSignatureB64,
-        proofClaims: proofCheck,
-      );
+    _backendVerificationInFlightByToken[normalizedToken] = verificationFuture;
+    try {
+      return await verificationFuture;
     } finally {
-      pinnedClient.close();
+      if (identical(
+        _backendVerificationInFlightByToken[normalizedToken],
+        verificationFuture,
+      )) {
+        _backendVerificationInFlightByToken.remove(normalizedToken);
+      }
     }
+  }
+
+  static Future<_BackendVerificationResult>
+  _retryTransientVerificationWithBackoff({
+    required _BackendVerificationResult initialResult,
+    required String purchaseToken,
+    required String? orderId,
+    required String reason,
+    required String? purchaseTimeMs,
+    required _BillingSecurityPosture securityPosture,
+  }) async {
+    var result = initialResult;
+    if (!_isTransientVerificationFailure(result)) {
+      return result;
+    }
+
+    for (
+      var retryIndex = 0;
+      retryIndex < _maxTransientVerificationRetries;
+      retryIndex++
+    ) {
+      await Future<void>.delayed(_transientVerificationRetryDelay(retryIndex));
+      result = await _verifyTokenWithBackend(
+        purchaseToken: purchaseToken,
+        orderId: orderId,
+        reason: '${reason}_retry_${retryIndex + 1}',
+        purchaseTimeMs: purchaseTimeMs,
+        securityPosture: securityPosture,
+        consumeAttemptBudget: false,
+      );
+      if (!_isTransientVerificationFailure(result)) {
+        break;
+      }
+    }
+
+    return result;
+  }
+
+  static bool _isTransientVerificationFailure(
+    _BackendVerificationResult result,
+  ) {
+    if (result.success || result.definitiveFailure) {
+      return false;
+    }
+
+    switch ((result.failureCode ?? '').trim().toLowerCase()) {
+      case 'account_binding_mismatch':
+      case 'google_account_binding_mismatch':
+      case 'billing_session_binding_mismatch':
+      case 'billing_flow_binding_mismatch':
+      case 'purchase_token_hash_mismatch':
+      case 'inactive_or_unverified_purchase':
+      case 'missing_purchase_token':
+      case 'missing_secure_proof':
+      case 'invalid_secure_proof_signature':
+      case 'invalid_secure_proof_payload':
+      case 'proof_replay_or_revocation_rejected':
+      case 'entitlement_revoked':
+      case 'rate_limited':
+        return false;
+      case 'google_play_verification_unavailable':
+        return true;
+    }
+
+    final normalizedMessage = result.message.trim().toLowerCase();
+    if (normalizedMessage.isEmpty) {
+      return false;
+    }
+    if (normalizedMessage.contains('too many verification attempts')) {
+      return false;
+    }
+    if (normalizedMessage.contains('temporarily')) {
+      return true;
+    }
+    if (normalizedMessage.contains('timed out')) {
+      return true;
+    }
+    if (normalizedMessage.contains('unavailable')) {
+      return true;
+    }
+    if (normalizedMessage.contains('could not reach')) {
+      return true;
+    }
+    if (normalizedMessage.contains('please try again')) {
+      return true;
+    }
+    if (normalizedMessage.contains('secure connection validation failed')) {
+      return true;
+    }
+    if (normalizedMessage.contains('secure billing connection timed out')) {
+      return true;
+    }
+
+    return false;
+  }
+
+  static Duration _transientVerificationRetryDelay(int retryIndex) {
+    final multiplier = 1 << retryIndex;
+    final nextMs =
+        _transientVerificationRetryBaseDelay.inMilliseconds * multiplier;
+    final cappedMs = nextMs > _maxTransientVerificationRetryDelay.inMilliseconds
+        ? _maxTransientVerificationRetryDelay.inMilliseconds
+        : nextMs;
+    return Duration(milliseconds: cappedMs);
   }
 
   static String _messageForPinnedTransportFailure({
@@ -3116,6 +3365,22 @@ class BillingService {
     }
 
     return const _VerificationAttemptGate(allowed: true, message: 'Allowed');
+  }
+
+  static Future<void> _resetLocalVerificationAttemptState({
+    bool clearRestoreCooldown = false,
+    bool clearServerBackoff = false,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_verificationWindowStartedAtMsKey, 0);
+    await prefs.setInt(_verificationAttemptCountKey, 0);
+    await prefs.setInt(_verificationBackoffUntilMsKey, 0);
+    if (clearServerBackoff) {
+      await prefs.setInt(_verificationServerBackoffUntilMsKey, 0);
+    }
+    if (clearRestoreCooldown) {
+      await prefs.setInt(_lastRestoreAttemptAtMsKey, 0);
+    }
   }
 
   static Future<void> _recordVerificationSuccess() async {
@@ -3650,6 +3915,19 @@ class BillingService {
     }
   }
 
+  static bool _canRetainVerifiedEntitlementDuringLiveValidation(
+    _BillingSecurityPosture securityPosture,
+  ) {
+    if (securityPosture.hardBlocked ||
+        !securityPosture.requiresLiveValidation) {
+      return false;
+    }
+
+    final riskCodes = securityPosture.riskCodes.toSet();
+    return riskCodes.isNotEmpty &&
+        riskCodes.every((code) => code == 'store_source_inferred');
+  }
+
   static Future<void> _synchronizeEntitlementFromSecureProof({
     SharedPreferences? prefs,
   }) async {
@@ -3668,7 +3946,10 @@ class BillingService {
           forceRefresh: false,
         );
 
-        if (securityPosture.requiresLiveValidation) {
+        if (securityPosture.requiresLiveValidation &&
+            !_canRetainVerifiedEntitlementDuringLiveValidation(
+              securityPosture,
+            )) {
           if (flaggedVerified) {
             await _setVerified(false);
             await _setStatus(BillingStatus.pending);
@@ -5085,6 +5366,7 @@ class _BillingSecurityPosture {
     required this.requiresLiveValidation,
     required this.userMessage,
     required this.riskLevel,
+    required this.riskCodes,
     required this.stateFingerprint,
     required this.backendPayload,
     required this.deviceBindingHash,
@@ -5096,6 +5378,7 @@ class _BillingSecurityPosture {
       requiresLiveValidation = false,
       userMessage = '',
       riskLevel = 'trusted',
+      riskCodes = const <String>[],
       stateFingerprint = 'trusted|default',
       deviceBindingHash = '',
       backendPayload = const <String, Object?>{
@@ -5108,6 +5391,7 @@ class _BillingSecurityPosture {
   final bool requiresLiveValidation;
   final String userMessage;
   final String riskLevel;
+  final List<String> riskCodes;
   final String stateFingerprint;
   final Map<String, Object?> backendPayload;
   final String deviceBindingHash;
@@ -5316,6 +5600,7 @@ class _BillingSecurityPosture {
       requiresLiveValidation: requiresLiveValidation,
       userMessage: userMessage,
       riskLevel: riskLevel,
+      riskCodes: List<String>.unmodifiable(riskCodes),
       stateFingerprint: stateFingerprint,
       deviceBindingHash: deviceBindingHash,
       backendPayload: <String, Object?>{

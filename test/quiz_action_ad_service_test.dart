@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:lockin_study_before_scroll/core/services/billing_service.dart';
 import 'package:lockin_study_before_scroll/core/services/monetization_runtime_config_service.dart';
 import 'package:lockin_study_before_scroll/core/services/quiz_action_ad_service.dart';
 
@@ -26,6 +27,9 @@ void main() {
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+    BillingService.debugResetForTesting();
+    BillingService.debugSetAndroidPlatformOverride(true);
+    BillingService.debugSetSkipStoreWarmup(true);
     QuizActionAdService.debugResetForTesting();
     QuizActionAdService.debugSetAndroidPlatformOverride(true);
     QuizActionAdService.debugSetSkipSdkInitialization(true);
@@ -49,6 +53,7 @@ void main() {
 
   tearDown(() {
     QuizActionAdService.debugResetForTesting();
+    BillingService.debugResetForTesting();
     SharedPreferences.setMockInitialValues({});
   });
 
@@ -157,6 +162,30 @@ void main() {
     expect(result.usedFallback, isFalse);
     expect(result.message, contains('Remove Ads is active'));
   });
+
+  testWidgets(
+    'premium quiz gate uses the cached verified entitlement source without extra live revalidation',
+    (tester) async {
+      bool? requestedForceRefresh;
+
+      QuizActionAdService.debugSetEntitlementAccessOverride(({
+        required bool forceRefresh,
+      }) async {
+        requestedForceRefresh = forceRefresh;
+        return true;
+      });
+      final rootContext = await pumpRootContext(tester);
+      final result = await QuizActionAdService.requireAccess(
+        rootContext,
+        action: QuizAdAction.generateQuiz,
+      );
+
+      expect(result.granted, isTrue);
+      expect(result.usedFallback, isFalse);
+      expect(result.message, contains('Remove Ads is active'));
+      expect(requestedForceRefresh, isFalse);
+    },
+  );
 
   testWidgets(
     'completed rewarded attempt unlocks Create Quiz without false completion error',

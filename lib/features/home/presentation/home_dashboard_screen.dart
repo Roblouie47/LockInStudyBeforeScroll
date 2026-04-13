@@ -126,6 +126,9 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    BillingService.snapshotListenable.addListener(
+      _handleBillingSnapshotChanged,
+    );
     LaunchMetricsService.markAppOpened();
     _loadPermissions(runCoach: true);
     _loadOnboarding();
@@ -137,8 +140,20 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
 
   @override
   void dispose() {
+    BillingService.snapshotListenable.removeListener(
+      _handleBillingSnapshotChanged,
+    );
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  void _handleBillingSnapshotChanged() {
+    final snapshot = BillingService.currentSnapshot;
+    if (!mounted || snapshot == null) {
+      return;
+    }
+    setState(() => _billingSnapshot = snapshot);
+    unawaited(LaunchMetricsService.markBillingStatus(snapshot.status));
   }
 
   @override
@@ -256,7 +271,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   }
 
   Future<void> _loadBilling() async {
-    final snapshot = await BillingService.getSnapshot();
+    final snapshot = await BillingService.getSnapshot(refreshIfStale: false);
     if (!mounted) {
       return;
     }
