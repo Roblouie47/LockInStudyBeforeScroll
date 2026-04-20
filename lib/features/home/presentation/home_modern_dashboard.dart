@@ -15,7 +15,10 @@ import '../../../../core/services/issue_report_service.dart';
 import '../../../../core/services/launch_metrics_service.dart';
 import '../../../../core/services/native_channel_service.dart';
 import '../../../../core/services/onboarding_service.dart';
+import '../../../../core/services/operational_event_service.dart';
 import '../../../../core/services/quiz_action_ad_service.dart';
+import '../../../../core/services/referral_coupon_service.dart';
+import '../../../referral/presentation/referral_leaderboard_screen.dart';
 import '../../quiz/presentation/take_quiz_setup_screen.dart';
 import '../../trust/presentation/data_trust_center_screen.dart';
 
@@ -83,6 +86,12 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   int _dashboardMascotFrameDirection = 1;
   _DashboardMascotAnimationMode _dashboardMascotAnimationMode =
       _DashboardMascotAnimationMode.idleOff;
+    ReferralCouponSnapshot _referralSnapshot =
+      ReferralCouponService.instance.currentSnapshot;
+    ReferralLeaderboardSnapshot? _referralLeaderboard;
+    bool _leaderboardLoading = false;
+    bool _leaderboardViewedLogged = false;
+    String? _leaderboardError;
 
   static const Map<String, String> _permissionTitles = {
     'usageStats': 'Usage Access',
@@ -109,6 +118,9 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    ReferralCouponService.instance.snapshotListenable.addListener(
+      _handleReferralSnapshotChanged,
+    );
     _isActiveTab = widget.activeTabIndexListenable.value == 0;
     widget.activeTabIndexListenable.addListener(_handleActiveTabChanged);
     LaunchMetricsService.markAppOpened();
@@ -118,6 +130,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
       }
       _precacheDashboardMascotFrames();
       _refreshDashboard(refreshDiagnostics: true);
+      unawaited(_loadReferralLeaderboardPreview(force: true));
     });
   }
 
@@ -134,6 +147,9 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
 
   @override
   void dispose() {
+    ReferralCouponService.instance.snapshotListenable.removeListener(
+      _handleReferralSnapshotChanged,
+    );
     widget.activeTabIndexListenable.removeListener(_handleActiveTabChanged);
     _stopSamplers();
     _dashboardMascotTimer?.cancel();
@@ -216,6 +232,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   void _refreshDashboard({required bool refreshDiagnostics}) {
     unawaited(_loadPermissions());
     unawaited(_loadOnboarding());
+    unawaited(_loadReferralLeaderboardPreview(force: refreshDiagnostics));
     if (!_isActiveTab || !_isAppResumed) {
       return;
     }
@@ -225,6 +242,116 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     if (refreshDiagnostics) {
       unawaited(_sampleVitalsNow());
     }
+  }
+
+  void _handleReferralSnapshotChanged() {
+    if (!mounted) {
+      return;
+    }
+
+    final next = ReferralCouponService.instance.currentSnapshot;
+    final shouldReload =
+        (_referralSnapshot.authenticated != next.authenticated) ||
+        (_referralSnapshot.successfulReferrals != next.successfulReferrals) ||
+        (_referralSnapshot.displayName != next.displayName);
+
+    setState(() {
+      _referralSnapshot = next;
+      if (!next.authenticated) {
+        _referralLeaderboard = null;
+        _leaderboardError = null;
+        _leaderboardViewedLogged = false;
+      }
+    });
+
+    if (shouldReload && next.authenticated) {
+      unawaited(_loadReferralLeaderboardPreview(force: true));
+    }
+  }
+
+  Future<void> _loadReferralLeaderboardPreview({required bool force}) async {
+    final snapshot = ReferralCouponService.instance.currentSnapshot;
+    if (!snapshot.authenticated) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _leaderboardLoading = false;
+        _referralLeaderboard = null;
+        _leaderboardError = null;
+      });
+      return;
+    }
+
+    if (_leaderboardLoading && !force) {
+      return;
+    }
+
+    if (mounted) {
+      setState(() {
+        _leaderboardLoading = true;
+        if (force) {
+          _leaderboardError = null;
+        }
+      });
+    }
+
+    try {
+      final leaderboard = await ReferralCouponService.instance
+          .fetchReferralLeaderboard(
+            period: ReferralLeaderboardPeriod.weekly,
+            limit: 3,
+          );
+      if (!mounted) {
+        return;
+      }
+
+      setState(() {
+        _referralLeaderboard = leaderboard;
+        _leaderboardLoading = false;
+        _leaderboardError = null;
+      });
+
+      if (!_leaderboardViewedLogged) {
+        _leaderboardViewedLogged = true;
+        await OperationalEventService.logEvent(
+          'leaderboard_viewed_home_card',
+          fields: {
+            'period': leaderboard.period.apiValue,
+            'timestamp': DateTime.now().toIso8601String(),
+          },
+        );
+      }
+    } catch (_) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _leaderboardLoading = false;
+        _leaderboardError =
+            'Leaderboard preview is unavailable right now. Pull to refresh.';
+      });
+    }
+  }
+
+  Future<void> _openReferralLeaderboard() async {
+    await OperationalEventService.logEvent(
+      'leaderboard_opened_full',
+      fields: {
+        'source': 'home_top_card',
+        'timestamp': DateTime.now().toIso8601String(),
+      },
+    );
+
+    if (!mounted) {
+      return;
+    }
+
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => const ReferralLeaderboardScreen(),
+      ),
+    );
   }
 
   void _stopSamplers() {
@@ -947,6 +1074,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
           onRefresh: () async {
             await _loadPermissions();
             await _loadMonitoringHealth();
+            await _loadReferralLeaderboardPreview(force: true);
           },
           child: CustomScrollView(
             physics: const BouncingScrollPhysics(
@@ -971,6 +1099,9 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                       const InlineBannerAdSlot(
                         placement: BannerAdPlacement.homeTop,
                       ),
+                      const SizedBox(height: 12),
+                      _buildLeaderboardPreviewCard(theme),
+                      const SizedBox(height: AppLayoutTokens.compactSectionGap),
                       RepaintBoundary(child: _buildActionPanel(theme)),
                       const SizedBox(height: AppLayoutTokens.sectionGap),
                       if (!_hasAllRequiredPermissions) ...[
@@ -1478,6 +1609,205 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     );
   }
 
+  Widget _buildLeaderboardPreviewCard(ThemeData theme) {
+    final leaderboard = _referralLeaderboard;
+    final top = leaderboard?.top.take(3).toList(growable: false) ??
+        const <ReferralLeaderboardEntry>[];
+    final me = leaderboard?.me;
+    final showLoading = _leaderboardLoading && leaderboard == null;
+    final canOpen = _referralSnapshot.authenticated;
+
+    return AppSectionCard(
+      accentColor: AppTheme.successColor,
+      child: Semantics(
+        button: canOpen,
+        label: 'Top Referrers leaderboard',
+        child: InkWell(
+          borderRadius: BorderRadius.circular(AppLayoutTokens.sectionRadius),
+          onTap: canOpen ? _openReferralLeaderboard : null,
+          child: Padding(
+            padding: const EdgeInsets.all(2),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: AppTheme.successColor.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      alignment: Alignment.center,
+                      child: const Semantics(
+                        label: 'Top Referrers icon',
+                        child: Icon(
+                          Icons.emoji_events_rounded,
+                          size: 22,
+                          semanticLabel: 'Top Referrers icon',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Top Referrers',
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Invite friends and climb the leaderboard.',
+                            style: theme.textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
+                    ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          'View',
+                          style: theme.textTheme.labelLarge?.copyWith(
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.successColor,
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        Icon(
+                          Icons.chevron_right_rounded,
+                          size: 20,
+                          color: AppTheme.successColor,
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                if (showLoading)
+                  const LinearProgressIndicator(minHeight: 5)
+                else if (!_referralSnapshot.authenticated)
+                  Text(
+                    'Sign in with Google from Share with Friends to appear on the leaderboard.',
+                    style: theme.textTheme.bodyMedium,
+                  )
+                else if (top.isEmpty)
+                  Text(
+                    'No referrals yet. Share your code to get started.',
+                    style: theme.textTheme.bodyMedium,
+                  )
+                else
+                  ...top.map((entry) => _buildLeaderboardPreviewRow(theme, entry)),
+                if (me != null) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.primaryContainer.withValues(
+                        alpha: 0.38,
+                      ),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Your rank: #${me.rank}',
+                            style: theme.textTheme.labelLarge?.copyWith(
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          'Referrals: ${me.score}',
+                          style: theme.textTheme.labelLarge?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                if (_leaderboardError != null) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    _leaderboardError!,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.error,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLeaderboardPreviewRow(
+    ThemeData theme,
+    ReferralLeaderboardEntry entry,
+  ) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 28,
+            child: Text(
+              _rankGlyph(entry.rank),
+              style: theme.textTheme.labelLarge?.copyWith(
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              entry.displayName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                fontWeight: entry.isCurrentUser ? FontWeight.w800 : FontWeight.w600,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            '${entry.score}',
+            style: theme.textTheme.labelLarge?.copyWith(
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _rankGlyph(int rank) {
+    switch (rank) {
+      case 1:
+        return '1st';
+      case 2:
+        return '2nd';
+      case 3:
+        return '3rd';
+      default:
+        return '#$rank';
+    }
+  }
+
   Widget _buildQuickActionsSection(BuildContext context) {
     final theme = Theme.of(context);
     final t = AppStrings.of(context);
@@ -1500,6 +1830,17 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
         onTap: () => Navigator.of(
           context,
         ).push(MaterialPageRoute(builder: (_) => const TakeQuizSetupScreen())),
+      ),
+      _QuickActionItem(
+        title: 'Invite Friends',
+        subtitle: 'Share your referral link. You +2, friend +2 coupons.',
+        icon: Icons.group_add_rounded,
+        accent: AppTheme.successColor,
+        semanticsLabel: 'Invite Friends',
+        iconSemanticLabel: 'Invite Friends',
+        onTap: () => Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => const DataTrustCenterScreen()),
+        ),
       ),
       _QuickActionItem(
         title: 'Support',
@@ -2207,6 +2548,8 @@ class _QuickActionItem {
     required this.icon,
     required this.accent,
     required this.onTap,
+    this.semanticsLabel,
+    this.iconSemanticLabel,
   });
 
   final String title;
@@ -2214,6 +2557,8 @@ class _QuickActionItem {
   final IconData icon;
   final Color accent;
   final VoidCallback onTap;
+  final String? semanticsLabel;
+  final String? iconSemanticLabel;
 }
 
 class _QuickActionCard extends StatelessWidget {
@@ -2228,67 +2573,83 @@ class _QuickActionCard extends StatelessWidget {
       item.accent.withValues(alpha: 0.05),
       theme.colorScheme.surface,
     );
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(24),
-        onTap: item.onTap,
-        child: Ink(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: surface,
-            borderRadius: BorderRadius.circular(24),
-            border: Border.all(
-              color: theme.colorScheme.outlineVariant.withValues(alpha: 0.72),
+    return Semantics(
+      button: true,
+      label: item.semanticsLabel ?? item.title,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(24),
+          onTap: item.onTap,
+          child: Ink(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: surface,
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(
+                color: theme.colorScheme.outlineVariant.withValues(alpha: 0.72),
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: item.accent.withValues(alpha: 0.04),
+                  blurRadius: 14,
+                  offset: const Offset(0, 8),
+                ),
+              ],
             ),
-            boxShadow: [
-              BoxShadow(
-                color: item.accent.withValues(alpha: 0.04),
-                blurRadius: 14,
-                offset: const Offset(0, 8),
-              ),
-            ],
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Container(
-                    width: 46,
-                    height: 46,
-                    decoration: BoxDecoration(
-                      color: item.accent.withValues(alpha: 0.13),
-                      borderRadius: BorderRadius.circular(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 46,
+                      height: 46,
+                      decoration: BoxDecoration(
+                        color: item.accent.withValues(alpha: 0.13),
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      alignment: Alignment.center,
+                      child: Semantics(
+                        label: item.iconSemanticLabel ??
+                            item.semanticsLabel ??
+                            item.title,
+                        child: Icon(
+                          item.icon,
+                          color: item.accent,
+                          size: 22,
+                          semanticLabel: item.iconSemanticLabel ??
+                              item.semanticsLabel ??
+                              item.title,
+                        ),
+                      ),
                     ),
-                    alignment: Alignment.center,
-                    child: Icon(item.icon, color: item.accent, size: 22),
-                  ),
-                  const Spacer(),
-                  Icon(
-                    Icons.arrow_forward_rounded,
-                    size: 18,
-                    color: item.accent,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Text(
-                item.title,
-                style: theme.textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w700,
-                  height: 1.2,
+                    const Spacer(),
+                    Icon(
+                      Icons.arrow_forward_rounded,
+                      size: 18,
+                      color: item.accent,
+                    ),
+                  ],
                 ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                item.subtitle,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                  height: 1.35,
+                const SizedBox(height: 12),
+                Text(
+                  item.title,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    height: 1.2,
+                  ),
                 ),
-              ),
-            ],
+                const SizedBox(height: 6),
+                Text(
+                  item.subtitle,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                    height: 1.35,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),

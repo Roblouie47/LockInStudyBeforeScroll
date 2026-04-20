@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'core/config/app_feature_config.dart';
 import 'core/db/database_helper.dart';
 import 'core/i18n/app_strings.dart';
 import 'core/services/annual_focus_streak_service.dart';
@@ -19,6 +20,8 @@ import 'core/services/quiz_action_ad_service.dart';
 import 'core/services/launch_metrics_service.dart';
 import 'core/services/native_channel_service.dart';
 import 'core/services/operational_event_service.dart';
+import 'core/services/referral_coupon_service.dart';
+import 'core/services/referral_deep_link_service.dart';
 import 'core/services/sync_queue_service.dart';
 import 'core/services/theme_mode_service.dart';
 import 'core/theme/app_theme.dart';
@@ -27,6 +30,7 @@ import 'features/home/presentation/home_modern_dashboard.dart';
 import 'features/locked_apps/presentation/locked_apps_screen.dart';
 import 'features/notes/presentation/notes_screen.dart';
 import 'features/quiz/presentation/quiz_unlock_screen.dart';
+import 'features/referral/presentation/display_name_setup_gate.dart';
 import 'features/statistics/presentation/statistics_screen.dart';
 import 'features/trust/presentation/data_trust_center_screen.dart';
 import 'features/upload/presentation/study_upload_screen.dart';
@@ -79,6 +83,7 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
   static const _startupNoticeFadeOutDelay = Duration(milliseconds: 220);
   static const _startupLockRequestSettleTimeout = Duration(seconds: 10);
   static const _startupLockRequestPollInterval = Duration(milliseconds: 150);
+  static const _invalidReferralToastThrottle = Duration(seconds: 3);
 
   int _index = 0;
   bool _consumingLockRequest = false;
@@ -87,8 +92,10 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
   bool _showStartupNoticeOverlay = true;
   bool _startupFlowRunning = false;
   bool _startupFlowCompleted = false;
+  bool _showDisplayNameSetupGate = false;
   final Stopwatch _startupStopwatch = Stopwatch();
   bool _startupLogged = false;
+  DateTime? _lastInvalidReferralToastAt;
   Timer? _lockRequestPoller;
   Future<Object?>? _activeLockOverlayRouteFuture;
   final ValueNotifier<int> _activeTabIndexNotifier = ValueNotifier<int>(0);
@@ -104,6 +111,8 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
   final Widget _notesScreen = const NotesScreen();
   final Widget _lockedAppsScreen = const LockedAppsScreen();
   final Widget _trustScreen = const DataTrustCenterScreen();
+  final ReferralDeepLinkService _referralDeepLinkService =
+      ReferralDeepLinkService.instance;
 
   List<Widget> get _screens => [
     _homeScreen,
@@ -157,12 +166,18 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
       activeTabIndexListenable: _activeTabIndexNotifier,
       statisticsTabIndex: 4,
     );
+    ReferralCouponService.instance.snapshotListenable.addListener(
+      _handleDisplayNameSetupRequirementChanged,
+    );
+    _handleDisplayNameSetupRequirementChanged();
     _startupStopwatch.start();
     AppLaunchSessionService.startSessionIfNeeded();
     unawaited(AnnualFocusStreakService.syncOnAppOpen());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _monetizationInitializationFuture ??= _initializeMonetizationServices();
       SyncQueueService.instance.initialize();
+      unawaited(ReferralCouponService.instance.initializeOnStartup());
+      unawaited(_startReferralDeepLinkHandling());
       unawaited(_loadUploadHintState());
       unawaited(_loadGuidedSetupState());
       _recordStartupTimeIfNeeded();
@@ -261,9 +276,32 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
   @override
   void dispose() {
     _stopLockRequestPolling();
+    unawaited(_referralDeepLinkService.stop());
+    ReferralCouponService.instance.snapshotListenable.removeListener(
+      _handleDisplayNameSetupRequirementChanged,
+    );
     _activeTabIndexNotifier.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  void _handleDisplayNameSetupRequirementChanged() {
+    if (!mounted) {
+      return;
+    }
+    final requiresSetup =
+        ReferralCouponService.instance.currentSnapshot.requiresDisplayNameSetup;
+    if (_showDisplayNameSetupGate == requiresSetup) {
+      return;
+    }
+    setState(() => _showDisplayNameSetupGate = requiresSetup);
+  }
+
+  void _handleDisplayNameSetupCompleted() {
+    if (!mounted) {
+      return;
+    }
+    setState(() => _showDisplayNameSetupGate = false);
   }
 
   @override
@@ -271,6 +309,12 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
     AppOpenAdService.onLifecycleStateChanged(state);
     if (state == AppLifecycleState.resumed) {
       unawaited(AnnualFocusStreakService.syncOnAppOpen());
+      unawaited(ReferralCouponService.instance.initializeOnStartup());
+      unawaited(
+        ReferralCouponService.instance.redeemPendingReferralIfPossible(
+          source: 'app_resumed',
+        ),
+      );
       unawaited(
         _syncBillingOwnership(
           reason: 'app_foreground',
@@ -318,6 +362,48 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
         'monetization_services_init_failed',
       );
     }
+  }
+
+  Future<void> _startReferralDeepLinkHandling() async {
+    final allowedHosts = AppFeatureConfig.referralDeepLinkAllowedHosts;
+    await _referralDeepLinkService.start(
+      allowedHosts: allowedHosts,
+      onReferralCode: (referralCode, source) {
+        return ReferralCouponService.instance.handleIncomingReferralCode(
+          referralCode,
+          source: source,
+        );
+      },
+      onInvalidReferralLink: (uri, source, reason) async {
+        final now = DateTime.now();
+        final shouldShowToast =
+            mounted &&
+            (_lastInvalidReferralToastAt == null ||
+                now.difference(_lastInvalidReferralToastAt!) >=
+                    _invalidReferralToastThrottle);
+
+        if (shouldShowToast) {
+          _lastInvalidReferralToastAt = now;
+          ModernToast.show(
+            context,
+            message:
+                'Referral link is invalid or unsupported. Ask your friend to share a new link.',
+            type: ToastType.warning,
+          );
+        }
+
+        await OperationalEventService.logEvent(
+          'referral_deep_link_invalid',
+          fields: {
+            'source': source,
+            'reason': reason.analyticsValue,
+            'scheme': uri.scheme.toLowerCase(),
+            'host': uri.host.toLowerCase(),
+            'path': uri.path,
+          },
+        );
+      },
+    );
   }
 
   Future<void> _syncBillingOwnership({
@@ -764,6 +850,8 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
     final navBackgroundColor = colorScheme.surfaceContainerLow;
     final navHeight = ultraCompactNav ? 88.0 : (compactNav ? 100.0 : 112.0);
     final showStartupOverlay = _showStartupNoticeOverlay;
+    final showDisplayNameGate =
+        _showDisplayNameSetupGate && !showStartupOverlay;
     return Scaffold(
       body: Stack(
         children: [
@@ -777,9 +865,18 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
               child: const _StartupNoticeOverlay(),
             ),
           ),
+          if (showDisplayNameGate)
+            Positioned.fill(
+              child: DisplayNameSetupGate(
+                initialDisplayName:
+                    ReferralCouponService.instance.currentSnapshot.displayName,
+                onSave: ReferralCouponService.instance.setDisplayName,
+                onCompleted: _handleDisplayNameSetupCompleted,
+              ),
+            ),
         ],
       ),
-      bottomNavigationBar: keyboardVisible || showStartupOverlay
+      bottomNavigationBar: keyboardVisible || showStartupOverlay || showDisplayNameGate
           ? null
           : DecoratedBox(
               decoration: BoxDecoration(color: navBackgroundColor),

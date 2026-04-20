@@ -63,6 +63,45 @@ def isValidHttpsUrl = { String raw ->
     }
 }
 
+def isValidHostName = { String raw ->
+    def normalized = (raw ?: "").trim().toLowerCase()
+    if (normalized.isEmpty()) {
+        return false
+    }
+
+    if (
+        normalized.contains("://") ||
+        normalized.contains("/") ||
+        normalized.contains(":") ||
+        normalized.contains("?") ||
+        normalized.contains("#")
+    ) {
+        return false
+    }
+
+    if (
+        normalized.length() > 253 ||
+        normalized.startsWith(".") ||
+        normalized.endsWith(".") ||
+        normalized.contains("..")
+    ) {
+        return false
+    }
+
+    def labels = normalized.split(/\./)
+    if (labels.length < 2) {
+        return false
+    }
+
+    labels.every { label ->
+        !label.isEmpty() &&
+        label.length() <= 63 &&
+        (label ==~ /[a-z0-9-]+/) &&
+        !label.startsWith("-") &&
+        !label.endsWith("-")
+    }
+}
+
 def isValidBase64 = { String raw ->
     try {
         java.util.Base64.decoder.decode((raw ?: "").trim())
@@ -146,6 +185,7 @@ def configuredBannerAdUnitId = resolveReleaseConfigValue("ADMOB_ANDROID_BANNER_A
 def configuredRewardedAdUnitId = resolveReleaseConfigValue("ADMOB_ANDROID_REWARDED_AD_UNIT_ID", defaultRewardedAdUnitId)
 def configuredAppOpenAdUnitId = resolveReleaseConfigValue("ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID", defaultAppOpenAdUnitId)
 def configuredRemoveAdsProductId = resolveReleaseConfigValue("REMOVE_ADS_PRODUCT_ID", "")
+def configuredReferralDeepLinkHost = resolveReleaseConfigValue("REFERRAL_DEEP_LINK_HOST", "lockin.app")
 def configuredBillingBackendBaseUrl = resolveReleaseConfigValue("BILLING_BACKEND_BASE_URL", "")
 def configuredBillingBackendSigningPublicKeyB64 =
     resolveReleaseConfigValue("BILLING_BACKEND_SIGNING_PUBLIC_KEY_B64", "")
@@ -155,6 +195,13 @@ def configuredPlayIntegrityCloudProjectNumberRaw =
     resolveReleaseConfigValue("PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER", "0")
 def configuredExpectedReleaseSigningCertSha256 =
     normalizeSigningDigest(resolveReleaseConfigValue("EXPECTED_RELEASE_SIGNING_CERT_SHA256", ""))
+def normalizedReferralDeepLinkHost = configuredReferralDeepLinkHost.trim().toLowerCase()
+if (!isValidHostName(normalizedReferralDeepLinkHost)) {
+    throw new RuntimeException(
+        "REFERRAL_DEEP_LINK_HOST must be a valid hostname without scheme, path, or port."
+    )
+}
+configuredReferralDeepLinkHost = normalizedReferralDeepLinkHost
 def dartObfuscationEnabled =
     (project.findProperty("dart-obfuscation")?.toString()?.toBoolean() ?: false)
 def splitDebugInfoPath =
@@ -370,7 +417,8 @@ android {
         versionName = flutter.versionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders = [
-            admobApplicationId: configuredAdmobAppId
+            admobApplicationId: configuredAdmobAppId,
+            referralDeepLinkHost: configuredReferralDeepLinkHost,
         ]
         buildConfigField "String", "ADMOB_ANDROID_APP_ID", quoteForBuildConfig(configuredAdmobAppId)
         buildConfigField "String", "ADMOB_ANDROID_BANNER_AD_UNIT_ID", quoteForBuildConfig(configuredBannerAdUnitId)

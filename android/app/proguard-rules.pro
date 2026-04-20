@@ -38,8 +38,12 @@
 
 # Billing, ads, and integrity integrations may use reflection / dynamic loading.
 -keep class com.android.billingclient.** { *; }
+-keep class com.google.android.gms.auth.api.identity.** { *; }
+-keep class com.google.android.gms.auth.api.signin.** { *; }
 -keep class com.google.android.gms.ads.** { *; }
 -keep class com.google.android.play.core.integrity.** { *; }
+-dontwarn com.google.android.gms.auth.api.identity.**
+-dontwarn com.google.android.gms.auth.api.signin.**
 -dontwarn com.google.android.play.core.splitcompat.**
 -dontwarn com.google.android.play.core.splitinstall.**
 -dontwarn com.google.android.play.core.tasks.**

@@ -4,6 +4,7 @@ import '../../../core/i18n/app_strings.dart';
 import '../../../core/services/billing_service.dart';
 import '../../../core/services/native_channel_service.dart';
 import '../../../core/services/quiz_action_ad_service.dart';
+import '../../../core/services/referral_coupon_service.dart';
 import '../../../core/services/theme_mode_service.dart';
 import '../../../core/theme/layout_tokens.dart';
 import '../../../core/widgets/app_surfaces.dart';
@@ -41,6 +42,9 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
   Map<String, dynamic> _permissions = const {};
   BillingSnapshot? _billingSnapshot;
   bool _billingBusy = false;
+  bool _referralBusy = false;
+  ReferralCouponSnapshot _referralSnapshot =
+      ReferralCouponService.instance.currentSnapshot;
 
   @override
   void initState() {
@@ -48,14 +52,21 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
     BillingService.snapshotListenable.addListener(
       _handleBillingSnapshotChanged,
     );
+    ReferralCouponService.instance.snapshotListenable.addListener(
+      _handleReferralSnapshotChanged,
+    );
     _loadPermissions();
     _loadBilling(refresh: true);
+    _loadReferralState();
   }
 
   @override
   void dispose() {
     BillingService.snapshotListenable.removeListener(
       _handleBillingSnapshotChanged,
+    );
+    ReferralCouponService.instance.snapshotListenable.removeListener(
+      _handleReferralSnapshotChanged,
     );
     super.dispose();
   }
@@ -66,6 +77,69 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
       return;
     }
     setState(() => _billingSnapshot = snapshot);
+  }
+
+  void _handleReferralSnapshotChanged() {
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _referralSnapshot = ReferralCouponService.instance.currentSnapshot;
+    });
+  }
+
+  Future<void> _loadReferralState() async {
+    await ReferralCouponService.instance.initializeOnStartup();
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _referralSnapshot = ReferralCouponService.instance.currentSnapshot;
+    });
+  }
+
+  Future<void> _handleReferralPrimaryAction() async {
+    if (_referralBusy) {
+      return;
+    }
+    setState(() => _referralBusy = true);
+    try {
+      if (!_referralSnapshot.authenticated) {
+        final signedIn = await ReferralCouponService.instance
+            .signInInteractive();
+        if (!mounted) {
+          return;
+        }
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              signedIn
+                  ? 'Signed in. You can now share your referral link.'
+                  : 'Sign-in was cancelled or failed. Please try again.',
+            ),
+          ),
+        );
+        return;
+      }
+
+      final shared = await ReferralCouponService.instance.shareReferralLink();
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            shared
+                ? 'Referral link shared.'
+                : 'Unable to open share sheet right now.',
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _referralBusy = false);
+      }
+    }
   }
 
   Future<void> _loadPermissions() async {
@@ -241,6 +315,14 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
                     subtitle:
                         'One-time purchase at PHP 99 to skip quiz-action rewarded ads.',
                     child: _buildRemoveAdsSection(context),
+                  ),
+                  const SizedBox(height: 12),
+                  _buildSectionCard(
+                    context,
+                    title: 'Share with Friends',
+                    subtitle:
+                        'Invite friends and both of you earn 2 coupons for each eligible successful referral.',
+                    child: _buildReferralSection(context),
                   ),
                   const SizedBox(height: 12),
                   _buildSectionCard(
@@ -423,6 +505,96 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
         const SizedBox(height: 10),
         Text('Support: ${BillingService.supportEmail()}'),
         Text(BillingService.supportResponseSla()),
+      ],
+    );
+  }
+
+  Widget _buildReferralSection(BuildContext context) {
+    final theme = Theme.of(context);
+    final snapshot = _referralSnapshot;
+    final couponBalance = snapshot.couponBalance;
+    final plural = couponBalance == 1 ? '' : 's';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            Chip(label: Text('Coupons: $couponBalance')),
+            Chip(label: Text('Successful referrals: ${snapshot.successfulReferrals}')),
+            Chip(label: Text('Invites: ${snapshot.invites}')),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Text(
+          'Reward per successful eligible referral: You +2 coupons, your friend +2 coupons. You currently have $couponBalance coupon$plural. Coupons can be used before ad gates in Create Quiz Step 1 and Generate Quiz Step 4.',
+          style: theme.textTheme.bodyMedium,
+        ),
+        if (snapshot.authenticated &&
+            snapshot.referralCode != null &&
+            snapshot.referralCode!.trim().isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Text(
+            'Referral code: ${snapshot.referralCode}',
+            style: theme.textTheme.titleSmall,
+          ),
+        ],
+        if (snapshot.authenticated &&
+            snapshot.referralLink != null &&
+            snapshot.referralLink!.trim().isNotEmpty) ...[
+          const SizedBox(height: 6),
+          SelectableText(
+            snapshot.referralLink!,
+            style: theme.textTheme.bodySmall,
+          ),
+        ],
+        if (snapshot.pendingReferralCode != null &&
+            snapshot.pendingReferralCode!.trim().isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Text(
+            'Pending referral code: ${snapshot.pendingReferralCode}',
+            style: theme.textTheme.bodySmall,
+          ),
+        ],
+        if (snapshot.lastError != null && snapshot.lastError!.trim().isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+              snapshot.lastError!,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.error,
+              ),
+            ),
+          ),
+        const SizedBox(height: 12),
+        AppAdaptiveButtonGroup(
+          children: [
+            FilledButton.icon(
+              onPressed: _referralBusy ? null : _handleReferralPrimaryAction,
+              icon: Icon(
+                snapshot.authenticated
+                    ? Icons.share_rounded
+                    : Icons.login_rounded,
+              ),
+              label: Text(
+                _referralBusy
+                    ? 'Please wait...'
+                    : (snapshot.authenticated
+                          ? 'Share referral link'
+                          : 'Sign in with Google'),
+              ),
+            ),
+            TextButton.icon(
+              onPressed: _referralBusy
+                  ? null
+                  : () => _loadReferralState(),
+              icon: const Icon(Icons.refresh_rounded),
+              label: const Text('Refresh'),
+            ),
+          ],
+        ),
       ],
     );
   }

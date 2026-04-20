@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:lockin_study_before_scroll/core/services/quiz_action_ad_service.dart';
 import 'package:lockin_study_before_scroll/core/services/quiz_generation_mode_service.dart';
+import 'package:lockin_study_before_scroll/core/services/referral_coupon_service.dart';
 import 'package:lockin_study_before_scroll/features/upload/presentation/study_upload_screen.dart';
 
 const _generationOverlayKey = ValueKey<String>('create-quiz-generating-overlay');
@@ -24,11 +25,15 @@ void main() {
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+    QuizActionAdService.debugResetForTesting();
+    ReferralCouponService.instance.debugResetForTesting();
   });
 
   tearDown(() async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, null);
+    QuizActionAdService.debugResetForTesting();
+    ReferralCouponService.instance.debugResetForTesting();
     SharedPreferences.setMockInitialValues({});
   });
 
@@ -197,6 +202,368 @@ Noise disrupts message delivery.
         QuizAdAction.generateQuiz,
       ]),
     );
+  });
+
+  testWidgets('coupon consumes at Step1 before ad fallback', (tester) async {
+    var nextStudyFileId = 1;
+    var nextNoteId = 100;
+    var adAttemptCount = 0;
+    final studyFiles = <Map<String, Object?>>[];
+    final consumedPurposes = <CouponConsumePurpose>[];
+
+    QuizActionAdService.debugSetSkipSdkInitialization(true);
+    QuizActionAdService.debugSetAndroidPlatformOverride(true);
+    QuizActionAdService.debugSetOnlineOverride(() async => true);
+    QuizActionAdService.debugSetEntitlementAccessOverride(
+      ({required bool forceRefresh}) async => false,
+    );
+    QuizActionAdService.debugSetRewardedAttemptOverride(({
+      required QuizAdAction action,
+      required int attemptIndex,
+      required int requiredCompletions,
+    }) async {
+      adAttemptCount += 1;
+      return const QuizAdGateResult(
+        granted: true,
+        usedFallback: false,
+        message: 'Test gate granted.',
+        completedAds: 1,
+        requiredAds: 1,
+      );
+    });
+
+    ReferralCouponService.instance.debugSetConsumeOverride(({
+      required CouponConsumePurpose purpose,
+      String? quizDraftId,
+    }) async {
+      consumedPurposes.add(purpose);
+      if (purpose == CouponConsumePurpose.createQuizStep1) {
+        return const CouponConsumeResult(
+          consumed: true,
+          remainingBalance: 1,
+          transactionId: 'step1-consumed',
+        );
+      }
+      return CouponConsumeResult.notConsumed(remainingBalance: 1);
+    });
+
+    Map<String, Object?> normalizeStudyFile(Map<Object?, Object?> raw) {
+      return {
+        'id': (raw['id'] as num?)?.toInt(),
+        'file_name': '${raw['file_name'] ?? ''}',
+        'file_type': '${raw['file_type'] ?? 'text'}',
+        'extracted_text': '${raw['extracted_text'] ?? ''}',
+        'extracted_images': raw['extracted_images'] ?? const <Object?>[],
+        'created_at':
+            '${raw['created_at'] ?? DateTime.now().toIso8601String()}',
+      };
+    }
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          switch (call.method) {
+            case 'getStudyFiles':
+              final sorted = List<Map<String, Object?>>.from(studyFiles)
+                ..sort(
+                  (left, right) => ((right['id'] as int?) ?? 0).compareTo(
+                    (left['id'] as int?) ?? 0,
+                  ),
+                );
+              return sorted;
+            case 'insertStudyFile':
+              final args = Map<Object?, Object?>.from(
+                call.arguments as Map<Object?, Object?>,
+              );
+              final rawStudyFile = Map<Object?, Object?>.from(
+                args['studyFile'] as Map<Object?, Object?>,
+              );
+              final normalized = normalizeStudyFile(rawStudyFile);
+              final fileName = (normalized['file_name'] as String)
+                  .trim()
+                  .toLowerCase();
+              final existingIndex = studyFiles.indexWhere(
+                (entry) =>
+                    (entry['file_name'] as String).trim().toLowerCase() ==
+                    fileName,
+              );
+              if (existingIndex >= 0) {
+                final existingId =
+                    (studyFiles[existingIndex]['id'] as int?) ?? 0;
+                studyFiles[existingIndex] = {
+                  ...studyFiles[existingIndex],
+                  ...normalized,
+                  'id': existingId,
+                };
+                return existingId;
+              }
+              final assignedId = nextStudyFileId++;
+              studyFiles.add({...normalized, 'id': assignedId});
+              return assignedId;
+            case 'insertNote':
+              return nextNoteId++;
+            case 'getNotes':
+              return <Map<String, Object?>>[];
+            case 'insertQuestions':
+              return null;
+            case 'getStudyStatsRange':
+              return <Map<String, Object?>>[];
+            case 'getLockedApps':
+              return <Map<String, Object?>>[];
+            case 'getQuestions':
+            case 'getQuestionsBySourceFile':
+              return <Map<String, Object?>>[];
+            default:
+              return null;
+          }
+        });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StudyUploadScreen(
+            internetCheckOverride: () async => const QuizInternetConnectionStatus(
+              isOnline: true,
+              checkFailed: false,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.pumpAndSettle();
+
+    final createButtons = tester
+        .widgetList<FilledButton>(
+          find.widgetWithText(FilledButton, 'Watch Ad to Create Quiz'),
+        )
+        .where((button) => button.onPressed != null)
+        .toList(growable: false);
+    expect(createButtons, isNotEmpty);
+    createButtons.first.onPressed!.call();
+    await tester.pumpAndSettle();
+
+    expect(
+      consumedPurposes,
+      contains(CouponConsumePurpose.createQuizStep1),
+    );
+    expect(adAttemptCount, 0);
+
+    // Drain the ad-prime timeout timer started during environment refresh.
+    await tester.pump(const Duration(seconds: 13));
+  });
+
+  testWidgets('coupon consumes at Step4 before ad fallback', (tester) async {
+    var nextStudyFileId = 1;
+    var nextNoteId = 100;
+    final studyFiles = <Map<String, Object?>>[];
+    final consumedPurposes = <CouponConsumePurpose>[];
+    final requestedAdActions = <QuizAdAction>[];
+
+    ReferralCouponService.instance.debugSetConsumeOverride(({
+      required CouponConsumePurpose purpose,
+      String? quizDraftId,
+    }) async {
+      consumedPurposes.add(purpose);
+      if (purpose == CouponConsumePurpose.generateQuizStep4) {
+        return const CouponConsumeResult(
+          consumed: true,
+          remainingBalance: 0,
+          transactionId: 'step4-consumed',
+        );
+      }
+      return CouponConsumeResult.notConsumed(remainingBalance: 1);
+    });
+
+    Map<String, Object?> normalizeStudyFile(Map<Object?, Object?> raw) {
+      return {
+        'id': (raw['id'] as num?)?.toInt(),
+        'file_name': '${raw['file_name'] ?? ''}',
+        'file_type': '${raw['file_type'] ?? 'text'}',
+        'extracted_text': '${raw['extracted_text'] ?? ''}',
+        'extracted_images': raw['extracted_images'] ?? const <Object?>[],
+        'created_at':
+            '${raw['created_at'] ?? DateTime.now().toIso8601String()}',
+      };
+    }
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          switch (call.method) {
+            case 'getStudyFiles':
+              final sorted = List<Map<String, Object?>>.from(studyFiles)
+                ..sort(
+                  (left, right) => ((right['id'] as int?) ?? 0).compareTo(
+                    (left['id'] as int?) ?? 0,
+                  ),
+                );
+              return sorted;
+            case 'insertStudyFile':
+              final args = Map<Object?, Object?>.from(
+                call.arguments as Map<Object?, Object?>,
+              );
+              final rawStudyFile = Map<Object?, Object?>.from(
+                args['studyFile'] as Map<Object?, Object?>,
+              );
+              final normalized = normalizeStudyFile(rawStudyFile);
+              final fileName = (normalized['file_name'] as String)
+                  .trim()
+                  .toLowerCase();
+              final existingIndex = studyFiles.indexWhere(
+                (entry) =>
+                    (entry['file_name'] as String).trim().toLowerCase() ==
+                    fileName,
+              );
+              if (existingIndex >= 0) {
+                final existingId =
+                    (studyFiles[existingIndex]['id'] as int?) ?? 0;
+                studyFiles[existingIndex] = {
+                  ...studyFiles[existingIndex],
+                  ...normalized,
+                  'id': existingId,
+                };
+                return existingId;
+              }
+              final assignedId = nextStudyFileId++;
+              studyFiles.add({...normalized, 'id': assignedId});
+              return assignedId;
+            case 'insertNote':
+              return nextNoteId++;
+            case 'getNotes':
+              return <Map<String, Object?>>[];
+            case 'insertQuestions':
+              return null;
+            case 'getStudyStatsRange':
+              return <Map<String, Object?>>[];
+            case 'getLockedApps':
+              return <Map<String, Object?>>[];
+            case 'getQuestions':
+            case 'getQuestionsBySourceFile':
+              return <Map<String, Object?>>[];
+            default:
+              return null;
+          }
+        });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StudyUploadScreen(
+            internetCheckOverride:
+                () async => const QuizInternetConnectionStatus(
+                  isOnline: true,
+                  checkFailed: false,
+                ),
+            quizActionAccessOverride: (action) async {
+              requestedAdActions.add(action);
+              return true;
+            },
+            forceCouponCheckBeforeQuizActionOverride: true,
+          ),
+        ),
+      ),
+    );
+
+    await tester.pumpAndSettle();
+
+    final createFinder = find.widgetWithText(
+      FilledButton,
+      'Watch Ad to Create Quiz',
+    );
+    expect(createFinder, findsOneWidget);
+    await tester.tap(createFinder);
+    await tester.pump();
+    await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(seconds: 2));
+    });
+    await tester.pump();
+
+    Finder resolveTitleFieldFinder() {
+      final textFieldFinder = find.widgetWithText(TextField, 'Study file title');
+      if (textFieldFinder.evaluate().isNotEmpty) {
+        return textFieldFinder;
+      }
+      return find.widgetWithText(TextFormField, 'Study file title');
+    }
+
+    var titleFieldFinder = resolveTitleFieldFinder();
+    var titleFieldVisible = titleFieldFinder.evaluate().isNotEmpty;
+    for (var i = 0; i < 150 && !titleFieldVisible; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+      titleFieldFinder = resolveTitleFieldFinder();
+      titleFieldVisible = titleFieldFinder.evaluate().isNotEmpty;
+    }
+    expect(
+      consumedPurposes,
+      contains(CouponConsumePurpose.createQuizStep1),
+    );
+    expect(
+      requestedAdActions,
+      contains(QuizAdAction.createQuiz),
+    );
+    expect(titleFieldVisible, isTrue);
+    await tester.enterText(titleFieldFinder, 'Step4 Coupon Quiz');
+    await tester.pumpAndSettle();
+
+    Future<void> tapEnabledNextStep() async {
+      final nextButtons = tester
+          .widgetList<FilledButton>(find.widgetWithText(FilledButton, 'Next'))
+          .where((button) => button.onPressed != null)
+          .toList(growable: false);
+      expect(nextButtons, isNotEmpty);
+      nextButtons.first.onPressed!.call();
+      await tester.pumpAndSettle();
+    }
+
+    await tapEnabledNextStep();
+    await tapEnabledNextStep();
+
+    await tester.tap(find.text('True/False'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.widgetWithText(FilledButton, 'Next'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField).last, '''
+Sender encodes messages.
+Receivers decode messages.
+Feedback helps improve clarity.
+''');
+    await tester.pumpAndSettle();
+
+    final generateFinder = find.widgetWithText(
+      FilledButton,
+      'Watch ad to generate',
+    );
+    expect(generateFinder, findsOneWidget);
+    await tester.tap(generateFinder);
+    await tester.pump();
+    await _pumpUntilGenerationOverlayClears(tester);
+    await tester.pump(const Duration(milliseconds: 200));
+
+    final successTitleFinder = find.text('Quiz created successfully.');
+    if (successTitleFinder.evaluate().isNotEmpty) {
+      await tester.tap(find.widgetWithText(FilledButton, 'Continue'));
+      await tester.pumpAndSettle();
+    }
+
+    expect(
+      consumedPurposes,
+      containsAllInOrder(<CouponConsumePurpose>[
+        CouponConsumePurpose.createQuizStep1,
+        CouponConsumePurpose.generateQuizStep4,
+      ]),
+    );
+    expect(
+      requestedAdActions,
+      contains(QuizAdAction.createQuiz),
+    );
+    expect(
+      requestedAdActions.where((action) => action == QuizAdAction.generateQuiz),
+      isEmpty,
+    );
+
+    // Drain any ad-prime timeout timers started by environment refresh.
+    await tester.pump(const Duration(seconds: 13));
   });
 
   testWidgets(

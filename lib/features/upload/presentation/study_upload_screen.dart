@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:io';
 
@@ -27,6 +28,7 @@ import '../../../core/services/quiz_action_ad_service.dart';
 import '../../../core/services/quiz_generation_feedback_service.dart';
 import '../../../core/services/quiz_generation_follow_up_service.dart';
 import '../../../core/services/quiz_generation_mode_service.dart';
+import '../../../core/services/referral_coupon_service.dart';
 import '../../../core/services/source_file_quiz_set_config_service.dart';
 import '../../../core/services/sync_queue_service.dart';
 import 'quiz_set_editor_screen.dart';
@@ -244,6 +246,7 @@ class StudyUploadScreen extends StatefulWidget {
     this.onQuizCreated,
     this.internetCheckOverride,
     this.quizActionAccessOverride,
+    this.forceCouponCheckBeforeQuizActionOverride = false,
   });
 
   final bool guidedMode;
@@ -251,6 +254,7 @@ class StudyUploadScreen extends StatefulWidget {
   final VoidCallback? onQuizCreated;
   final Future<QuizInternetConnectionStatus> Function()? internetCheckOverride;
   final Future<bool> Function(QuizAdAction action)? quizActionAccessOverride;
+  final bool forceCouponCheckBeforeQuizActionOverride;
 
   @override
   State<StudyUploadScreen> createState() => _StudyUploadScreenState();
@@ -274,6 +278,8 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
   static const _guidedStepContent = 3;
   static const _guidedStepGenerate = 4;
   static const _aiOnlyModeKey = 'ai_only_generation_mode';
+  static const _activeCreationCouponSessionStateKey =
+      'upload_active_creation_coupon_session_v1';
   static const Set<String> _supportedUploadExtensions = {
     'pdf',
     'doc',
@@ -317,6 +323,7 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
   final _db = DatabaseHelper.instance;
   final _service = NoteToQuizService();
   final _sync = SyncQueueService.instance;
+  final _referralCouponService = ReferralCouponService.instance;
   final _sourceFileQuizSetConfigService =
       const SourceFileQuizSetConfigService();
   final _titleController = TextEditingController();
@@ -341,6 +348,7 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
   bool _isGenerateActionLocked = false;
   String? _activeGeneratingSourceFileName;
   String _setupStatus = 'Ready to upload and generate quiz questions.';
+  int _couponBalance = 0;
   QuizGenerationAvailability? _generationAvailability;
   bool _creatingQuizFlow = false;
   int _createQuizStep = _createStepTitle;
@@ -356,6 +364,11 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
   VoidCallback? _refreshCreateQuizWizardUi;
   bool _allowImmediateCreateQuizWizardPop = false;
   bool _createQuizExitDialogOpen = false;
+  bool _createQuizExitInProgress = false;
+  bool _reconcilingCreationCouponSession = false;
+  String? _activeCreationSessionId;
+  Set<CouponConsumePurpose> _consumedCouponPurposesForActiveSession =
+      <CouponConsumePurpose>{};
   final _createQuizWizardScrollController = ScrollController();
 
   bool get _isAiIntegrationLocked => !AppFeatureConfig.aiIntegrationUnlocked;
@@ -381,6 +394,14 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
     _initializeQuizTypeDefaults();
     _loadFiles();
     _refreshGenerationEnvironment();
+    _couponBalance =
+      _referralCouponService.currentSnapshot.couponBalance
+        .clamp(0, 1 << 30)
+        .toInt();
+    _referralCouponService.snapshotListenable.addListener(
+      _handleReferralSnapshotChanged,
+    );
+    unawaited(_restoreAndReconcileCreationCouponSession(source: 'screen_init'));
   }
 
   Future<void> _setAiOnlyMode(bool value) async {
@@ -571,7 +592,8 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
 
   Future<void> _shareApp() async {
     try {
-      final shared = await AppShareService.shareApp();
+      final sharedByReferral = await _referralCouponService.shareReferralLink();
+      final shared = sharedByReferral || await AppShareService.shareApp();
       if (!mounted || shared) {
         return;
       }
@@ -614,6 +636,9 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _referralCouponService.snapshotListenable.removeListener(
+      _handleReferralSnapshotChanged,
+    );
     _titleController.removeListener(_handleTitleChanged);
     _textController.removeListener(_handleNotesChanged);
     _extractedTextFocusNode.removeListener(_handleExtractedTextFocusChanged);
@@ -629,7 +654,23 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _refreshGenerationEnvironment();
+      unawaited(
+        _restoreAndReconcileCreationCouponSession(source: 'app_resumed'),
+      );
     }
+  }
+
+  void _handleReferralSnapshotChanged() {
+    final nextBalance =
+      _referralCouponService.currentSnapshot.couponBalance
+        .clamp(0, 1 << 30)
+        .toInt();
+    if (!mounted || nextBalance == _couponBalance) {
+      return;
+    }
+    setState(() {
+      _couponBalance = nextBalance;
+    });
   }
 
   @override
@@ -674,6 +715,187 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
     if (notifyWizardUi) {
       _notifyCreateQuizWizardUiChanged();
     }
+  }
+
+  Future<String> _ensureActiveCreationCouponSessionId() async {
+    final existing = _activeCreationSessionId;
+    if (existing != null && existing.isNotEmpty) {
+      return existing;
+    }
+
+    final created = _referralCouponService.createCreationSessionId();
+    _activeCreationSessionId = created;
+    _consumedCouponPurposesForActiveSession = <CouponConsumePurpose>{};
+    await _persistActiveCreationCouponSessionState();
+    return created;
+  }
+
+  Future<void> _persistActiveCreationCouponSessionState() async {
+    final prefs = await SharedPreferences.getInstance();
+    final sessionId = _activeCreationSessionId?.trim();
+    if (sessionId == null || sessionId.isEmpty) {
+      await prefs.remove(_activeCreationCouponSessionStateKey);
+      return;
+    }
+
+    final payload = <String, Object?>{
+      'sessionId': sessionId,
+      'consumedPurposes': _consumedCouponPurposesForActiveSession
+          .map((purpose) => purpose.apiValue)
+          .toList(growable: false),
+    };
+    await prefs.setString(
+      _activeCreationCouponSessionStateKey,
+      jsonEncode(payload),
+    );
+  }
+
+  Future<void> _clearActiveCreationCouponSessionState() async {
+    _activeCreationSessionId = null;
+    _consumedCouponPurposesForActiveSession = <CouponConsumePurpose>{};
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_activeCreationCouponSessionStateKey);
+  }
+
+  Future<void> _restoreAndReconcileCreationCouponSession({
+    required String source,
+  }) async {
+    if (_reconcilingCreationCouponSession) {
+      return;
+    }
+
+    _reconcilingCreationCouponSession = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_activeCreationCouponSessionStateKey)?.trim();
+      if (raw == null || raw.isEmpty) {
+        return;
+      }
+
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) {
+        await prefs.remove(_activeCreationCouponSessionStateKey);
+        return;
+      }
+
+      final map = Map<String, dynamic>.from(decoded.cast<String, dynamic>());
+      final restoredSessionId =
+          (map['sessionId'] as String?)?.trim().toLowerCase();
+      if (restoredSessionId == null || restoredSessionId.isEmpty) {
+        await prefs.remove(_activeCreationCouponSessionStateKey);
+        return;
+      }
+
+      final restoredPurposes = <CouponConsumePurpose>{};
+      final rawPurposes = map['consumedPurposes'];
+      if (rawPurposes is List) {
+        for (final entry in rawPurposes) {
+          final purpose = couponConsumePurposeFromApiValue('${entry ?? ''}');
+          if (purpose != null) {
+            restoredPurposes.add(purpose);
+          }
+        }
+      }
+
+      _activeCreationSessionId = restoredSessionId;
+      _consumedCouponPurposesForActiveSession = restoredPurposes;
+
+      if (_createQuizExitInProgress || _creatingQuizFlow) {
+        return;
+      }
+      if (restoredPurposes.isEmpty) {
+        await _clearActiveCreationCouponSessionState();
+        return;
+      }
+
+      await _refundActiveCreationCouponSessionIfNeeded(
+        source: source,
+        reason: 'quiz_creation_abandoned',
+      );
+    } catch (_) {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_activeCreationCouponSessionStateKey);
+    } finally {
+      _reconcilingCreationCouponSession = false;
+    }
+  }
+
+  Future<void> _refundActiveCreationCouponSessionIfNeeded({
+    required String source,
+    String reason = 'quiz_creation_abandoned',
+  }) async {
+    final creationSessionId = _activeCreationSessionId;
+    if (creationSessionId == null || creationSessionId.isEmpty) {
+      await _clearActiveCreationCouponSessionState();
+      return;
+    }
+
+    final purposes = _consumedCouponPurposesForActiveSession.toList(
+      growable: false,
+    );
+    if (purposes.isEmpty) {
+      await _clearActiveCreationCouponSessionState();
+      return;
+    }
+
+    for (final purpose in purposes) {
+      await _referralCouponService.refundCreationCoupon(
+        purpose: purpose,
+        creationSessionId: creationSessionId,
+        reason: reason,
+      );
+    }
+
+    await OperationalEventService.logEvent(
+      'coupon_refund_requested',
+      fields: {
+        'source': source,
+        'creationSessionId': creationSessionId,
+        'consumedPurposes': purposes.map((e) => e.apiValue).toList(),
+        'timestamp': DateTime.now().toIso8601String(),
+      },
+    );
+
+    await _clearActiveCreationCouponSessionState();
+  }
+
+  Future<void> _completeActiveCreationCouponSessionIfNeeded({
+    required String source,
+    String reason = 'quiz_creation_completed',
+  }) async {
+    final creationSessionId = _activeCreationSessionId;
+    if (creationSessionId == null || creationSessionId.isEmpty) {
+      await _clearActiveCreationCouponSessionState();
+      return;
+    }
+
+    final purposes = _consumedCouponPurposesForActiveSession.toList(
+      growable: false,
+    );
+    if (purposes.isEmpty) {
+      await _clearActiveCreationCouponSessionState();
+      return;
+    }
+
+    for (final purpose in purposes) {
+      await _referralCouponService.completeCreationCoupon(
+        purpose: purpose,
+        creationSessionId: creationSessionId,
+        reason: reason,
+      );
+    }
+
+    await OperationalEventService.logEvent(
+      'coupon_creation_completed',
+      fields: {
+        'source': source,
+        'creationSessionId': creationSessionId,
+        'consumedPurposes': purposes.map((e) => e.apiValue).toList(),
+        'timestamp': DateTime.now().toIso8601String(),
+      },
+    );
+
+    await _clearActiveCreationCouponSessionState();
   }
 
   void _ensureTitleFromSelectedFile() {
@@ -1086,10 +1308,13 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
 
   Future<bool> _requestQuizActionAccess(QuizAdAction action) async {
     final override = widget.quizActionAccessOverride;
-    if (override != null) {
+    if (override != null && !widget.forceCouponCheckBeforeQuizActionOverride) {
       return override(action);
     }
-    return _requireQuizActionAccess(action);
+    return _requireQuizActionAccess(
+      action,
+      adAccessOverride: override,
+    );
   }
 
   Future<void> _copyPostExtractionText(
@@ -2270,7 +2495,33 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
     return 'Could not read text from $fileName. Try another copy or export it as .docx or .pdf.';
   }
 
-  Future<bool> _requireQuizActionAccess(QuizAdAction action) async {
+  CouponConsumePurpose _couponPurposeForAction(QuizAdAction action) {
+    switch (action) {
+      case QuizAdAction.createQuiz:
+        return CouponConsumePurpose.createQuizStep1;
+      case QuizAdAction.generateQuiz:
+        return CouponConsumePurpose.generateQuizStep4;
+    }
+  }
+
+  String? _quizDraftIdForCouponAction(QuizAdAction action) {
+    final title = _titleController.text.trim();
+    if (title.isNotEmpty) {
+      return title;
+    }
+    if (action == QuizAdAction.generateQuiz) {
+      final sourceName = _selectedSourceFileName?.trim();
+      if (sourceName != null && sourceName.isNotEmpty) {
+        return sourceName;
+      }
+    }
+    return null;
+  }
+
+  Future<bool> _requireQuizActionAccess(
+    QuizAdAction action, {
+    Future<bool> Function(QuizAdAction action)? adAccessOverride,
+  }) async {
     if (_isActionGateBusy) {
       return false;
     }
@@ -2281,10 +2532,54 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
     });
 
     try {
-      final result = await QuizActionAdService.requireAccess(
-        context,
-        action: action,
+      final creationSessionId = await _ensureActiveCreationCouponSessionId();
+      final purpose = _couponPurposeForAction(action);
+      final couponResult = await _referralCouponService.consumeCoupon(
+        purpose: purpose,
+        quizDraftId: _quizDraftIdForCouponAction(action),
+        creationSessionId: creationSessionId,
       );
+      if (!mounted) {
+        return couponResult.consumed;
+      }
+
+      if (couponResult.consumed) {
+        _consumedCouponPurposesForActiveSession.add(purpose);
+        await _persistActiveCreationCouponSessionState();
+        setState(() {
+          _couponBalance = couponResult.remainingBalance;
+          _setupStatus = action == QuizAdAction.createQuiz
+              ? 'Create Quiz unlocked with 1 coupon.'
+              : 'Generate Quiz unlocked with 1 coupon.';
+        });
+        ModernToast.show(
+          context,
+          message: _setupStatus,
+          type: ToastType.success,
+          duration: const Duration(milliseconds: 2200),
+        );
+        await _refreshGenerationEnvironment();
+        return true;
+      }
+
+      final QuizAdGateResult result;
+      if (adAccessOverride != null) {
+        final granted = await adAccessOverride(action);
+        result = QuizAdGateResult(
+          granted: granted,
+          usedFallback: false,
+          message: granted
+              ? '${action.label} access granted.'
+              : '${action.label} access denied.',
+          completedAds: granted ? 1 : 0,
+          requiredAds: 1,
+        );
+      } else {
+        result = await QuizActionAdService.requireAccess(
+          context,
+          action: action,
+        );
+      }
       await _refreshGenerationEnvironment();
       if (!mounted) {
         return result.granted;
@@ -2550,6 +2845,39 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
       child: Icon(
         Icons.broken_image_outlined,
         color: colorScheme.onSurfaceVariant,
+      ),
+    );
+  }
+
+  Widget _buildCouponBalanceHint(
+    ThemeData theme, {
+    required String actionContextLabel,
+  }) {
+    final plural = _couponBalance == 1 ? '' : 's';
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: theme.colorScheme.outlineVariant),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            Icons.local_offer_outlined,
+            size: 18,
+            color: theme.colorScheme.primary,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Coupons: $_couponBalance coupon$plural. Coupons auto-apply before ads for $actionContextLabel.',
+              style: theme.textTheme.bodySmall?.copyWith(height: 1.25),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -2934,6 +3262,9 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
           sourceFileName: generatedSourceFile,
           extractedImages: generatedImagesSnapshot,
           guidedStep: guidedStep,
+        );
+        await _completeActiveCreationCouponSessionIfNeeded(
+          source: 'generation_success',
         );
         if (mounted) {
           setState(() {
@@ -3436,6 +3767,11 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
   }
 
   void _closeCreateQuizFlow() {
+    unawaited(
+      _refundActiveCreationCouponSessionIfNeeded(
+        source: 'inline_create_flow_cancel',
+      ),
+    );
     setState(() {
       _creatingQuizFlow = false;
       _createQuizStep = _createStepTitle;
@@ -3494,15 +3830,34 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
 
   Future<void> _handleCreateQuizWizardBackPressed(
     BuildContext wizardContext,
+    {
+      bool bypassDiscardConfirmation = false,
+    }
   ) async {
-    if (_allowImmediateCreateQuizWizardPop || !wizardContext.mounted) {
+    if (_allowImmediateCreateQuizWizardPop ||
+        !wizardContext.mounted ||
+        _createQuizExitInProgress) {
+      return;
+    }
+    _createQuizExitInProgress = true;
+    if (bypassDiscardConfirmation) {
+      await _refundActiveCreationCouponSessionIfNeeded(
+        source: 'wizard_back_bypass',
+      );
+      await _popCreateQuizWizard(wizardContext);
+      _createQuizExitInProgress = false;
       return;
     }
     if (!_shouldConfirmDiscardCreateQuizFlow()) {
+      await _refundActiveCreationCouponSessionIfNeeded(
+        source: 'wizard_back_without_confirmation',
+      );
       await _popCreateQuizWizard(wizardContext);
+      _createQuizExitInProgress = false;
       return;
     }
     if (_createQuizExitDialogOpen) {
+      _createQuizExitInProgress = false;
       return;
     }
 
@@ -3511,8 +3866,12 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
     _createQuizExitDialogOpen = false;
 
     if (shouldDiscard && wizardContext.mounted) {
+      await _refundActiveCreationCouponSessionIfNeeded(
+        source: 'wizard_back_discard_confirmation',
+      );
       await _popCreateQuizWizard(wizardContext);
     }
+    _createQuizExitInProgress = false;
   }
 
   bool _isCurrentCreateStepReady() {
@@ -3598,10 +3957,15 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
       return;
     }
 
+    await _ensureActiveCreationCouponSessionId();
+
     final accessGranted = await _requestQuizActionAccess(
       QuizAdAction.createQuiz,
     );
     if (!accessGranted || !mounted) {
+      if (_consumedCouponPurposesForActiveSession.isEmpty) {
+        await _clearActiveCreationCouponSessionState();
+      }
       return;
     }
     await _openCreateQuizWizardPage();
@@ -3680,7 +4044,10 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
 
                 Future<void> goBack() async {
                   if (_createQuizStep == _createStepTitle) {
-                    await _handleCreateQuizWizardBackPressed(wizardContext);
+                    await _handleCreateQuizWizardBackPressed(
+                      wizardContext,
+                      bypassDiscardConfirmation: true,
+                    );
                     return;
                   }
                   _previousCreateQuizStep();
@@ -3699,14 +4066,20 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
                       );
                       return;
                     }
-                    await _handleCreateQuizWizardBackPressed(wizardContext);
+                    await _handleCreateQuizWizardBackPressed(
+                      wizardContext,
+                      bypassDiscardConfirmation: true,
+                    );
                   },
                   child: Scaffold(
                     appBar: AppBar(
                       leading: BackButton(
                         onPressed: () {
                           unawaited(
-                            _handleCreateQuizWizardBackPressed(wizardContext),
+                            _handleCreateQuizWizardBackPressed(
+                              wizardContext,
+                              bypassDiscardConfirmation: true,
+                            ),
                           );
                         },
                       ),
@@ -4448,6 +4821,11 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
                     const SizedBox(height: 10),
                     _buildLiveStatusCard(theme),
                     const SizedBox(height: 10),
+                    _buildCouponBalanceHint(
+                      theme,
+                      actionContextLabel: 'Create Quiz and Generate Quiz',
+                    ),
+                    const SizedBox(height: 10),
                     SizedBox(
                       width: double.infinity,
                       child: FilledButton.icon(
@@ -4588,6 +4966,12 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
                           accentColor: theme.colorScheme.primary,
                         ),
                         const SizedBox(height: 8),
+                        _buildCouponBalanceHint(
+                          theme,
+                          actionContextLabel:
+                              'Create Quiz and Generate Quiz',
+                        ),
+                        const SizedBox(height: 8),
                         AppSectionCard(
                           accentColor: theme.colorScheme.primary,
                           child: _buildCreateQuizStepContent(
@@ -4643,6 +5027,11 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
                       accentColor: theme.colorScheme.primary,
                     ),
                     const SizedBox(height: 10),
+                    _buildCouponBalanceHint(
+                      theme,
+                      actionContextLabel: 'Create Quiz and Generate Quiz',
+                    ),
+                    const SizedBox(height: 10),
                     Expanded(
                       child: AppSectionCard(
                         accentColor: theme.colorScheme.primary,
@@ -4671,6 +5060,11 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     _buildLiveStatusCard(theme),
+                    const SizedBox(height: 10),
+                    _buildCouponBalanceHint(
+                      theme,
+                      actionContextLabel: 'Create Quiz and Generate Quiz',
+                    ),
                     const SizedBox(height: 10),
                     SizedBox(
                       width: double.infinity,

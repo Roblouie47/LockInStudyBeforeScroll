@@ -4,6 +4,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:lockin_study_before_scroll/core/services/issue_report_service.dart';
+import 'package:lockin_study_before_scroll/core/services/referral_coupon_service.dart';
+import 'package:lockin_study_before_scroll/core/theme/app_theme.dart';
 import 'package:lockin_study_before_scroll/features/home/presentation/home_modern_dashboard.dart';
 
 void main() {
@@ -50,6 +52,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     await IssueReportService.debugResetRateLimitForTesting();
     IssueReportService.debugSetPreferNativeEmailLauncherForTesting(null);
+    ReferralCouponService.instance.debugResetForTesting();
   });
 
   tearDown(() async {
@@ -57,6 +60,7 @@ void main() {
         .setMockMethodCallHandler(channel, null);
     SharedPreferences.setMockInitialValues({});
     await IssueReportService.debugResetRateLimitForTesting();
+    ReferralCouponService.instance.debugResetForTesting();
   });
 
   testWidgets('start protection activates on first tap', (tester) async {
@@ -956,4 +960,667 @@ void main() {
       await expectNoOverflow(tester);
     },
   );
+
+  testWidgets(
+    'Home shows Invite Friends quick action and opens referral flow without changing other actions',
+    (tester) async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'checkPermissions':
+                return {
+                  'usageStats': true,
+                  'overlay': true,
+                  'accessibility': true,
+                };
+              case 'getMonitoringHealth':
+                return {'is_running': false, 'last_heartbeat_at_ms': 0};
+              case 'getMonitoringDiagnostics':
+                return {
+                  'loop_count': 0,
+                  'avg_poll_delay_ms': 0.0,
+                  'lock_triggers': 0,
+                  'used_heap_mb': 0.0,
+                  'process_pss_mb': 0.0,
+                  'battery_percent': -1,
+                  'monitor_profile': 'unknown',
+                };
+              case 'startMonitoring':
+              case 'stopMonitoring':
+                return true;
+              default:
+                return null;
+            }
+          });
+
+      final tabIndex = ValueNotifier<int>(0);
+      addTearDown(tabIndex.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: HomeDashboardScreen(
+            activeTabIndexListenable: tabIndex,
+            showUploadHint: false,
+            onTapUploadCta: () {},
+            onStartGuidedSetup: () async {},
+          ),
+        ),
+      );
+
+      await tester.pumpAndSettle(const Duration(milliseconds: 400));
+
+      final inviteFinder = find.text('Invite Friends');
+      await tester.scrollUntilVisible(
+        inviteFinder.first,
+        220,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Create Quiz'), findsOneWidget);
+      expect(find.text('Take a Quiz'), findsOneWidget);
+      expect(find.text('Support'), findsOneWidget);
+      expect(inviteFinder, findsOneWidget);
+      expect(
+        find.text('Share your referral link. You +2, friend +2 coupons.'),
+        findsOneWidget,
+      );
+      final inviteInkFinder = find
+          .ancestor(of: inviteFinder.first, matching: find.byType(Ink))
+          .first;
+      final inviteIcon = tester.widget<Icon>(
+        find.descendant(
+          of: inviteInkFinder,
+          matching: find.byIcon(Icons.group_add_rounded),
+        ),
+      );
+      expect(inviteIcon.semanticLabel, 'Invite Friends');
+
+      await tester.tap(inviteFinder.first);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Share with Friends'), findsOneWidget);
+      expect(find.textContaining('both of you earn 2 coupons'), findsOneWidget);
+      expect(
+        find.textContaining('You +2 coupons, your friend +2 coupons.'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Sign in with Google').evaluate().isNotEmpty ||
+            find.text('Share referral link').evaluate().isNotEmpty,
+        isTrue,
+      );
+    },
+  );
+
+  testWidgets(
+    'Invite Friends card uses the same quick-action card style pattern as neighboring Home actions',
+    (tester) async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'checkPermissions':
+                return {
+                  'usageStats': true,
+                  'overlay': true,
+                  'accessibility': true,
+                };
+              case 'getMonitoringHealth':
+                return {'is_running': false, 'last_heartbeat_at_ms': 0};
+              case 'getMonitoringDiagnostics':
+                return {
+                  'loop_count': 0,
+                  'avg_poll_delay_ms': 0.0,
+                  'lock_triggers': 0,
+                  'used_heap_mb': 0.0,
+                  'process_pss_mb': 0.0,
+                  'battery_percent': -1,
+                  'monitor_profile': 'unknown',
+                };
+              case 'startMonitoring':
+              case 'stopMonitoring':
+                return true;
+              default:
+                return null;
+            }
+          });
+
+      final tabIndex = ValueNotifier<int>(0);
+      addTearDown(tabIndex.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: HomeDashboardScreen(
+            activeTabIndexListenable: tabIndex,
+            showUploadHint: false,
+            onTapUploadCta: () {},
+            onStartGuidedSetup: () async {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle(const Duration(milliseconds: 400));
+
+      final inviteFinder = find.text('Invite Friends').first;
+      await tester.scrollUntilVisible(
+        inviteFinder,
+        220,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+
+      final inviteInkFinder = find
+          .ancestor(
+            of: find.text('Invite Friends').first,
+            matching: find.byType(Ink),
+          )
+          .first;
+      final supportInkFinder = find
+          .ancestor(of: find.text('Support').first, matching: find.byType(Ink))
+          .first;
+
+      final inviteInk = tester.widget<Ink>(inviteInkFinder);
+      final supportInk = tester.widget<Ink>(supportInkFinder);
+      expect(inviteInk.padding, supportInk.padding);
+
+      final inviteDecoration = inviteInk.decoration! as BoxDecoration;
+      final supportDecoration = supportInk.decoration! as BoxDecoration;
+      expect(inviteDecoration.borderRadius, supportDecoration.borderRadius);
+      expect(
+        inviteDecoration.border.runtimeType,
+        supportDecoration.border.runtimeType,
+      );
+      expect(
+        inviteDecoration.boxShadow?.length,
+        supportDecoration.boxShadow?.length,
+      );
+
+      final inviteIcon = tester.widget<Icon>(
+        find.descendant(
+          of: inviteInkFinder,
+          matching: find.byIcon(Icons.group_add_rounded),
+        ),
+      );
+      final supportIcon = tester.widget<Icon>(
+        find.descendant(
+          of: supportInkFinder,
+          matching: find.byIcon(Icons.support_agent_rounded),
+        ),
+      );
+      expect(inviteIcon.size, supportIcon.size);
+    },
+  );
+
+  testWidgets(
+    'Invite Friends quick-action follows the same light and dark theme adaptation as other Home action cards',
+    (tester) async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'checkPermissions':
+                return {
+                  'usageStats': true,
+                  'overlay': true,
+                  'accessibility': true,
+                };
+              case 'getMonitoringHealth':
+                return {'is_running': false, 'last_heartbeat_at_ms': 0};
+              case 'getMonitoringDiagnostics':
+                return {
+                  'loop_count': 0,
+                  'avg_poll_delay_ms': 0.0,
+                  'lock_triggers': 0,
+                  'used_heap_mb': 0.0,
+                  'process_pss_mb': 0.0,
+                  'battery_percent': -1,
+                  'monitor_profile': 'unknown',
+                };
+              case 'startMonitoring':
+              case 'stopMonitoring':
+                return true;
+              default:
+                return null;
+            }
+          });
+
+      Future<Map<String, BoxDecoration>> pumpAndCaptureDecorations(
+        ThemeMode mode,
+      ) async {
+        final tabIndex = ValueNotifier<int>(0);
+        addTearDown(tabIndex.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.lightTheme,
+            darkTheme: AppTheme.darkTheme,
+            themeMode: mode,
+            home: HomeDashboardScreen(
+              activeTabIndexListenable: tabIndex,
+              showUploadHint: false,
+              onTapUploadCta: () {},
+              onStartGuidedSetup: () async {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle(const Duration(milliseconds: 400));
+
+        await tester.scrollUntilVisible(
+          find.text('Invite Friends').first,
+          220,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+
+        final inviteInkFinder = find
+            .ancestor(
+              of: find.text('Invite Friends').first,
+              matching: find.byType(Ink),
+            )
+            .first;
+        final supportInkFinder = find
+            .ancestor(
+              of: find.text('Support').first,
+              matching: find.byType(Ink),
+            )
+            .first;
+
+        final inviteDecoration =
+            tester.widget<Ink>(inviteInkFinder).decoration! as BoxDecoration;
+        final supportDecoration =
+            tester.widget<Ink>(supportInkFinder).decoration! as BoxDecoration;
+        return {'invite': inviteDecoration, 'support': supportDecoration};
+      }
+
+      final lightDecorations = await pumpAndCaptureDecorations(ThemeMode.light);
+      final darkDecorations = await pumpAndCaptureDecorations(ThemeMode.dark);
+
+      expect(lightDecorations['invite']!.color, isNotNull);
+      expect(darkDecorations['invite']!.color, isNotNull);
+      expect(
+        lightDecorations['invite']!.borderRadius,
+        lightDecorations['support']!.borderRadius,
+      );
+      expect(
+        darkDecorations['invite']!.borderRadius,
+        darkDecorations['support']!.borderRadius,
+      );
+      expect(
+        darkDecorations['invite']!.color,
+        isNot(equals(lightDecorations['invite']!.color)),
+      );
+    },
+  );
+
+  testWidgets(
+    'Home referral entry and referral screen stay overflow-free on compact portrait and landscape sizes',
+    (tester) async {
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'checkPermissions':
+                return {
+                  'usageStats': true,
+                  'overlay': true,
+                  'accessibility': true,
+                };
+              case 'getMonitoringHealth':
+                return {'is_running': false, 'last_heartbeat_at_ms': 0};
+              case 'getMonitoringDiagnostics':
+                return {
+                  'loop_count': 0,
+                  'avg_poll_delay_ms': 0.0,
+                  'lock_triggers': 0,
+                  'used_heap_mb': 0.0,
+                  'process_pss_mb': 0.0,
+                  'battery_percent': -1,
+                  'monitor_profile': 'unknown',
+                };
+              case 'startMonitoring':
+              case 'stopMonitoring':
+                return true;
+              default:
+                return null;
+            }
+          });
+
+      final tabIndex = ValueNotifier<int>(0);
+      addTearDown(tabIndex.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: HomeDashboardScreen(
+            activeTabIndexListenable: tabIndex,
+            showUploadHint: false,
+            onTapUploadCta: () {},
+            onStartGuidedSetup: () async {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle(const Duration(milliseconds: 400));
+      await expectNoOverflow(tester);
+
+      final inviteFinder = find.text('Invite Friends').first;
+      await tester.scrollUntilVisible(
+        inviteFinder,
+        220,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await expectNoOverflow(tester);
+
+      await tester.tap(inviteFinder);
+      await tester.pumpAndSettle();
+      await expectNoOverflow(tester);
+
+      tester.view.physicalSize = const Size(640, 320);
+      await tester.pump();
+      await tester.pumpAndSettle();
+      await expectNoOverflow(tester);
+    },
+  );
+
+  testWidgets(
+    'Home Invite Friends entry remains overflow-free and accessible on high-density tablet layouts',
+    (tester) async {
+      tester.view.physicalSize = const Size(2048, 2732);
+      tester.view.devicePixelRatio = 2.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'checkPermissions':
+                return {
+                  'usageStats': true,
+                  'overlay': true,
+                  'accessibility': true,
+                };
+              case 'getMonitoringHealth':
+                return {'is_running': false, 'last_heartbeat_at_ms': 0};
+              case 'getMonitoringDiagnostics':
+                return {
+                  'loop_count': 0,
+                  'avg_poll_delay_ms': 0.0,
+                  'lock_triggers': 0,
+                  'used_heap_mb': 0.0,
+                  'process_pss_mb': 0.0,
+                  'battery_percent': -1,
+                  'monitor_profile': 'unknown',
+                };
+              case 'startMonitoring':
+              case 'stopMonitoring':
+                return true;
+              default:
+                return null;
+            }
+          });
+
+      final tabIndex = ValueNotifier<int>(0);
+      addTearDown(tabIndex.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: HomeDashboardScreen(
+            activeTabIndexListenable: tabIndex,
+            showUploadHint: false,
+            onTapUploadCta: () {},
+            onStartGuidedSetup: () async {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle(const Duration(milliseconds: 400));
+      await expectNoOverflow(tester);
+
+      final inviteFinder = find.text('Invite Friends').first;
+      await tester.scrollUntilVisible(
+        inviteFinder,
+        220,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await expectNoOverflow(tester);
+
+      final inviteTapTarget = find
+          .ancestor(of: inviteFinder, matching: find.byType(InkWell))
+          .first;
+      expect(tester.getSize(inviteTapTarget).height, greaterThanOrEqualTo(48));
+
+      await tester.tap(inviteFinder);
+      await tester.pumpAndSettle();
+      await expectNoOverflow(tester);
+
+      expect(find.text('Share with Friends'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Home shows Top Referrers leaderboard card near top with icon semantics and English copy',
+    (tester) async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'checkPermissions':
+                return {
+                  'usageStats': true,
+                  'overlay': true,
+                  'accessibility': true,
+                };
+              case 'getMonitoringHealth':
+                return {'is_running': false, 'last_heartbeat_at_ms': 0};
+              case 'getMonitoringDiagnostics':
+                return {
+                  'loop_count': 0,
+                  'avg_poll_delay_ms': 0.0,
+                  'lock_triggers': 0,
+                  'used_heap_mb': 0.0,
+                  'process_pss_mb': 0.0,
+                  'battery_percent': -1,
+                  'monitor_profile': 'unknown',
+                };
+              case 'startMonitoring':
+              case 'stopMonitoring':
+                return true;
+              default:
+                return null;
+            }
+          });
+
+      ReferralCouponService.instance.debugSetSnapshot(
+        const ReferralCouponSnapshot(
+          initializing: false,
+          authenticated: true,
+          userId: 'home_user_1',
+          googleSub: 'home_sub_1',
+          displayName: 'You',
+          referralCode: 'HOME1234',
+          referralLink: 'https://lockin.app/invite/HOME1234',
+          couponBalance: 4,
+          invites: 2,
+          successfulReferrals: 2,
+        ),
+      );
+      ReferralCouponService.instance.debugSetLeaderboardFetchOverride(({
+        required period,
+        required limit,
+      }) async {
+        return ReferralLeaderboardSnapshot(
+          period: period,
+          updatedAt: DateTime.utc(2026, 4, 20, 11, 30),
+          top: const [
+            ReferralLeaderboardEntry(
+              rank: 1,
+              userId: 'u1',
+              displayName: 'Alex',
+              avatarUrl: null,
+              score: 8,
+              isCurrentUser: false,
+            ),
+            ReferralLeaderboardEntry(
+              rank: 2,
+              userId: 'u2',
+              displayName: 'Ben',
+              avatarUrl: null,
+              score: 6,
+              isCurrentUser: false,
+            ),
+            ReferralLeaderboardEntry(
+              rank: 3,
+              userId: 'home_user_1',
+              displayName: 'You',
+              avatarUrl: null,
+              score: 5,
+              isCurrentUser: true,
+            ),
+          ],
+          me: const ReferralLeaderboardMe(
+            rank: 3,
+            userId: 'home_user_1',
+            displayName: 'You',
+            avatarUrl: null,
+            score: 5,
+            percentile: 88,
+          ),
+        );
+      });
+
+      final tabIndex = ValueNotifier<int>(0);
+      addTearDown(tabIndex.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: HomeDashboardScreen(
+            activeTabIndexListenable: tabIndex,
+            showUploadHint: false,
+            onTapUploadCta: () {},
+            onStartGuidedSetup: () async {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle(const Duration(milliseconds: 500));
+
+      expect(find.text('Top Referrers'), findsOneWidget);
+      expect(
+        find.text('Invite friends and climb the leaderboard.'),
+        findsOneWidget,
+      );
+      expect(find.bySemanticsLabel('Top Referrers icon'), findsOneWidget);
+      expect(find.text('Your rank: #3'), findsOneWidget);
+      expect(find.text('Referrals: 5'), findsAtLeastNWidgets(1));
+
+      final topReferrersTop = tester.getTopLeft(find.text('Top Referrers')).dy;
+      final protectionBannerTop = tester
+          .getTopLeft(find.byKey(const ValueKey<String>('home-protection-hero')))
+          .dy;
+      expect(topReferrersTop, lessThan(protectionBannerTop));
+    },
+  );
+
+  testWidgets('Home leaderboard card tap opens full leaderboard screen', (
+    tester,
+  ) async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          switch (call.method) {
+            case 'checkPermissions':
+              return {
+                'usageStats': true,
+                'overlay': true,
+                'accessibility': true,
+              };
+            case 'getMonitoringHealth':
+              return {'is_running': false, 'last_heartbeat_at_ms': 0};
+            case 'getMonitoringDiagnostics':
+              return {
+                'loop_count': 0,
+                'avg_poll_delay_ms': 0.0,
+                'lock_triggers': 0,
+                'used_heap_mb': 0.0,
+                'process_pss_mb': 0.0,
+                'battery_percent': -1,
+                'monitor_profile': 'unknown',
+              };
+            case 'startMonitoring':
+            case 'stopMonitoring':
+              return true;
+            default:
+              return null;
+          }
+        });
+
+    ReferralCouponService.instance.debugSetSnapshot(
+      const ReferralCouponSnapshot(
+        initializing: false,
+        authenticated: true,
+        userId: 'home_user_2',
+        googleSub: 'home_sub_2',
+        displayName: 'Casey',
+        referralCode: 'HOME5678',
+        referralLink: 'https://lockin.app/invite/HOME5678',
+        couponBalance: 2,
+        invites: 1,
+        successfulReferrals: 1,
+      ),
+    );
+    ReferralCouponService.instance.debugSetLeaderboardFetchOverride(({
+      required period,
+      required limit,
+    }) async {
+      return ReferralLeaderboardSnapshot(
+        period: period,
+        updatedAt: DateTime.utc(2026, 4, 20, 12, 0),
+        top: const [
+          ReferralLeaderboardEntry(
+            rank: 1,
+            userId: 'u9',
+            displayName: 'Mia',
+            avatarUrl: null,
+            score: 10,
+            isCurrentUser: false,
+          ),
+          ReferralLeaderboardEntry(
+            rank: 2,
+            userId: 'home_user_2',
+            displayName: 'Casey',
+            avatarUrl: null,
+            score: 7,
+            isCurrentUser: true,
+          ),
+        ],
+        me: const ReferralLeaderboardMe(
+          rank: 2,
+          userId: 'home_user_2',
+          displayName: 'Casey',
+          avatarUrl: null,
+          score: 7,
+          percentile: 95,
+        ),
+      );
+    });
+
+    final tabIndex = ValueNotifier<int>(0);
+    addTearDown(tabIndex.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeDashboardScreen(
+          activeTabIndexListenable: tabIndex,
+          showUploadHint: false,
+          onTapUploadCta: () {},
+          onStartGuidedSetup: () async {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle(const Duration(milliseconds: 500));
+
+    await tester.tap(find.text('Top Referrers').first);
+    await tester.pumpAndSettle();
+
+    expect(find.text('All Time'), findsOneWidget);
+    expect(find.text('Weekly'), findsOneWidget);
+  });
 }

@@ -1,7 +1,7 @@
 name: lockin_study_before_scroll
 description: "LockIn: Study before scroll"
 publish_to: "none"
-version: 1.1.7+2026041117
+version: 1.1.8+2026041118
 
 environment:
   sdk: ">=3.9.0 <4.0.0"
@@ -24,6 +24,8 @@ dependencies:
   google_mobile_ads: ^7.0.0
   share_plus: ^10.1.4
   in_app_purchase: ^3.2.0
+  google_sign_in: ^6.2.1
+  app_links: ^6.4.0
   flutter_secure_storage: ^9.2.2
   cryptography: ^2.7.0
   video_player: ^2.9.2

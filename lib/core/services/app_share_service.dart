@@ -7,16 +7,29 @@ class AppShareService {
 
   static String buildShareMessage() => AppFeatureConfig.playStoreShareMessage;
 
-  static Future<bool> shareApp() async {
+  static Future<bool> shareText({
+    required String message,
+    String? subject,
+  }) async {
+    final normalizedMessage = message.trim();
+    if (normalizedMessage.isEmpty) {
+      return false;
+    }
     try {
       final result = await Share.share(
-        buildShareMessage(),
-        subject: 'LockIn on Google Play',
+        normalizedMessage,
+        subject: subject,
       );
-
       return result.status != ShareResultStatus.unavailable;
     } catch (_) {
       return false;
     }
+  }
+
+  static Future<bool> shareApp() async {
+    return shareText(
+      message: buildShareMessage(),
+      subject: 'LockIn on Google Play',
+    );
   }
 }

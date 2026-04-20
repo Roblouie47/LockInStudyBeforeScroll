@@ -156,8 +156,56 @@ function Test-ValidLoopbackHttpUrl {
         return $false
     }
 
-    $host = $uri.Host.Trim().ToLowerInvariant()
-    return $host -eq '127.0.0.1' -or $host -eq 'localhost' -or $host -eq '::1'
+    $normalizedHost = $uri.Host.Trim().ToLowerInvariant()
+    return $normalizedHost -eq '127.0.0.1' -or $normalizedHost -eq 'localhost' -or $normalizedHost -eq '::1'
+}
+
+function Test-ValidHostname {
+    param([string]$Value)
+
+    if ([string]::IsNullOrWhiteSpace($Value)) {
+        return $false
+    }
+
+    $normalized = $Value.Trim().ToLowerInvariant()
+    if (
+        $normalized.Contains('://') -or
+        $normalized.Contains('/') -or
+        $normalized.Contains(':') -or
+        $normalized.Contains('?') -or
+        $normalized.Contains('#')
+    ) {
+        return $false
+    }
+
+    if ($normalized.Length -gt 253) {
+        return $false
+    }
+
+    if ($normalized.StartsWith('.') -or $normalized.EndsWith('.') -or $normalized.Contains('..')) {
+        return $false
+    }
+
+    $labels = $normalized -split '\.'
+    if ($labels.Count -lt 2) {
+        return $false
+    }
+
+    foreach ($label in $labels) {
+        if ([string]::IsNullOrWhiteSpace($label) -or $label.Length -gt 63) {
+            return $false
+        }
+
+        if ($label -notmatch '^[a-z0-9-]+$') {
+            return $false
+        }
+
+        if ($label.StartsWith('-') -or $label.EndsWith('-')) {
+            return $false
+        }
+    }
+
+    return $true
 }
 
 function Test-ValidHttpsUrlList {
@@ -364,6 +412,7 @@ $requiredReleaseKeys = @(
 )
 
 $optionalReleaseKeys = @(
+    'REFERRAL_DEEP_LINK_HOST',
     'ISSUE_REPORT_ENDPOINT',
     'ISSUE_REPORT_AUTH_SESSION_ENDPOINT',
     'ISSUE_REPORT_TLS_PINS',
@@ -537,7 +586,18 @@ if ($localAiLoopbackEnabled) {
     }
 }
 
+$referralDeepLinkHost = $resolvedReleaseConfig['REFERRAL_DEEP_LINK_HOST']
+if (-not [string]::IsNullOrWhiteSpace($referralDeepLinkHost)) {
+    $normalizedReferralDeepLinkHost = $referralDeepLinkHost.Trim().ToLowerInvariant()
+    if (-not (Test-ValidHostname -Value $normalizedReferralDeepLinkHost)) {
+        throw 'REFERRAL_DEEP_LINK_HOST must be a valid hostname without scheme, path, or port when configured.'
+    }
+
+    $resolvedReleaseConfig['REFERRAL_DEEP_LINK_HOST'] = $normalizedReferralDeepLinkHost
+}
+
 $dartDefineKeys = @(
+    'REFERRAL_DEEP_LINK_HOST',
     'ISSUE_REPORT_ENDPOINT',
     'ISSUE_REPORT_AUTH_SESSION_ENDPOINT',
     'ISSUE_REPORT_TLS_PINS',

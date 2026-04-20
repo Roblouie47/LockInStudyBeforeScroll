@@ -11,6 +11,7 @@ ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID=ca-app-pub-xxxxxxxxxxxxxxxx/yyyyyyyyyy
 
 # Billing and entitlement configuration.
 REMOVE_ADS_PRODUCT_ID=remove_ads_99_php
+REFERRAL_DEEP_LINK_HOST=lockin.app
 BILLING_BACKEND_BASE_URL=https://billing.example.com
 BILLING_BACKEND_SIGNING_PUBLIC_KEY_B64=BASE64_ED25519_PUBLIC_KEY
 

@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:lockin_study_before_scroll/core/services/billing_service.dart';
 import 'package:lockin_study_before_scroll/core/services/monetization_runtime_config_service.dart';
+import 'package:lockin_study_before_scroll/core/services/referral_coupon_service.dart';
 import 'package:lockin_study_before_scroll/core/services/theme_mode_service.dart';
 import 'package:lockin_study_before_scroll/core/theme/app_theme.dart';
 import 'package:lockin_study_before_scroll/features/trust/presentation/data_trust_center_screen.dart';
@@ -37,9 +38,24 @@ void main() {
     );
   }
 
+  Widget buildTrustCenterHarness() {
+    return AnimatedBuilder(
+      animation: ThemeModeService.instance,
+      builder: (context, _) {
+        return MaterialApp(
+          theme: AppTheme.lightTheme,
+          darkTheme: AppTheme.darkTheme,
+          themeMode: ThemeModeService.instance.themeMode,
+          home: const DataTrustCenterScreen(),
+        );
+      },
+    );
+  }
+
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     BillingService.debugResetForTesting();
+    ReferralCouponService.instance.debugResetForTesting();
     BillingService.debugSetAndroidPlatformOverride(true);
     BillingService.debugSetSkipStoreWarmup(true);
     MonetizationRuntimeConfigService.instance.debugSetOverride(runtimeConfig);
@@ -63,25 +79,17 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, null);
     BillingService.debugResetForTesting();
+    ReferralCouponService.instance.debugResetForTesting();
     SharedPreferences.setMockInitialValues({});
     MonetizationRuntimeConfigService.instance.debugReset();
     ThemeModeService.instance.debugReset();
   });
 
   testWidgets('dark mode switch toggles the saved app theme', (tester) async {
-    await tester.pumpWidget(
-      AnimatedBuilder(
-        animation: ThemeModeService.instance,
-        builder: (context, _) {
-          return MaterialApp(
-            theme: AppTheme.lightTheme,
-            darkTheme: AppTheme.darkTheme,
-            themeMode: ThemeModeService.instance.themeMode,
-            home: const DataTrustCenterScreen(),
-          );
-        },
-      ),
-    );
+    await tester.pumpWidget(buildTrustCenterHarness());
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(find.text('Dark mode'), 220);
     await tester.pumpAndSettle();
 
     expect(find.text('Dark mode'), findsOneWidget);
@@ -103,19 +111,7 @@ void main() {
   });
 
   testWidgets('export and portability section is removed', (tester) async {
-    await tester.pumpWidget(
-      AnimatedBuilder(
-        animation: ThemeModeService.instance,
-        builder: (context, _) {
-          return MaterialApp(
-            theme: AppTheme.lightTheme,
-            darkTheme: AppTheme.darkTheme,
-            themeMode: ThemeModeService.instance.themeMode,
-            home: const DataTrustCenterScreen(),
-          );
-        },
-      ),
-    );
+    await tester.pumpWidget(buildTrustCenterHarness());
     await tester.pumpAndSettle();
 
     expect(find.text('Export & Portability'), findsNothing);
@@ -142,19 +138,7 @@ void main() {
   testWidgets('remove ads section shows secure purchase controls', (
     tester,
   ) async {
-    await tester.pumpWidget(
-      AnimatedBuilder(
-        animation: ThemeModeService.instance,
-        builder: (context, _) {
-          return MaterialApp(
-            theme: AppTheme.lightTheme,
-            darkTheme: AppTheme.darkTheme,
-            themeMode: ThemeModeService.instance.themeMode,
-            home: const DataTrustCenterScreen(),
-          );
-        },
-      ),
-    );
+    await tester.pumpWidget(buildTrustCenterHarness());
 
     await tester.pumpAndSettle();
 
@@ -175,6 +159,145 @@ void main() {
     expect(find.text('Buy Remove Ads (PHP 99.00)'), findsOneWidget);
   });
 
+  testWidgets('share with friends section shows sign-in action by default', (
+    tester,
+  ) async {
+    await tester.pumpWidget(buildTrustCenterHarness());
+    await tester.pumpAndSettle();
+
+    expect(find.text('Share with Friends'), findsOneWidget);
+    expect(find.text('Sign in with Google'), findsOneWidget);
+    expect(find.text('Coupons: 0'), findsOneWidget);
+  });
+
+  testWidgets('share with friends section reflects authenticated snapshot', (
+    tester,
+  ) async {
+    await tester.pumpWidget(buildTrustCenterHarness());
+    await tester.pumpAndSettle();
+
+    ReferralCouponService.instance.debugSetSnapshot(
+      const ReferralCouponSnapshot(
+        initializing: false,
+        authenticated: true,
+        userId: 'user_1',
+        googleSub: 'google_sub_1',
+        referralCode: 'LOCKIN42',
+        referralLink: 'https://lockin.app/invite/LOCKIN42',
+        couponBalance: 4,
+        invites: 7,
+        successfulReferrals: 2,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Share referral link'), findsOneWidget);
+    expect(find.text('Coupons: 4'), findsOneWidget);
+    expect(find.text('Successful referrals: 2'), findsOneWidget);
+    expect(find.text('Invites: 7'), findsOneWidget);
+    expect(find.text('Referral code: LOCKIN42'), findsOneWidget);
+    expect(find.text('https://lockin.app/invite/LOCKIN42'), findsOneWidget);
+  });
+
+  testWidgets('share referral link action shows success feedback', (
+    tester,
+  ) async {
+    ReferralCouponService.instance.debugSetServiceEnabledOverride(true);
+    ReferralCouponService.instance.debugSetShareOverride((
+      message,
+      subject,
+    ) async {
+      return true;
+    });
+
+    await tester.pumpWidget(buildTrustCenterHarness());
+    await tester.pumpAndSettle();
+
+    ReferralCouponService.instance.debugSetSnapshot(
+      const ReferralCouponSnapshot(
+        initializing: false,
+        authenticated: true,
+        userId: 'user_2',
+        googleSub: 'google_sub_2',
+        referralCode: 'LOCKIN77',
+        referralLink: 'https://lockin.app/invite/LOCKIN77',
+        couponBalance: 2,
+        invites: 1,
+        successfulReferrals: 1,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final shareButtonFinder = find
+        .widgetWithText(FilledButton, 'Share referral link')
+        .first;
+    await tester.scrollUntilVisible(
+      shareButtonFinder,
+      220,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(shareButtonFinder);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Referral link shared.'), findsOneWidget);
+  });
+
+  testWidgets(
+    'Share with Friends section remains overflow-free and keeps large primary tap targets on high-density tablet layouts',
+    (tester) async {
+      tester.view.physicalSize = const Size(1600, 2560);
+      tester.view.devicePixelRatio = 2.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(buildTrustCenterHarness());
+      await tester.pumpAndSettle();
+
+      await tester.scrollUntilVisible(find.text('Share with Friends'), 220);
+      await tester.pumpAndSettle();
+      await expectNoOverflow(tester);
+
+      final signInButton = find.widgetWithText(
+        FilledButton,
+        'Sign in with Google',
+      );
+      expect(signInButton, findsOneWidget);
+      expect(tester.getSize(signInButton).height, greaterThanOrEqualTo(48));
+
+      ReferralCouponService.instance.debugSetSnapshot(
+        const ReferralCouponSnapshot(
+          initializing: false,
+          authenticated: true,
+          userId: 'tablet_user_1',
+          googleSub: 'tablet_google_sub_1',
+          referralCode: 'TAB12345',
+          referralLink: 'https://lockin.app/invite/TAB12345',
+          couponBalance: 6,
+          invites: 4,
+          successfulReferrals: 3,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final shareButton = find.widgetWithText(
+        FilledButton,
+        'Share referral link',
+      );
+      await tester.scrollUntilVisible(
+        shareButton,
+        220,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await expectNoOverflow(tester);
+
+      expect(shareButton, findsOneWidget);
+      expect(tester.getSize(shareButton).height, greaterThanOrEqualTo(48));
+    },
+  );
+
   testWidgets(
     'Data Trust Center stays overflow-free on compact portrait and landscape sizes',
     (tester) async {
@@ -183,19 +306,7 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
-      await tester.pumpWidget(
-        AnimatedBuilder(
-          animation: ThemeModeService.instance,
-          builder: (context, _) {
-            return MaterialApp(
-              theme: AppTheme.lightTheme,
-              darkTheme: AppTheme.darkTheme,
-              themeMode: ThemeModeService.instance.themeMode,
-              home: const DataTrustCenterScreen(),
-            );
-          },
-        ),
-      );
+      await tester.pumpWidget(buildTrustCenterHarness());
       await tester.pumpAndSettle();
       await expectNoOverflow(tester);
 
