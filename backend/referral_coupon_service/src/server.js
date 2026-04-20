@@ -38,7 +38,7 @@ const sessionAudience = readNonEmpty(process.env.APP_SESSION_JWT_AUDIENCE, 'lock
 const sessionTtlSeconds = readInt(process.env.APP_SESSION_TTL_SECONDS, 60 * 60 * 24 * 14);
 const referralLinkBase = readNonEmpty(
   process.env.REFERRAL_LINK_BASE_URL,
-  'https://lockin.app/invite',
+  'https://lockinstudy.me/invite',
 );
 const googleAudiences = readList(process.env.GOOGLE_OAUTH_AUDIENCES);
 
