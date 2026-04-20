@@ -210,6 +210,32 @@ String buildPostExtractionCopyAllText(String extractedText) {
   return '$postExtractionHelperPrompt\n\n$cleaned';
 }
 
+Future<bool> showPostExtractionContinueConfirmationDialog(
+  BuildContext context,
+) async {
+  final result = await showDialog<bool>(
+    context: context,
+    builder: (dialogContext) {
+      return AlertDialog(
+        content: const Text(
+          'Your quiz will be more reliable and accurate if you follow the instructions for improving the extracted text by using the prompt in any AI app. Do you still want to continue?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Continue Anyway'),
+          ),
+        ],
+      );
+    },
+  );
+  return result ?? false;
+}
+
 class StudyUploadScreen extends StatefulWidget {
   const StudyUploadScreen({
     super.key,
@@ -1108,7 +1134,9 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
       context: context,
       builder: (dialogContext) {
         return PostExtractionHelperDialog(
-          onContinue: () => Navigator.of(dialogContext).pop(),
+          onContinue: () {
+            unawaited(_handlePostExtractionContinue(dialogContext));
+          },
           onCopyPromptOnly: () => _copyPostExtractionText(
             postExtractionHelperPrompt,
             successMessage: 'Suggested prompt copied.',
@@ -1120,6 +1148,16 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
         );
       },
     );
+  }
+
+  Future<void> _handlePostExtractionContinue(BuildContext dialogContext) async {
+    final shouldContinue = await showPostExtractionContinueConfirmationDialog(
+      dialogContext,
+    );
+    if (!shouldContinue || !mounted) {
+      return;
+    }
+    Navigator.of(dialogContext).pop();
   }
 
   void _schedulePostExtractionHelperDialog(String extractedText) {

@@ -21,6 +21,10 @@ void main() {
       'com.example.progression.threshold_separate_final';
   const sevenItemsTwoCorrectPackageName =
       'com.example.progression.seven_items_two_correct';
+  const continuationPersistencePackageName =
+      'com.example.progression.continuation_persistence';
+  const continuationPersistence24PackageName =
+      'com.example.progression.continuation_persistence_24';
   const sharedPoolPackageA = 'com.example.progression.shared_pool_a';
   const sharedPoolPackageB = 'com.example.progression.shared_pool_b';
   const allSourceSharedPackageA = 'com.example.progression.all_source_shared_a';
@@ -94,6 +98,14 @@ void main() {
       questionCountByType: const <QuizType, int>{QuizType.trueFalse: 7},
     );
 
+    final continuationPersistenceConfig = LockedAppQuizConfig(
+      requiredCorrectAnswers: 2,
+      relockIntervalMinutes: 5,
+      quizTypeIds: const <String>['true_false'],
+      sourceFileNames: const <String>['lesson-a'],
+      questionCountByType: const <QuizType, int>{QuizType.trueFalse: 2},
+    );
+
     final sharedPoolConfig = LockedAppQuizConfig(
       requiredCorrectAnswers: 1,
       relockIntervalMinutes: 5,
@@ -141,6 +153,10 @@ void main() {
         addOtherTypePackageName: addOtherTypeConfig.toMap(),
         thresholdSeparateFinalPackageName: thresholdSeparateFinalConfig.toMap(),
         sevenItemsTwoCorrectPackageName: sevenItemsTwoCorrectConfig.toMap(),
+        continuationPersistencePackageName: continuationPersistenceConfig
+            .toMap(),
+        continuationPersistence24PackageName: continuationPersistenceConfig
+            .toMap(),
         sharedPoolPackageA: sharedPoolConfig.toMap(),
         sharedPoolPackageB: sharedPoolConfig.toMap(),
         allSourceSharedPackageA: allSourceSharedConfig.toMap(),
@@ -1118,6 +1134,340 @@ void main() {
   );
 
   testWidgets(
+    'added locked quiz type keeps its configured pool and resumes from remaining items after reappearance',
+    (tester) async {
+      tester.view.physicalSize = const Size(1080, 2200);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      var temporaryUnlockCalls = 0;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(nativeChannel, (call) async {
+            switch (call.method) {
+              case 'getStudyFiles':
+                return <Map<String, Object?>>[
+                  _studyFileRow(id: 1, name: 'lesson-a'),
+                ];
+              case 'getQuestionsBySourceFile':
+                return _lockedContinuationPersistenceRows();
+              case 'recordStudyStat':
+              case 'recordStudyAttempt':
+              case 'recordQuizSessionDuration':
+                return null;
+              case 'setTemporaryUnlock':
+                temporaryUnlockCalls += 1;
+                return null;
+              case 'launchAppByPackage':
+              case 'moveTaskToBack':
+                return false;
+              default:
+                return null;
+            }
+          });
+
+      Future<void> pumpHost() async {
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: _LockedQuizHost(
+              packageName: continuationPersistencePackageName,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> openLockedQuiz() async {
+        await tester.tap(
+          find.byKey(const ValueKey<String>('open-locked-quiz')),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> answerLockedTrueFalseCorrectlyTwice() async {
+        for (var attempt = 0; attempt < 2; attempt++) {
+          final trueButton = find.widgetWithText(FilledButton, 'True').first;
+          await tester.ensureVisible(trueButton);
+          await tester.tap(trueButton);
+          await tester.pump();
+          await tester.pumpAndSettle();
+        }
+        final openAppButton = find.widgetWithText(FilledButton, 'Open App');
+        if (openAppButton.evaluate().isNotEmpty) {
+          await tester.tap(openAppButton);
+          await tester.pumpAndSettle();
+        }
+      }
+
+      Future<void> answerLockedMultipleChoiceCorrectlyTwice() async {
+        for (var attempt = 0; attempt < 2; attempt++) {
+          final alphaOption = find.text('Alpha').first;
+          await tester.ensureVisible(alphaOption);
+          await tester.tap(alphaOption);
+          await tester.pump();
+          await tester.pumpAndSettle();
+        }
+        final openAppButton = find.widgetWithText(FilledButton, 'Open App');
+        if (openAppButton.evaluate().isNotEmpty) {
+          await tester.tap(openAppButton);
+          await tester.pumpAndSettle();
+        }
+      }
+
+      await pumpHost();
+      await openLockedQuiz();
+      expect(find.textContaining('Question 1/2'), findsOneWidget);
+      await answerLockedTrueFalseCorrectlyTwice();
+      expect(temporaryUnlockCalls, 1);
+      expect(find.textContaining('Last result: true'), findsOneWidget);
+
+      await openLockedQuiz();
+      expect(find.text('Current Quiz Types Exhausted'), findsOneWidget);
+
+      await tester.tap(
+        find.widgetWithText(FilledButton, 'Add Other Quiz Types'),
+      );
+      await tester.pumpAndSettle();
+
+      final multipleChoiceChipFinder = find.byWidgetPredicate(
+        (widget) =>
+            widget is ChoiceChip &&
+            widget.label is Text &&
+            (((widget.label as Text).data ?? '').contains('Multiple Choice (')),
+      );
+      expect(multipleChoiceChipFinder, findsOneWidget);
+      await tester.ensureVisible(multipleChoiceChipFinder);
+      await tester.tap(multipleChoiceChipFinder);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Continue'));
+      await tester.pumpAndSettle();
+
+      final incrementButton = find.byIcon(Icons.add_circle_outline_rounded);
+      await tester.tap(incrementButton);
+      await tester.pumpAndSettle();
+      await tester.tap(incrementButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Add Quiz Items'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Question 1/4'), findsOneWidget);
+      expect(find.textContaining('Current pool: 0/4'), findsOneWidget);
+      expect(find.textContaining('Multiple Choice 1'), findsOneWidget);
+
+      await answerLockedMultipleChoiceCorrectlyTwice();
+      expect(temporaryUnlockCalls, 2);
+      expect(find.textContaining('Last result: true'), findsOneWidget);
+
+      final progressAfterTwoAnswers = await LockedAppQuizService.loadProgress(
+        continuationPersistencePackageName,
+      );
+      expect(
+        progressAfterTwoAnswers.activeQuestionCountByType,
+        const <QuizType, int>{QuizType.multipleChoice: 4},
+      );
+      expect(
+        progressAfterTwoAnswers.activatedQuizTypes,
+        containsAll(const <QuizType>[
+          QuizType.trueFalse,
+          QuizType.multipleChoice,
+        ]),
+      );
+      expect(progressAfterTwoAnswers.currentPoolQuestionKeys.length, 4);
+      expect(progressAfterTwoAnswers.answeredCountSnapshot, 2);
+      expect(progressAfterTwoAnswers.totalPoolCountSnapshot, 4);
+      expect(progressAfterTwoAnswers.remainingPoolCountSnapshot, 2);
+
+      await pumpHost();
+      await openLockedQuiz();
+
+      expect(find.textContaining('Question 1/2'), findsOneWidget);
+      expect(find.textContaining('Current pool: 2/4'), findsOneWidget);
+      expect(find.textContaining('Progress: 4/6'), findsOneWidget);
+      expect(find.textContaining('Multiple Choice 1'), findsNothing);
+      expect(find.textContaining('Multiple Choice 2'), findsNothing);
+      expect(find.textContaining('Multiple Choice 3'), findsOneWidget);
+
+      await tester.pump(const Duration(milliseconds: 3000));
+      await tester.pumpAndSettle();
+
+      await SyncQueueService.instance.clearQueueForTesting();
+    },
+  );
+
+  testWidgets(
+    '24-item added quiz type keeps its exact pool through session restore and reappears with 22 remaining after two correct answers',
+    (tester) async {
+      tester.view.physicalSize = const Size(1080, 2200);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      var temporaryUnlockCalls = 0;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(nativeChannel, (call) async {
+            switch (call.method) {
+              case 'getStudyFiles':
+                return <Map<String, Object?>>[
+                  _studyFileRow(id: 1, name: 'lesson-a'),
+                ];
+              case 'getQuestionsBySourceFile':
+                return _lockedContinuationPersistenceRowsWithCount(
+                  multipleChoiceCount: 24,
+                );
+              case 'recordStudyStat':
+              case 'recordStudyAttempt':
+              case 'recordQuizSessionDuration':
+                return null;
+              case 'setTemporaryUnlock':
+                temporaryUnlockCalls += 1;
+                return null;
+              case 'launchAppByPackage':
+              case 'moveTaskToBack':
+                return false;
+              default:
+                return null;
+            }
+          });
+
+      Future<void> pumpHost() async {
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: _LockedQuizHost(
+              packageName: continuationPersistence24PackageName,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> openLockedQuiz() async {
+        await tester.tap(
+          find.byKey(const ValueKey<String>('open-locked-quiz')),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> answerLockedTrueFalseCorrectlyTwice() async {
+        for (var attempt = 0; attempt < 2; attempt++) {
+          final trueButton = find.widgetWithText(FilledButton, 'True').first;
+          await tester.ensureVisible(trueButton);
+          await tester.tap(trueButton);
+          await tester.pump();
+          await tester.pumpAndSettle();
+        }
+        final openAppButton = find.widgetWithText(FilledButton, 'Open App');
+        if (openAppButton.evaluate().isNotEmpty) {
+          await tester.tap(openAppButton);
+          await tester.pumpAndSettle();
+        }
+      }
+
+      Future<void> answerLockedMultipleChoiceCorrectlyOnce() async {
+        final alphaOption = find.text('Alpha').first;
+        await tester.ensureVisible(alphaOption);
+        await tester.tap(alphaOption);
+        await tester.pump();
+        await tester.pumpAndSettle();
+      }
+
+      await pumpHost();
+      await openLockedQuiz();
+      await answerLockedTrueFalseCorrectlyTwice();
+      expect(temporaryUnlockCalls, 1);
+
+      await openLockedQuiz();
+      expect(find.text('Current Quiz Types Exhausted'), findsOneWidget);
+      await tester.tap(
+        find.widgetWithText(FilledButton, 'Add Other Quiz Types'),
+      );
+      await tester.pumpAndSettle();
+
+      final multipleChoiceChipFinder = find.byWidgetPredicate(
+        (widget) =>
+            widget is ChoiceChip &&
+            widget.label is Text &&
+            (((widget.label as Text).data ?? '').contains('Multiple Choice (')),
+      );
+      expect(multipleChoiceChipFinder, findsOneWidget);
+      await tester.ensureVisible(multipleChoiceChipFinder);
+      await tester.tap(multipleChoiceChipFinder);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Continue'));
+      await tester.pumpAndSettle();
+
+      final incrementButton = find.byIcon(Icons.add_circle_outline_rounded);
+      for (var i = 0; i < 22; i++) {
+        await tester.tap(incrementButton);
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.widgetWithText(FilledButton, 'Add Quiz Items'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Question 1/24'), findsOneWidget);
+      expect(find.textContaining('Current pool: 0/24'), findsOneWidget);
+      expect(find.textContaining('Multiple Choice 1'), findsOneWidget);
+
+      await answerLockedMultipleChoiceCorrectlyOnce();
+      expect(find.textContaining('Question 2/24'), findsOneWidget);
+      expect(find.textContaining('Current pool: 1/24'), findsOneWidget);
+      expect(find.textContaining('Multiple Choice 2'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+
+      await pumpHost();
+      await openLockedQuiz();
+
+      expect(find.textContaining('Question 2/24'), findsOneWidget);
+      expect(find.textContaining('Current pool: 1/24'), findsOneWidget);
+      expect(find.textContaining('Multiple Choice 2'), findsOneWidget);
+      expect(find.textContaining('Multiple Choice 1'), findsNothing);
+
+      await answerLockedMultipleChoiceCorrectlyOnce();
+      expect(temporaryUnlockCalls, 2);
+      expect(find.textContaining('Last result: true'), findsOneWidget);
+
+      final progressAfterTwoAnswers = await LockedAppQuizService.loadProgress(
+        continuationPersistence24PackageName,
+      );
+      expect(
+        progressAfterTwoAnswers.activeQuestionCountByType,
+        const <QuizType, int>{QuizType.multipleChoice: 24},
+      );
+      expect(progressAfterTwoAnswers.currentPoolQuestionKeys.length, 24);
+      expect(
+        progressAfterTwoAnswers.poolQuestionKeysByType[QuizType.multipleChoice],
+        isNotNull,
+      );
+      expect(
+        progressAfterTwoAnswers
+            .poolQuestionKeysByType[QuizType.multipleChoice]!
+            .length,
+        24,
+      );
+      expect(progressAfterTwoAnswers.answeredCountSnapshot, 2);
+      expect(progressAfterTwoAnswers.totalPoolCountSnapshot, 24);
+      expect(progressAfterTwoAnswers.remainingPoolCountSnapshot, 22);
+
+      await pumpHost();
+      await openLockedQuiz();
+
+      expect(find.textContaining('Question 1/22'), findsOneWidget);
+      expect(find.textContaining('Current pool: 2/24'), findsOneWidget);
+      expect(find.textContaining('Multiple Choice 1'), findsNothing);
+      expect(find.textContaining('Multiple Choice 2'), findsNothing);
+      expect(find.textContaining('Multiple Choice 3'), findsOneWidget);
+
+      await tester.pump(const Duration(milliseconds: 3000));
+      await tester.pumpAndSettle();
+
+      await SyncQueueService.instance.clearQueueForTesting();
+    },
+  );
+
+  testWidgets(
     'Reset Progress clears assigned locked quiz progress and restarts from initial assigned items',
     (tester) async {
       tester.view.physicalSize = const Size(1080, 2200);
@@ -1804,6 +2154,50 @@ List<Map<String, Object?>> _lockedQuestionRowsWithExtras() {
       questionType: 'identification',
       sourceFile: 'lesson-a',
       correctIndex: 0,
+    ),
+  ];
+}
+
+List<Map<String, Object?>> _lockedContinuationPersistenceRows() {
+  return _lockedContinuationPersistenceRowsWithCount(multipleChoiceCount: 4);
+}
+
+List<Map<String, Object?>> _lockedContinuationPersistenceRowsWithCount({
+  required int multipleChoiceCount,
+}) {
+  return <Map<String, Object?>>[
+    _questionRow(
+      id: 201,
+      question: 'True or False: Seed Statement 1',
+      questionType: 'true_false',
+      optionA: 'True',
+      optionB: 'False',
+      sourceFile: 'lesson-a',
+      correctIndex: 0,
+    ),
+    _questionRow(
+      id: 202,
+      question: 'True or False: Seed Statement 2',
+      questionType: 'true_false',
+      optionA: 'True',
+      optionB: 'False',
+      sourceFile: 'lesson-a',
+      correctIndex: 0,
+    ),
+    ...List<Map<String, Object?>>.generate(
+      multipleChoiceCount,
+      (index) => _questionRow(
+        id: 210 + index,
+        question: 'Multiple Choice ${index + 1}',
+        questionType: 'multiple_choice',
+        optionA: 'Alpha',
+        optionB: 'Beta',
+        optionC: 'Gamma',
+        optionD: 'Delta',
+        sourceFile: 'lesson-a',
+        correctIndex: 0,
+      ),
+      growable: false,
     ),
   ];
 }

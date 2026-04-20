@@ -592,10 +592,29 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
       if (!mounted) {
         return;
       }
+      if (payload == null) {
+        return;
+      }
+
+      final requestToken = (payload['lockRequestToken'] as String?)?.trim();
+      final lockedPackage = (payload['lockedPackage'] as String?)?.trim();
 
       final decision = _lockOverlaySessionRouter.activateFromPayload(payload);
       final session = decision.session;
       if (!decision.shouldPresent || session == null) {
+        final reason = decision.reason?.trim();
+        if (reason != null &&
+            reason.isNotEmpty &&
+            reason != 'same_request_displayed') {
+          unawaited(
+            NativeChannelService.reportLockOverlayLaunchEvent(
+              event: 'payload_skipped',
+              packageName: lockedPackage,
+              requestToken: requestToken,
+              detail: reason,
+            ),
+          );
+        }
         return;
       }
 
@@ -606,6 +625,13 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
             'package_name_hash': session.packageName.hashCode.abs().toString(),
             'required_correct_answers': session.requiredCorrectAnswers,
           },
+        ),
+      );
+      unawaited(
+        NativeChannelService.reportLockOverlayLaunchEvent(
+          event: 'payload_consumed',
+          packageName: lockedPackage ?? session.packageName,
+          requestToken: requestToken ?? session.requestToken,
         ),
       );
 
@@ -632,6 +658,7 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
       builder: (_) => QuizUnlockScreen(
         key: ValueKey<String>('lock-overlay-${session.sessionId}'),
         packageName: session.packageName,
+        lockRequestToken: session.requestToken,
         requiredCorrectAnswers: session.requiredCorrectAnswers,
         initialUnlockIntervalMinutes: session.relockIntervalMinutes,
         initialSourceFiles: session.sourceFiles,
@@ -641,11 +668,29 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
       fullscreenDialog: true,
     );
     final navigator = Navigator.of(context);
-    final nextRouteFuture =
-        action == LockOverlayRouteAction.replace &&
-            _activeLockOverlayRouteFuture != null
-        ? navigator.pushReplacement<Object?, Object?>(route)
-        : navigator.push<Object?>(route);
+    late final Future<Object?> nextRouteFuture;
+    try {
+      nextRouteFuture =
+          action == LockOverlayRouteAction.replace &&
+              _activeLockOverlayRouteFuture != null
+          ? navigator.pushReplacement<Object?, Object?>(route)
+          : navigator.push<Object?>(route);
+    } catch (error) {
+      _lockOverlaySessionRouter.completeDisplayedRoute(
+        routeGeneration: routeGeneration,
+      );
+      _activeLockOverlayRouteFuture = null;
+      unawaited(
+        NativeChannelService.reportLockOverlayLaunchEvent(
+          event: 'route_launch_failed',
+          packageName: session.packageName,
+          requestToken: session.requestToken,
+          detail: error.toString(),
+        ),
+      );
+      unawaited(_consumePendingLockRequest());
+      return;
+    }
     _activeLockOverlayRouteFuture = nextRouteFuture;
     unawaited(
       nextRouteFuture.whenComplete(() {

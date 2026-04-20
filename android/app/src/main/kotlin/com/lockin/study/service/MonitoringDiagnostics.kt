@@ -4,15 +4,18 @@ import android.content.Context
 import android.os.BatteryManager
 import android.os.Debug
 import java.time.Instant
+import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 object MonitoringDiagnostics {
+    private const val maxRecentLockLaunchEvents = 80
     private val loopCount = AtomicLong(0)
     private val totalLoopDelayMs = AtomicLong(0)
     private val triggerCount = AtomicLong(0)
     private val lastTriggerMillis = AtomicLong(0)
     private val processPssKb = AtomicInteger(0)
+    private val recentLockLaunchEvents = ArrayDeque<Map<String, Any?>>()
 
     @Volatile
     private var usedHeapMb: Double = 0.0
@@ -37,6 +40,35 @@ object MonitoringDiagnostics {
         lastTriggerMillis.set(System.currentTimeMillis())
     }
 
+    @Synchronized
+    fun recordLockLaunchEvent(
+        event: String,
+        fields: Map<String, Any?> = emptyMap(),
+    ) {
+        val normalizedEvent = event.trim()
+        if (normalizedEvent.isEmpty()) {
+            return
+        }
+
+        if (recentLockLaunchEvents.size >= maxRecentLockLaunchEvents) {
+            recentLockLaunchEvents.removeFirst()
+        }
+
+        recentLockLaunchEvents.addLast(
+            buildMap<String, Any?> {
+                put("event", normalizedEvent)
+                put("at", Instant.now().toString())
+                fields.forEach { (key, value) ->
+                    val normalizedKey = key.trim()
+                    if (normalizedKey.isEmpty() || value == null) {
+                        return@forEach
+                    }
+                    put(normalizedKey, value)
+                }
+            },
+        )
+    }
+
     fun snapshot(context: Context): Map<String, Any?> {
         val loops = loopCount.get()
         val avgDelay = if (loops == 0L) 0.0 else totalLoopDelayMs.get().toDouble() / loops.toDouble()
@@ -57,7 +89,10 @@ object MonitoringDiagnostics {
             "used_heap_mb" to usedHeapMb,
             "process_pss_mb" to (processPssKb.get().toDouble() / 1024.0),
             "battery_percent" to batteryPct,
-            "monitor_profile" to profile
+            "monitor_profile" to profile,
+            "recent_lock_launch_events" to synchronized(this) {
+                recentLockLaunchEvents.toList()
+            },
         )
     }
 }

@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:lockin_study_before_scroll/core/services/billing_service.dart';
 import 'package:lockin_study_before_scroll/core/services/monetization_runtime_config_service.dart';
+import 'package:lockin_study_before_scroll/core/services/operational_event_service.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -103,6 +104,33 @@ void main() {
     expect(snapshot.verifiedPurchase, isFalse);
     expect(access, isFalse);
   });
+
+  test(
+    'store-owned purchase is the canonical active entitlement source and clears legacy local premium flags',
+    () async {
+      final now = DateTime.now();
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'billing_status': 'pending',
+        'billing_store_owned_purchase': true,
+        'billing_last_checked_at_ms': now.millisecondsSinceEpoch,
+        'adsRemoved': true,
+        'isPremium': true,
+      });
+
+      final snapshot = await BillingService.getSnapshot(refreshIfStale: false);
+      final access = await BillingService.hasEntitlementAccess(
+        forceRefresh: false,
+      );
+      final prefs = await SharedPreferences.getInstance();
+
+      expect(snapshot.storeOwnedPurchase, isTrue);
+      expect(snapshot.status, equals(BillingStatus.active));
+      expect(snapshot.adFreeActive, isTrue);
+      expect(access, isTrue);
+      expect(prefs.containsKey('adsRemoved'), isFalse);
+      expect(prefs.containsKey('isPremium'), isFalse);
+    },
+  );
 
   test(
     'elevated-risk environment does not trust cached proof offline',
@@ -345,6 +373,142 @@ void main() {
       expect(result.success, isFalse);
       expect(result.message, contains('official Google Play version'));
       expect(result.snapshot.verifiedPurchase, isFalse);
+    },
+  );
+
+  test(
+    'hard-blocked verification still activates entitlement when Google Play ownership exists',
+    () async {
+      BillingService.debugSetOnlineOverride(() async => true);
+      BillingService.debugSetStoreAvailabilityOverride(() async => true);
+      BillingService.debugSetSecurityPostureOverride(({
+        required bool forceRefresh,
+      }) async {
+        return <String, dynamic>{
+          'hardBlocked': true,
+          'userMessage':
+              'This build could not pass secure entitlement checks. Install the official Google Play version and restore your purchase.',
+        };
+      });
+      BillingService.debugSetQueryPastPurchasesOverride(() async {
+        return queryOwnedPurchasesResponse(
+          purchases: <GooglePlayPurchaseDetails>[
+            storePurchase(token: 'owned-hardblocked-verify'),
+          ],
+        );
+      });
+
+      final result = await BillingService.verifyEntitlement(
+        reason: 'test_blocked_environment_owned_recovery',
+        forceStoreCheck: true,
+      );
+
+      expect(result.success, isTrue);
+      expect(result.snapshot.status, equals(BillingStatus.active));
+      expect(result.snapshot.storeOwnedPurchase, isTrue);
+      expect(result.snapshot.adFreeActive, isTrue);
+      expect(result.message, contains('Google Play ownership is confirmed'));
+      expect(BillingService.currentSnapshot?.adFreeActive, isTrue);
+    },
+  );
+
+  test(
+    'manual restore recovers owned entitlement even when security posture is hard blocked',
+    () async {
+      BillingService.debugSetOnlineOverride(() async => true);
+      BillingService.debugSetStoreAvailabilityOverride(() async => true);
+      BillingService.debugSetSecurityPostureOverride(({
+        required bool forceRefresh,
+      }) async {
+        return <String, dynamic>{
+          'hardBlocked': true,
+          'userMessage':
+              'This build could not pass secure entitlement checks. Install the official Google Play version and restore your purchase.',
+        };
+      });
+      BillingService.debugSetQueryPastPurchasesOverride(() async {
+        return queryOwnedPurchasesResponse(
+          purchases: <GooglePlayPurchaseDetails>[
+            storePurchase(token: 'owned-hardblocked-restore'),
+          ],
+        );
+      });
+
+      final result = await BillingService.restorePurchase();
+
+      expect(result.success, isTrue);
+      expect(result.snapshot.status, equals(BillingStatus.active));
+      expect(result.snapshot.storeOwnedPurchase, isTrue);
+      expect(result.snapshot.adFreeActive, isTrue);
+      expect(result.message, contains('Restore completed'));
+      expect(BillingService.currentSnapshot?.adFreeActive, isTrue);
+    },
+  );
+
+  test(
+    'purchase flow recovers already-owned entitlement when security posture is hard blocked',
+    () async {
+      var startPurchaseCalls = 0;
+
+      BillingService.debugSetOnlineOverride(() async => true);
+      BillingService.debugSetStoreAvailabilityOverride(() async => true);
+      BillingService.debugSetSecurityPostureOverride(({
+        required bool forceRefresh,
+      }) async {
+        return <String, dynamic>{
+          'hardBlocked': true,
+          'userMessage':
+              'This build could not pass secure entitlement checks. Install the official Google Play version and restore your purchase.',
+        };
+      });
+      BillingService.debugSetQueryPastPurchasesOverride(() async {
+        return queryOwnedPurchasesResponse(
+          purchases: <GooglePlayPurchaseDetails>[
+            storePurchase(token: 'owned-hardblocked-purchase'),
+          ],
+        );
+      });
+      BillingService.debugSetStartPurchaseOverride(() async {
+        startPurchaseCalls += 1;
+        return false;
+      });
+
+      final result = await BillingService.purchaseRemoveAds();
+
+      expect(result.success, isTrue);
+      expect(result.snapshot.status, equals(BillingStatus.active));
+      expect(result.snapshot.storeOwnedPurchase, isTrue);
+      expect(result.snapshot.adFreeActive, isTrue);
+      expect(result.message, contains('already active'));
+      expect(startPurchaseCalls, equals(0));
+      expect(BillingService.currentSnapshot?.adFreeActive, isTrue);
+    },
+  );
+
+  test(
+    'purchase callback keeps owned entitlement active when security posture is hard blocked',
+    () async {
+      BillingService.debugSetOnlineOverride(() async => true);
+      BillingService.debugSetStoreAvailabilityOverride(() async => true);
+      BillingService.debugSetSecurityPostureOverride(({
+        required bool forceRefresh,
+      }) async {
+        return <String, dynamic>{
+          'hardBlocked': true,
+          'userMessage':
+              'This build could not pass secure entitlement checks. Install the official Google Play version and restore your purchase.',
+        };
+      });
+
+      await BillingService.debugHandlePurchaseUpdatesForTesting(
+        <PurchaseDetails>[storePurchase(token: 'owned-hardblocked-update')],
+      );
+
+      final snapshot = await BillingService.getSnapshot(refreshIfStale: false);
+      expect(snapshot.status, equals(BillingStatus.active));
+      expect(snapshot.storeOwnedPurchase, isTrue);
+      expect(snapshot.adFreeActive, isTrue);
+      expect(BillingService.currentSnapshot?.adFreeActive, isTrue);
     },
   );
 
@@ -620,14 +784,14 @@ void main() {
     },
   );
 
-  test('pinning trust failures keep the trusted-network message', () {
+  test('pinning mismatch uses certificate guidance, not trusted-network text', () {
     expect(
       BillingService.debugMapPinnedTransportMessageForTesting(
         'tls_pin_mismatch',
         duringSessionStart: true,
       ),
       equals(
-        'Secure connection validation failed. Please switch to a trusted network and try again.',
+        'Secure billing certificate validation failed. Please update the app and retry.',
       ),
     );
     expect(
@@ -1168,6 +1332,64 @@ void main() {
   });
 
   test(
+    'app-open sync keeps owned purchase active on recoverable tls pin mismatch',
+    () async {
+      var queryCalls = 0;
+      var backendCalls = 0;
+
+      BillingService.debugSetOnlineOverride(() async => true);
+      BillingService.debugSetStoreAvailabilityOverride(() async => true);
+      BillingService.debugSetSecurityPostureOverride(({
+        required bool forceRefresh,
+      }) async {
+        return trustedPlayTrackPosture();
+      });
+      BillingService.debugSetQueryPastPurchasesOverride(() async {
+        queryCalls += 1;
+        return queryOwnedPurchasesResponse(
+          purchases: <GooglePlayPurchaseDetails>[
+            storePurchase(token: 'owned-sync-token'),
+          ],
+        );
+      });
+      BillingService.debugSetBackendVerificationOverride(({
+        required String purchaseToken,
+        required String? orderId,
+        required String reason,
+        required String? purchaseTimeMs,
+        required Map<String, Object?> securityPosture,
+      }) async {
+        backendCalls += 1;
+        expect(purchaseToken, equals('owned-sync-token'));
+        return <String, dynamic>{
+          'success': false,
+          'message':
+              'Secure billing certificate validation failed. Please update the app and retry.',
+          'definitiveFailure': false,
+          'failureCode': 'tls_pin_mismatch',
+        };
+      });
+
+      await BillingService.syncOwnedPurchasesOnAppOpen(
+        reason: 'test_app_open_owned_tls_fallback',
+        forceOwnershipQuery: true,
+        forceEntitlementRefresh: true,
+      );
+      final snapshot = await BillingService.getSnapshot(refreshIfStale: false);
+
+      expect(queryCalls, greaterThan(0));
+      expect(backendCalls, equals(1));
+      expect(snapshot.adFreeActive, isTrue);
+      expect(snapshot.storeOwnedPurchase, isTrue);
+      expect(snapshot.status, equals(BillingStatus.active));
+      expect(
+        snapshot.statusMessage,
+        contains('Google Play ownership is confirmed'),
+      );
+    },
+  );
+
+  test(
     'foreground sync respects restore-query cooldown for non-owners',
     () async {
       var restoreCalls = 0;
@@ -1321,9 +1543,295 @@ void main() {
   );
 
   test(
+    'manual restore keeps owned purchase active on tls pin mismatch false negative',
+    () async {
+      var backendCalls = 0;
+      var restoreCalls = 0;
+
+      BillingService.debugSetOnlineOverride(() async => true);
+      BillingService.debugSetStoreAvailabilityOverride(() async => true);
+      BillingService.debugSetSecurityPostureOverride(({
+        required bool forceRefresh,
+      }) async {
+        return trustedPlayTrackPosture();
+      });
+      BillingService.debugSetRestorePurchasesOverride(() async {
+        restoreCalls += 1;
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('billing_last_purchase_token', 'restore-owned');
+      });
+      BillingService.debugSetBackendVerificationOverride(({
+        required String purchaseToken,
+        required String? orderId,
+        required String reason,
+        required String? purchaseTimeMs,
+        required Map<String, Object?> securityPosture,
+      }) async {
+        backendCalls += 1;
+        expect(purchaseToken, equals('restore-owned'));
+        return <String, dynamic>{
+          'success': false,
+          'message':
+              'Secure billing certificate validation failed. Please update the app and retry.',
+          'definitiveFailure': false,
+          'failureCode': 'tls_pin_mismatch',
+        };
+      });
+
+      final result = await BillingService.restorePurchase();
+      final access = await BillingService.hasEntitlementAccess(
+        forceRefresh: false,
+      );
+
+      expect(restoreCalls, equals(1));
+      expect(backendCalls, equals(1));
+      expect(result.success, isTrue);
+      expect(result.snapshot.adFreeActive, isTrue);
+      expect(result.snapshot.storeOwnedPurchase, isTrue);
+      expect(result.snapshot.verifiedPurchase, isFalse);
+      expect(result.snapshot.status, equals(BillingStatus.active));
+      expect(result.message, contains('Restore completed'));
+      expect(access, isTrue);
+    },
+  );
+
+  test(
+    'manual restore keeps owned purchase active on definitive tls pin mismatch false negative',
+    () async {
+      var backendCalls = 0;
+      var restoreCalls = 0;
+
+      BillingService.debugSetOnlineOverride(() async => true);
+      BillingService.debugSetStoreAvailabilityOverride(() async => true);
+      BillingService.debugSetSecurityPostureOverride(({
+        required bool forceRefresh,
+      }) async {
+        return trustedPlayTrackPosture();
+      });
+      BillingService.debugSetRestorePurchasesOverride(() async {
+        restoreCalls += 1;
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(
+          'billing_last_purchase_token',
+          'restore-owned-definitive-fallback',
+        );
+      });
+      BillingService.debugSetBackendVerificationOverride(({
+        required String purchaseToken,
+        required String? orderId,
+        required String reason,
+        required String? purchaseTimeMs,
+        required Map<String, Object?> securityPosture,
+      }) async {
+        backendCalls += 1;
+        expect(purchaseToken, equals('restore-owned-definitive-fallback'));
+        return <String, dynamic>{
+          'success': false,
+          'message':
+              'Secure billing certificate validation failed. Please update the app and retry.',
+          'definitiveFailure': true,
+          'failureCode': 'tls_pin_mismatch',
+        };
+      });
+
+      final result = await BillingService.restorePurchase();
+      final access = await BillingService.hasEntitlementAccess(
+        forceRefresh: false,
+      );
+
+      expect(restoreCalls, equals(1));
+      expect(backendCalls, equals(1));
+      expect(result.success, isTrue);
+      expect(result.snapshot.adFreeActive, isTrue);
+      expect(result.snapshot.storeOwnedPurchase, isTrue);
+      expect(result.snapshot.verifiedPurchase, isFalse);
+      expect(result.snapshot.status, equals(BillingStatus.active));
+      expect(result.message, contains('Restore completed'));
+      expect(access, isTrue);
+    },
+  );
+
+  test('manual restore reports unavailable when no owned purchase exists', () async {
+    var restoreCalls = 0;
+    var queryCalls = 0;
+    var backendCalls = 0;
+
+    BillingService.debugSetOnlineOverride(() async => true);
+    BillingService.debugSetStoreAvailabilityOverride(() async => true);
+    BillingService.debugSetSecurityPostureOverride(({
+      required bool forceRefresh,
+    }) async {
+      return trustedPlayTrackPosture();
+    });
+    BillingService.debugSetRestorePurchasesOverride(() async {
+      restoreCalls += 1;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('billing_last_purchase_token');
+    });
+    BillingService.debugSetQueryPastPurchasesOverride(() async {
+      queryCalls += 1;
+      return queryOwnedPurchasesResponse(
+        purchases: const <GooglePlayPurchaseDetails>[],
+      );
+    });
+    BillingService.debugSetBackendVerificationOverride(({
+      required String purchaseToken,
+      required String? orderId,
+      required String reason,
+      required String? purchaseTimeMs,
+      required Map<String, Object?> securityPosture,
+    }) async {
+      backendCalls += 1;
+      return <String, dynamic>{
+        'success': false,
+        'message': 'unexpected backend call',
+        'definitiveFailure': true,
+        'failureCode': 'unexpected_backend_call',
+      };
+    });
+
+    final result = await BillingService.restorePurchase();
+    final access = await BillingService.hasEntitlementAccess(
+      forceRefresh: false,
+    );
+
+    expect(restoreCalls, equals(1));
+    expect(queryCalls, greaterThan(0));
+    expect(backendCalls, equals(0));
+    expect(result.success, isFalse);
+    expect(result.snapshot.adFreeActive, isFalse);
+    expect(result.snapshot.storeOwnedPurchase, isFalse);
+    expect(result.message, contains('Restore unavailable'));
+    expect(access, isFalse);
+  });
+
+  test(
+    'manual restore does not bypass explicit ownership denial failures',
+    () async {
+      var backendCalls = 0;
+
+      BillingService.debugSetOnlineOverride(() async => true);
+      BillingService.debugSetStoreAvailabilityOverride(() async => true);
+      BillingService.debugSetSecurityPostureOverride(({
+        required bool forceRefresh,
+      }) async {
+        return trustedPlayTrackPosture();
+      });
+      BillingService.debugSetRestorePurchasesOverride(() async {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('billing_last_purchase_token', 'denied-owned');
+      });
+      BillingService.debugSetBackendVerificationOverride(({
+        required String purchaseToken,
+        required String? orderId,
+        required String reason,
+        required String? purchaseTimeMs,
+        required Map<String, Object?> securityPosture,
+      }) async {
+        backendCalls += 1;
+        return <String, dynamic>{
+          'success': false,
+          'message':
+              'This Remove Ads purchase belongs to a different Google Play account.',
+          'definitiveFailure': true,
+          'failureCode': 'google_account_binding_mismatch',
+        };
+      });
+
+      final result = await BillingService.restorePurchase();
+
+      expect(backendCalls, equals(1));
+      expect(result.success, isFalse);
+      expect(result.snapshot.adFreeActive, isFalse);
+      expect(result.snapshot.storeOwnedPurchase, isFalse);
+      expect(result.message, contains('different Google Play account'));
+    },
+  );
+
+  test(
+    'manual restore avoids duplicate backend verification when callback already completed restore',
+    () async {
+      var backendCalls = 0;
+      var restoreCalls = 0;
+
+      BillingService.debugSetOnlineOverride(() async => true);
+      BillingService.debugSetStoreAvailabilityOverride(() async => true);
+      BillingService.debugSetSecurityPostureOverride(({
+        required bool forceRefresh,
+      }) async {
+        return trustedPlayTrackPosture();
+      });
+      BillingService.debugSetSignedProofVerificationOverride(
+        ({required String payloadB64, required String signatureB64}) async =>
+            true,
+      );
+      BillingService.debugSetProofClaimValidationOverride(({
+        required String payloadB64,
+        required DateTime now,
+      }) {
+        return <String, Object?>{
+          'trusted': true,
+          'jti': 'proof-jti-restore-callback-single-pass-1',
+          'purchaseTokenHash': fakePurchaseTokenHash,
+          'accountBindingHash': 'acct-binding-restore-callback-1',
+          'deviceBindingHash': 'device-binding-restore-callback-1',
+          'issuedAtMs': now.millisecondsSinceEpoch,
+          'expiresAtMs': now
+              .add(const Duration(hours: 1))
+              .millisecondsSinceEpoch,
+          'verifiedAtMs': now.millisecondsSinceEpoch,
+        };
+      });
+      BillingService.debugSetRestorePurchasesOverride(() async {
+        restoreCalls += 1;
+        await BillingService.debugHandlePurchaseUpdatesForTesting(
+          <PurchaseDetails>[storePurchase(token: 'restore-callback-token')],
+        );
+      });
+      BillingService.debugSetBackendVerificationOverride(({
+        required String purchaseToken,
+        required String? orderId,
+        required String reason,
+        required String? purchaseTimeMs,
+        required Map<String, Object?> securityPosture,
+      }) async {
+        backendCalls += 1;
+        expect(purchaseToken, equals('restore-callback-token'));
+        final now = DateTime.now();
+        return <String, dynamic>{
+          'success': true,
+          'message': 'verified',
+          'proofPayloadB64': 'payload',
+          'proofSignatureB64': 'signature',
+          'proofClaims': <String, Object?>{
+            'trusted': true,
+            'jti': 'proof-jti-restore-callback-single-pass-1',
+            'purchaseTokenHash': fakePurchaseTokenHash,
+            'accountBindingHash': 'acct-binding-restore-callback-1',
+            'deviceBindingHash': 'device-binding-restore-callback-1',
+            'issuedAtMs': now.millisecondsSinceEpoch,
+            'expiresAtMs': now
+                .add(const Duration(hours: 1))
+                .millisecondsSinceEpoch,
+            'verifiedAtMs': now.millisecondsSinceEpoch,
+          },
+        };
+      });
+
+      final result = await BillingService.restorePurchase();
+
+      expect(result.success, isTrue);
+      expect(result.snapshot.adFreeActive, isTrue);
+      expect(restoreCalls, equals(1));
+      expect(backendCalls, equals(1));
+    },
+  );
+
+  test(
     'successful purchase update retries transient verification and activates remove ads',
     () async {
       var backendCalls = 0;
+      var queryCalls = 0;
 
       BillingService.debugSetOnlineOverride(() async => true);
       BillingService.debugSetStoreAvailabilityOverride(() async => true);
@@ -1352,6 +1860,14 @@ void main() {
               .millisecondsSinceEpoch,
           'verifiedAtMs': now.millisecondsSinceEpoch,
         };
+      });
+      BillingService.debugSetQueryPastPurchasesOverride(() async {
+        queryCalls += 1;
+        return queryOwnedPurchasesResponse(
+          purchases: <GooglePlayPurchaseDetails>[
+            storePurchase(token: 'purchase-retry-token'),
+          ],
+        );
       });
       BillingService.debugSetBackendVerificationOverride(({
         required String purchaseToken,
@@ -1405,6 +1921,7 @@ void main() {
       expect(result.success, isTrue);
       expect(result.snapshot.adFreeActive, isTrue);
       expect(result.message, contains('now active'));
+      expect(queryCalls, greaterThan(0));
       expect(backendCalls, equals(2));
       expect(BillingService.currentSnapshot?.adFreeActive, isTrue);
     },
@@ -1804,6 +2321,191 @@ void main() {
   );
 
   test(
+    'flow trace logs exact tls pin mismatch verification failure branch',
+    () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'billing_last_purchase_token': 'tls-pin-failure-token',
+      });
+
+      BillingService.debugSetOnlineOverride(() async => true);
+      BillingService.debugSetStoreAvailabilityOverride(() async => true);
+      BillingService.debugSetSecurityPostureOverride(({
+        required bool forceRefresh,
+      }) async {
+        return trustedPlayTrackPosture();
+      });
+      BillingService.debugSetBackendVerificationOverride(({
+        required String purchaseToken,
+        required String? orderId,
+        required String reason,
+        required String? purchaseTimeMs,
+        required Map<String, Object?> securityPosture,
+      }) async {
+        return <String, dynamic>{
+          'success': false,
+          'message':
+              'Secure billing certificate validation failed. Please update the app and retry.',
+          'definitiveFailure': false,
+          'failureCode': 'tls_pin_mismatch',
+        };
+      });
+
+      final result = await BillingService.verifyEntitlement(
+        reason: 'test_trace_tls_pin_mismatch',
+        forceStoreCheck: true,
+        attemptOwnershipSyncIfMissingToken: false,
+      );
+
+      final events = await OperationalEventService.getRecentEvents();
+
+      expect(result.success, isFalse);
+      expect(
+        events.any(
+          (event) =>
+              event['event'] == 'billing_flow_trace' &&
+              event['stage'] == 'verify_entitlement_backend_verify' &&
+              event['outcome'] == 'failed_after_retry' &&
+              event['failure_code'] == 'tls_pin_mismatch',
+        ),
+        isTrue,
+      );
+      expect(
+        events.any(
+          (event) =>
+              event['event'] == 'billing_flow_trace' &&
+              event['stage'] == 'verify_entitlement_terminal' &&
+              event['outcome'] == 'verification_failed_transient' &&
+              event['failure_code'] == 'tls_pin_mismatch',
+        ),
+        isTrue,
+      );
+    },
+  );
+
+  test(
+    'flow trace logs account-binding mismatch recovery and entitlement activation',
+    () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'billing_last_purchase_token': 'trace-old-owned-token',
+      });
+
+      BillingService.debugSetOnlineOverride(() async => true);
+      BillingService.debugSetStoreAvailabilityOverride(() async => true);
+      BillingService.debugSetSecurityPostureOverride(({
+        required bool forceRefresh,
+      }) async {
+        return trustedPlayTrackPosture();
+      });
+      BillingService.debugSetQueryPastPurchasesOverride(() async {
+        return queryOwnedPurchasesResponse(
+          purchases: <GooglePlayPurchaseDetails>[
+            storePurchase(
+              token: 'trace-new-owned-token',
+              orderId: 'GPA.trace-new-order',
+            ),
+          ],
+        );
+      });
+      BillingService.debugSetSignedProofVerificationOverride(
+        ({required String payloadB64, required String signatureB64}) async =>
+            true,
+      );
+      BillingService.debugSetProofClaimValidationOverride(({
+        required String payloadB64,
+        required DateTime now,
+      }) {
+        return <String, Object?>{
+          'trusted': true,
+          'jti': 'proof-jti-trace-account-recovery-1',
+          'purchaseTokenHash': fakePurchaseTokenHash,
+          'accountBindingHash': 'acct-binding-trace-account-recovery-1',
+          'deviceBindingHash': 'device-binding-trace-account-recovery-1',
+          'issuedAtMs': now.millisecondsSinceEpoch,
+          'expiresAtMs': now
+              .add(const Duration(hours: 1))
+              .millisecondsSinceEpoch,
+          'verifiedAtMs': now.millisecondsSinceEpoch,
+        };
+      });
+      BillingService.debugSetBackendVerificationOverride(({
+        required String purchaseToken,
+        required String? orderId,
+        required String reason,
+        required String? purchaseTimeMs,
+        required Map<String, Object?> securityPosture,
+      }) async {
+        if (purchaseToken == 'trace-old-owned-token') {
+          return <String, dynamic>{
+            'success': false,
+            'message': 'stale account binding',
+            'failureCode': 'account_binding_mismatch',
+            'definitiveFailure': false,
+          };
+        }
+
+        final now = DateTime.now();
+        return <String, dynamic>{
+          'success': true,
+          'message': 'verified',
+          'proofPayloadB64': 'payload',
+          'proofSignatureB64': 'signature',
+          'proofClaims': <String, Object?>{
+            'trusted': true,
+            'jti': 'proof-jti-trace-account-recovery-1',
+            'purchaseTokenHash': fakePurchaseTokenHash,
+            'accountBindingHash': 'acct-binding-trace-account-recovery-1',
+            'deviceBindingHash': 'device-binding-trace-account-recovery-1',
+            'issuedAtMs': now.millisecondsSinceEpoch,
+            'expiresAtMs': now
+                .add(const Duration(hours: 1))
+                .millisecondsSinceEpoch,
+            'verifiedAtMs': now.millisecondsSinceEpoch,
+          },
+        };
+      });
+
+      final result = await BillingService.verifyEntitlement(
+        reason: 'test_trace_account_binding_recovery',
+        forceStoreCheck: true,
+        attemptOwnershipSyncIfMissingToken: false,
+      );
+
+      final events = await OperationalEventService.getRecentEvents();
+
+      expect(result.success, isTrue);
+      expect(result.snapshot.adFreeActive, isTrue);
+      expect(
+        events.any(
+          (event) =>
+              event['event'] == 'billing_flow_trace' &&
+              event['stage'] == 'verify_entitlement_ownership_recovery' &&
+              event['outcome'] == 'requested_from_failure_code' &&
+              event['failure_code'] == 'account_binding_mismatch',
+        ),
+        isTrue,
+      );
+      expect(
+        events.any(
+          (event) =>
+              event['event'] == 'billing_flow_trace' &&
+              event['stage'] == 'verify_entitlement_backend_verify' &&
+              event['outcome'] == 'success_after_ownership_recovery',
+        ),
+        isTrue,
+      );
+      expect(
+        events.any(
+          (event) =>
+              event['event'] == 'billing_flow_trace' &&
+              event['stage'] == 'verify_entitlement_terminal' &&
+              event['outcome'] == 'verified_and_applied',
+        ),
+        isTrue,
+      );
+    },
+  );
+
+  test(
     'cached ad entitlement access does not repeat live verification for trusted Play track recovery state',
     () async {
       SharedPreferences.setMockInitialValues(<String, Object>{
@@ -2074,6 +2776,7 @@ void main() {
     'already-owned purchase update recovers entitlement instead of trapping the user',
     () async {
       var restoreCalls = 0;
+      var queryCalls = 0;
       var backendCalls = 0;
 
       BillingService.debugSetOnlineOverride(() async => true);
@@ -2087,6 +2790,14 @@ void main() {
         restoreCalls += 1;
         final prefs = await SharedPreferences.getInstance();
         await prefs.setString('billing_last_purchase_token', 'owned-token');
+      });
+      BillingService.debugSetQueryPastPurchasesOverride(() async {
+        queryCalls += 1;
+        return queryOwnedPurchasesResponse(
+          purchases: <GooglePlayPurchaseDetails>[
+            storePurchase(token: 'owned-token'),
+          ],
+        );
       });
       BillingService.debugSetBackendVerificationOverride(({
         required String purchaseToken,
@@ -2143,6 +2854,153 @@ void main() {
 
       expect(result.success, isTrue);
       expect(result.snapshot.adFreeActive, isTrue);
+      expect(result.message, contains('already active'));
+      expect(restoreCalls, equals(0));
+      expect(queryCalls, greaterThan(0));
+      expect(backendCalls, equals(1));
+      expect(BillingService.currentSnapshot?.adFreeActive, isTrue);
+    },
+  );
+
+  test(
+    'already-owned purchase update keeps owned purchase active on tls pin mismatch false negative',
+    () async {
+      var restoreCalls = 0;
+      var backendCalls = 0;
+
+      BillingService.debugSetOnlineOverride(() async => true);
+      BillingService.debugSetStoreAvailabilityOverride(() async => true);
+      BillingService.debugSetSecurityPostureOverride(({
+        required bool forceRefresh,
+      }) async {
+        return trustedPlayTrackPosture();
+      });
+      BillingService.debugSetRestorePurchasesOverride(() async {
+        restoreCalls += 1;
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(
+          'billing_last_purchase_token',
+          'owned-tls-fallback',
+        );
+      });
+      BillingService.debugSetBackendVerificationOverride(({
+        required String purchaseToken,
+        required String? orderId,
+        required String reason,
+        required String? purchaseTimeMs,
+        required Map<String, Object?> securityPosture,
+      }) async {
+        backendCalls += 1;
+        expect(purchaseToken, equals('owned-tls-fallback'));
+        return <String, dynamic>{
+          'success': false,
+          'message':
+              'Secure billing certificate validation failed. Please update the app and retry.',
+          'definitiveFailure': false,
+          'failureCode': 'tls_pin_mismatch',
+        };
+      });
+
+      final purchaseFuture =
+          BillingService.debugBeginPurchaseTrackingForTesting();
+      final purchase = PurchaseDetails(
+        purchaseID: null,
+        productID: '',
+        verificationData: PurchaseVerificationData(
+          localVerificationData: '',
+          serverVerificationData: '',
+          source: 'google_play',
+        ),
+        transactionDate: null,
+        status: PurchaseStatus.error,
+      );
+      purchase.error = IAPError(
+        source: 'google_play',
+        code: 'itemAlreadyOwned',
+        message: 'BillingResponse.itemAlreadyOwned',
+        details: 'You already own this item.',
+      );
+
+      await BillingService.debugHandlePurchaseUpdatesForTesting([purchase]);
+      final result = await purchaseFuture;
+
+      expect(result.success, isTrue);
+      expect(result.snapshot.adFreeActive, isTrue);
+      expect(result.snapshot.storeOwnedPurchase, isTrue);
+      expect(result.snapshot.verifiedPurchase, isFalse);
+      expect(result.message, contains('already active'));
+      expect(restoreCalls, equals(1));
+      expect(backendCalls, equals(1));
+      expect(BillingService.currentSnapshot?.adFreeActive, isTrue);
+    },
+  );
+
+  test(
+    'already-owned purchase update keeps owned purchase active on definitive tls pin mismatch false negative',
+    () async {
+      var restoreCalls = 0;
+      var backendCalls = 0;
+
+      BillingService.debugSetOnlineOverride(() async => true);
+      BillingService.debugSetStoreAvailabilityOverride(() async => true);
+      BillingService.debugSetSecurityPostureOverride(({
+        required bool forceRefresh,
+      }) async {
+        return trustedPlayTrackPosture();
+      });
+      BillingService.debugSetRestorePurchasesOverride(() async {
+        restoreCalls += 1;
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(
+          'billing_last_purchase_token',
+          'owned-definitive-fallback',
+        );
+      });
+      BillingService.debugSetBackendVerificationOverride(({
+        required String purchaseToken,
+        required String? orderId,
+        required String reason,
+        required String? purchaseTimeMs,
+        required Map<String, Object?> securityPosture,
+      }) async {
+        backendCalls += 1;
+        expect(purchaseToken, equals('owned-definitive-fallback'));
+        return <String, dynamic>{
+          'success': false,
+          'message':
+              'Secure billing certificate validation failed. Please update the app and retry.',
+          'definitiveFailure': true,
+          'failureCode': 'tls_pin_mismatch',
+        };
+      });
+
+      final purchaseFuture =
+          BillingService.debugBeginPurchaseTrackingForTesting();
+      final purchase = PurchaseDetails(
+        purchaseID: null,
+        productID: '',
+        verificationData: PurchaseVerificationData(
+          localVerificationData: '',
+          serverVerificationData: '',
+          source: 'google_play',
+        ),
+        transactionDate: null,
+        status: PurchaseStatus.error,
+      );
+      purchase.error = IAPError(
+        source: 'google_play',
+        code: 'itemAlreadyOwned',
+        message: 'BillingResponse.itemAlreadyOwned',
+        details: 'You already own this item.',
+      );
+
+      await BillingService.debugHandlePurchaseUpdatesForTesting([purchase]);
+      final result = await purchaseFuture;
+
+      expect(result.success, isTrue);
+      expect(result.snapshot.adFreeActive, isTrue);
+      expect(result.snapshot.storeOwnedPurchase, isTrue);
+      expect(result.snapshot.verifiedPurchase, isFalse);
       expect(result.message, contains('already active'));
       expect(restoreCalls, equals(1));
       expect(backendCalls, equals(1));

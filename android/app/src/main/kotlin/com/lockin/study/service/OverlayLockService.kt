@@ -1,78 +1,143 @@
 package com.lockin.study.service
 
 import android.content.Context
-import android.content.Intent
-import com.lockin.study.MainActivity
+import android.util.Log
 
 object OverlayLockService {
-    @Volatile
-    private var lastPackageShown: String? = null
+    private const val logTag = "LockInLockLaunch"
 
-    @Volatile
-    private var lastShownAtMs: Long = 0L
-
-    @Synchronized
-    private fun shouldLaunch(packageName: String): Boolean {
-        val now = System.currentTimeMillis()
-        val samePackage = packageName == lastPackageShown
-        val tooSoon = (now - lastShownAtMs) < 900L
-        if (samePackage && tooSoon) {
-            return false
-        }
-        lastPackageShown = packageName
-        lastShownAtMs = now
-        return true
-    }
-
-    fun show(context: Context, packageName: String) {
-        if (!shouldLaunch(packageName)) {
+    fun show(
+        context: Context,
+        packageName: String,
+        triggerSource: String = "unknown",
+    ) {
+        val normalizedPackageName = packageName.trim()
+        if (normalizedPackageName.isEmpty()) {
+            recordBlockedLaunch(
+                source = triggerSource,
+                packageName = packageName,
+                reason = "blank_package_name",
+            )
             return
         }
 
-        val rule = LockedAppsStore.getRule(packageName)
+        val appContext = context.applicationContext
+        val permissionFields = PermissionUtils.permissionStatusFields(appContext)
+        val baseFields = permissionFields + mapOf(
+            "source" to triggerSource,
+            "package_name_hash" to normalizedPackageName.hashCode().toString(),
+            "protection_active" to LockedAppsStore.hasAnyLockedApps(),
+        )
+        MonitoringDiagnostics.recordLockLaunchEvent(
+            event = "launch_preflight",
+            fields = baseFields,
+        )
+        Log.i(
+            logTag,
+            "launch_preflight source=$triggerSource package_name_hash=${normalizedPackageName.hashCode()} permissions_healthy=${baseFields["permissions_healthy"]}",
+        )
+
+        if (!LockedAppsStore.contains(normalizedPackageName)) {
+            recordBlockedLaunch(
+                source = triggerSource,
+                packageName = normalizedPackageName,
+                reason = "package_not_configured",
+                extraFields = permissionFields,
+            )
+            return
+        }
+
+        if (!LockedAppsStore.isCurrentlyLocked(normalizedPackageName)) {
+            recordBlockedLaunch(
+                source = triggerSource,
+                packageName = normalizedPackageName,
+                reason = "package_not_locked",
+                extraFields = permissionFields,
+            )
+            return
+        }
+
+        MonitoringDiagnostics.recordLockLaunchEvent(
+            event = "package_matched",
+            fields = baseFields,
+        )
+        Log.i(
+            logTag,
+            "package_matched source=$triggerSource package_name_hash=${normalizedPackageName.hashCode()}",
+        )
+
+        val rule = LockedAppsStore.getRule(normalizedPackageName)
         val requestedQuizTypes = if (rule.quizTypes.isNotEmpty()) {
             rule.quizTypes
         } else {
             listOf(rule.quizType)
         }
+
         val issuedLockIntent = LockIntentSecurity.issueLockIntent(
-            context = context,
-            packageName = packageName,
+            context = appContext,
+            packageName = normalizedPackageName,
             requiredCorrectAnswers = rule.requiredCorrectAnswers,
             relockIntervalMinutes = rule.relockIntervalMinutes,
             quizTypes = requestedQuizTypes,
             sourceFiles = rule.sourceFiles,
-        ) ?: return
-        val payload = issuedLockIntent.payload
-
-        val intent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra(LockIntentSecurity.EXTRA_SHOW_LOCK_OVERLAY, true)
-            putExtra(LockIntentSecurity.EXTRA_LOCKED_PACKAGE, payload.packageName)
-            putExtra(
-                LockIntentSecurity.EXTRA_REQUIRED_CORRECT_ANSWERS,
-                payload.requiredCorrectAnswers,
+        ) ?: run {
+            recordBlockedLaunch(
+                source = triggerSource,
+                packageName = normalizedPackageName,
+                reason = "lock_intent_not_issued",
             )
-            putExtra(
-                LockIntentSecurity.EXTRA_RELOCK_INTERVAL_MINUTES,
-                payload.relockIntervalMinutes,
-            )
-            putExtra(
-                LockIntentSecurity.EXTRA_QUIZ_TYPE,
-                payload.quizTypes.firstOrNull() ?: "true_false",
-            )
-            putStringArrayListExtra(
-                LockIntentSecurity.EXTRA_QUIZ_TYPES,
-                ArrayList(payload.quizTypes),
-            )
-            putStringArrayListExtra(
-                LockIntentSecurity.EXTRA_SOURCE_FILES,
-                ArrayList(payload.sourceFiles),
-            )
-            putExtra(LockIntentSecurity.EXTRA_LOCK_NONCE, issuedLockIntent.nonce)
+            return
         }
-        context.startActivity(intent)
+
+        MonitoringDiagnostics.recordLockLaunchEvent(
+            event = "session_created",
+            fields = permissionFields + mapOf(
+                "source" to triggerSource,
+                "package_name_hash" to normalizedPackageName.hashCode().toString(),
+                "request_token_hash" to issuedLockIntent.nonce.hashCode().toString(),
+                "required_correct_answers" to rule.requiredCorrectAnswers,
+                "relock_interval_minutes" to rule.relockIntervalMinutes,
+            ),
+        )
+        Log.i(
+            logTag,
+            "session_created source=$triggerSource package_name_hash=${normalizedPackageName.hashCode()} request_token_hash=${issuedLockIntent.nonce.hashCode()}",
+        )
+
+        val launchAccepted = LockLaunchCoordinator.requestLaunch(
+            context = appContext,
+            source = triggerSource,
+            issuedLockIntent = issuedLockIntent,
+        )
+        if (!launchAccepted) {
+            recordBlockedLaunch(
+                source = triggerSource,
+                packageName = normalizedPackageName,
+                reason = "launch_request_rejected",
+                extraFields = permissionFields + mapOf(
+                    "request_token_hash" to issuedLockIntent.nonce.hashCode().toString(),
+                ),
+            )
+        }
+    }
+
+    private fun recordBlockedLaunch(
+        source: String,
+        packageName: String,
+        reason: String,
+        extraFields: Map<String, Any?> = emptyMap(),
+    ) {
+        MonitoringDiagnostics.recordLockLaunchEvent(
+            event = "launch_blocked",
+            fields = extraFields + mapOf(
+                "source" to source,
+                "package_name_hash" to packageName.hashCode().toString(),
+                "blocked_reason" to reason,
+            ),
+        )
+        Log.w(
+            logTag,
+            "launch_blocked source=$source package_name_hash=${packageName.hashCode()} blocked_reason=$reason",
+        )
     }
 }

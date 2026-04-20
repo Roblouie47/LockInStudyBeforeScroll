@@ -7,6 +7,53 @@ import '../models/models.dart';
 import '../models/quiz_type.dart';
 import 'quiz_session_service.dart';
 
+Map<QuizType, int> _normalizeLockedQuestionCountByType(
+  Map<QuizType, int> rawCounts,
+) {
+  final normalized = <QuizType, int>{};
+  final supportedTypes = studyQuizTypes().toSet();
+  final orderedEntries = rawCounts.entries.toList(growable: false)
+    ..sort((left, right) => left.key.id.compareTo(right.key.id));
+  for (final entry in orderedEntries) {
+    if (!supportedTypes.contains(entry.key) || entry.value <= 0) {
+      continue;
+    }
+    normalized[entry.key] = entry.value;
+  }
+  return normalized;
+}
+
+Set<QuizType> _normalizeLockedQuizTypes(Iterable<QuizType> rawTypes) {
+  final supportedTypes = studyQuizTypes().toSet();
+  final normalized = <QuizType>{};
+  for (final type in rawTypes) {
+    if (supportedTypes.contains(type)) {
+      normalized.add(type);
+    }
+  }
+  return normalized;
+}
+
+Map<QuizType, Set<String>> _normalizeLockedQuestionKeysByType(
+  Map<QuizType, Iterable<String>> rawQuestionKeysByType,
+) {
+  final normalized = <QuizType, Set<String>>{};
+  final supportedTypes = studyQuizTypes().toSet();
+  final orderedEntries = rawQuestionKeysByType.entries.toList(growable: false)
+    ..sort((left, right) => left.key.id.compareTo(right.key.id));
+  for (final entry in orderedEntries) {
+    if (!supportedTypes.contains(entry.key)) {
+      continue;
+    }
+    final normalizedKeys = entry.value
+        .map((value) => value.trim())
+        .where((value) => value.isNotEmpty)
+        .toSet();
+    normalized[entry.key] = normalizedKeys;
+  }
+  return normalized;
+}
+
 class LockedAppQuizTypeScoreSummary {
   const LockedAppQuizTypeScoreSummary({
     required this.attempted,
@@ -150,7 +197,11 @@ class LockedAppQuizProgress {
     required this.masteredQuestionKeys,
     required this.overallScore,
     required this.sourceFileScores,
+    this.activeQuestionCountByType = const <QuizType, int>{},
+    this.activatedQuizTypes = const <QuizType>{},
+    this.activeQuestionCountSeedIdentity = '',
     this.currentPoolQuestionKeys = const <String>{},
+    this.poolQuestionKeysByType = const <QuizType, Set<String>>{},
     this.currentPoolIdentity = '',
     this.answeredCountSnapshot = 0,
     this.totalPoolCountSnapshot = 0,
@@ -165,7 +216,11 @@ class LockedAppQuizProgress {
     masteredQuestionKeys: <String>{},
     overallScore: LockedAppQuizScoreSummary.empty,
     sourceFileScores: <String, LockedAppQuizScoreSummary>{},
+    activeQuestionCountByType: <QuizType, int>{},
+    activatedQuizTypes: <QuizType>{},
+    activeQuestionCountSeedIdentity: '',
     currentPoolQuestionKeys: <String>{},
+    poolQuestionKeysByType: <QuizType, Set<String>>{},
     currentPoolIdentity: '',
     answeredCountSnapshot: 0,
     totalPoolCountSnapshot: 0,
@@ -179,7 +234,11 @@ class LockedAppQuizProgress {
   final Set<String> masteredQuestionKeys;
   final LockedAppQuizScoreSummary overallScore;
   final Map<String, LockedAppQuizScoreSummary> sourceFileScores;
+  final Map<QuizType, int> activeQuestionCountByType;
+  final Set<QuizType> activatedQuizTypes;
+  final String activeQuestionCountSeedIdentity;
   final Set<String> currentPoolQuestionKeys;
+  final Map<QuizType, Set<String>> poolQuestionKeysByType;
   final String currentPoolIdentity;
   final int answeredCountSnapshot;
   final int totalPoolCountSnapshot;
@@ -193,7 +252,11 @@ class LockedAppQuizProgress {
     Set<String>? masteredQuestionKeys,
     LockedAppQuizScoreSummary? overallScore,
     Map<String, LockedAppQuizScoreSummary>? sourceFileScores,
+    Map<QuizType, int>? activeQuestionCountByType,
+    Set<QuizType>? activatedQuizTypes,
+    String? activeQuestionCountSeedIdentity,
     Set<String>? currentPoolQuestionKeys,
+    Map<QuizType, Set<String>>? poolQuestionKeysByType,
     String? currentPoolIdentity,
     int? answeredCountSnapshot,
     int? totalPoolCountSnapshot,
@@ -208,8 +271,16 @@ class LockedAppQuizProgress {
       masteredQuestionKeys: masteredQuestionKeys ?? this.masteredQuestionKeys,
       overallScore: overallScore ?? this.overallScore,
       sourceFileScores: sourceFileScores ?? this.sourceFileScores,
+      activeQuestionCountByType:
+          activeQuestionCountByType ?? this.activeQuestionCountByType,
+      activatedQuizTypes: activatedQuizTypes ?? this.activatedQuizTypes,
+      activeQuestionCountSeedIdentity:
+          activeQuestionCountSeedIdentity ??
+          this.activeQuestionCountSeedIdentity,
       currentPoolQuestionKeys:
           currentPoolQuestionKeys ?? this.currentPoolQuestionKeys,
+      poolQuestionKeysByType:
+          poolQuestionKeysByType ?? this.poolQuestionKeysByType,
       currentPoolIdentity: currentPoolIdentity ?? this.currentPoolIdentity,
       answeredCountSnapshot:
           answeredCountSnapshot ?? this.answeredCountSnapshot,
@@ -225,16 +296,42 @@ class LockedAppQuizProgress {
     );
   }
 
+  LockedAppQuizProgress withActiveQuizSelection({
+    required Map<QuizType, int> questionCountByType,
+    required String baseConfigIdentity,
+    Iterable<QuizType> activatedQuizTypes = const <QuizType>[],
+  }) {
+    final normalizedQuestionCountByType = _normalizeLockedQuestionCountByType(
+      questionCountByType,
+    );
+    final normalizedActivatedQuizTypes = _normalizeLockedQuizTypes(<QuizType>{
+      ...this.activatedQuizTypes,
+      ...activatedQuizTypes,
+      ...normalizedQuestionCountByType.keys,
+    });
+    return copyWith(
+      activeQuestionCountByType: normalizedQuestionCountByType,
+      activatedQuizTypes: normalizedActivatedQuizTypes,
+      activeQuestionCountSeedIdentity: baseConfigIdentity.trim(),
+    );
+  }
+
   LockedAppQuizProgress withCurrentPool({
     required Set<String> questionKeys,
+    Map<QuizType, Iterable<String>> questionKeysByType =
+        const <QuizType, Set<String>>{},
     required String poolIdentity,
   }) {
     final normalizedKeys = questionKeys
         .map((value) => value.trim())
         .where((value) => value.isNotEmpty)
         .toSet();
+    final normalizedQuestionKeysByType = _normalizeLockedQuestionKeysByType(
+      questionKeysByType,
+    );
     return copyWith(
       currentPoolQuestionKeys: normalizedKeys,
+      poolQuestionKeysByType: normalizedQuestionKeysByType,
       currentPoolIdentity: poolIdentity.trim(),
     );
   }
@@ -301,10 +398,9 @@ class LockedAppQuizProgress {
               .recordAttempt(type: type, isCorrect: isCorrect);
     }
 
-    final nextAnsweredSnapshot = math.max(
-      answeredCountSnapshot,
-      nextAttempted.length,
-    );
+    final nextAnsweredSnapshot = currentPoolQuestionKeys.isNotEmpty
+        ? currentPoolQuestionKeys.where(nextMastered.contains).length
+        : math.max(answeredCountSnapshot, nextMastered.length);
     final nextRemainingSnapshot = totalPoolCountSnapshot > 0
         ? math.max(0, totalPoolCountSnapshot - nextAnsweredSnapshot)
         : remainingPoolCountSnapshot;
@@ -320,7 +416,11 @@ class LockedAppQuizProgress {
         isCorrect: isCorrect,
       ),
       sourceFileScores: nextSourceScores,
+      activeQuestionCountByType: activeQuestionCountByType,
+      activatedQuizTypes: activatedQuizTypes,
+      activeQuestionCountSeedIdentity: activeQuestionCountSeedIdentity,
       currentPoolQuestionKeys: currentPoolQuestionKeys,
+      poolQuestionKeysByType: poolQuestionKeysByType,
       currentPoolIdentity: currentPoolIdentity,
       answeredCountSnapshot: nextAnsweredSnapshot,
       totalPoolCountSnapshot: totalPoolCountSnapshot,
@@ -342,9 +442,21 @@ class LockedAppQuizProgress {
         for (final entry in sourceFileScores.entries)
           entry.key: entry.value.toJson(),
       },
+      'active_question_count_by_type': {
+        for (final entry in activeQuestionCountByType.entries)
+          entry.key.id: entry.value,
+      },
+      'activated_quiz_type_ids':
+          activatedQuizTypes.map((type) => type.id).toList(growable: false)
+            ..sort(),
+      'active_question_count_seed_identity': activeQuestionCountSeedIdentity,
       'current_pool_question_keys': currentPoolQuestionKeys.toList(
         growable: false,
       )..sort(),
+      'pool_question_keys_by_type': {
+        for (final entry in poolQuestionKeysByType.entries)
+          entry.key.id: entry.value.toList(growable: false)..sort(),
+      },
       'current_pool_identity': currentPoolIdentity,
       'answered_count_snapshot': answeredCountSnapshot,
       'total_pool_count_snapshot': totalPoolCountSnapshot,
@@ -371,6 +483,20 @@ class LockedAppQuizProgress {
             .map((value) => '$value'.trim())
             .where((value) => value.isNotEmpty)
             .toSet();
+    final poolQuestionKeysByType = <QuizType, Set<String>>{};
+    final rawPoolQuestionKeysByType = json['pool_question_keys_by_type'];
+    if (rawPoolQuestionKeysByType is Map) {
+      for (final entry in rawPoolQuestionKeysByType.entries) {
+        final type = QuizTypeX.fromId('${entry.key}');
+        if (type == null || entry.value is! List) {
+          continue;
+        }
+        poolQuestionKeysByType[type] = (entry.value as List<dynamic>)
+            .map((value) => '$value'.trim())
+            .where((value) => value.isNotEmpty)
+            .toSet();
+      }
+    }
     final currentPoolIdentity =
         (json['current_pool_identity'] as String?)?.trim() ?? '';
 
@@ -387,6 +513,27 @@ class LockedAppQuizProgress {
         );
       }
     }
+
+    final activeQuestionCountByType = <QuizType, int>{};
+    final rawActiveQuestionCountByType = json['active_question_count_by_type'];
+    if (rawActiveQuestionCountByType is Map) {
+      for (final entry in rawActiveQuestionCountByType.entries) {
+        final type = QuizTypeX.fromId('${entry.key}');
+        final count = (entry.value as num?)?.toInt();
+        if (type == null || count == null || count <= 0) {
+          continue;
+        }
+        activeQuestionCountByType[type] = count;
+      }
+    }
+
+    final activatedQuizTypes =
+        (json['activated_quiz_type_ids'] as List<dynamic>? ?? const [])
+            .map((value) => QuizTypeX.fromId('$value'))
+            .whereType<QuizType>()
+            .toSet();
+    final activeQuestionCountSeedIdentity =
+        (json['active_question_count_seed_identity'] as String?)?.trim() ?? '';
 
     final rawOverallScore = json['overall_score'];
     final overallScore = rawOverallScore is Map
@@ -436,7 +583,19 @@ class LockedAppQuizProgress {
       masteredQuestionKeys: masteredKeys,
       overallScore: overallScore,
       sourceFileScores: sourceFileScores,
+      activeQuestionCountByType: _normalizeLockedQuestionCountByType(
+        activeQuestionCountByType,
+      ),
+      activatedQuizTypes: _normalizeLockedQuizTypes(<QuizType>{
+        ...activatedQuizTypes,
+        ...activeQuestionCountByType.keys,
+        ...poolQuestionKeysByType.keys,
+      }),
+      activeQuestionCountSeedIdentity: activeQuestionCountSeedIdentity,
       currentPoolQuestionKeys: currentPoolQuestionKeys,
+      poolQuestionKeysByType: _normalizeLockedQuestionKeysByType(
+        poolQuestionKeysByType,
+      ),
       currentPoolIdentity: currentPoolIdentity,
       answeredCountSnapshot: answeredCountSnapshot,
       totalPoolCountSnapshot: totalPoolCountSnapshot,
@@ -452,10 +611,7 @@ enum LockedAppQuizSourceMode {
   single('single', 'Single source'),
   inOrder('in_order', 'In Order'),
   randomized('randomized', 'Randomize'),
-  roundRobinPerQuestion(
-    'round_robin_per_question',
-    'Switching',
-  );
+  roundRobinPerQuestion('round_robin_per_question', 'Switching');
 
   const LockedAppQuizSourceMode(this.id, this.label);
 
@@ -781,6 +937,7 @@ class LockedAppQuizSelectionResult {
     required this.selectedCounts,
     required this.shortfallCounts,
     required this.poolQuestionKeys,
+    required this.poolQuestionKeysByType,
   });
 
   final List<QuestionModel> questions;
@@ -791,6 +948,7 @@ class LockedAppQuizSelectionResult {
   final Map<QuizType, int> selectedCounts;
   final Map<QuizType, int> shortfallCounts;
   final Set<String> poolQuestionKeys;
+  final Map<QuizType, Set<String>> poolQuestionKeysByType;
 
   int get totalRequested =>
       targetCounts.values.fold<int>(0, (sum, value) => sum + value);
@@ -806,21 +964,19 @@ class LockedAppQuizSelectionResult {
 
   int availableForType(QuizType type) => availableCounts[type] ?? 0;
 
-  int get totalRemainingInConfiguredTypes => configuredTypes.fold<int>(
-    0,
-    (sum, type) => sum + remainingForType(type),
-  );
+  int get totalRemainingInConfiguredTypes =>
+      configuredTypes.fold<int>(0, (sum, type) => sum + remainingForType(type));
 
   bool get hasConfiguredTypes => targetCounts.isNotEmpty;
 
-  bool get hasRemainingInConfiguredTypes =>
-      totalRemainingInConfiguredTypes > 0;
+  bool get hasRemainingInConfiguredTypes => totalRemainingInConfiguredTypes > 0;
 
   bool get configuredTypesFullyExhausted =>
       hasConfiguredTypes && totalSelected <= 0;
 
   bool get configuredTypesUnavailable =>
-      hasConfiguredTypes && configuredTypes.every((type) => availableForType(type) <= 0);
+      hasConfiguredTypes &&
+      configuredTypes.every((type) => availableForType(type) <= 0);
 
   bool get allConfiguredQuestionsExhausted => configuredTypesFullyExhausted;
 }
@@ -863,6 +1019,62 @@ class LockedAppQuizService {
 
   static String configuredPoolIdentity(LockedAppQuizConfig config) {
     return _sharedQuizSetIdentity(config);
+  }
+
+  static LockedAppQuizConfig resolveEffectiveConfig({
+    required LockedAppQuizConfig baseConfig,
+    required LockedAppQuizProgress progress,
+  }) {
+    final baseConfigIdentity = configuredPoolIdentity(baseConfig);
+    final persistedCounts = _normalizeLockedQuestionCountByType(
+      progress.activeQuestionCountByType,
+    );
+    if (persistedCounts.isEmpty) {
+      return baseConfig.normalizedForSourceSelection();
+    }
+    final persistedSeedIdentity = progress.activeQuestionCountSeedIdentity
+        .trim();
+    if (persistedSeedIdentity.isNotEmpty &&
+        persistedSeedIdentity != baseConfigIdentity) {
+      return baseConfig.normalizedForSourceSelection();
+    }
+
+    final totalConfigured = persistedCounts.values.fold<int>(
+      0,
+      (sum, value) => sum + value,
+    );
+    return baseConfig
+        .copyWith(
+          quizTypeIds: persistedCounts.keys
+              .map((type) => type.id)
+              .toList(growable: false),
+          questionCountByType: persistedCounts,
+          requiredCorrectAnswers: baseConfig.requiredCorrectAnswers.clamp(
+            1,
+            totalConfigured > 0 ? totalConfigured : 1,
+          ),
+        )
+        .normalizedForSourceSelection();
+  }
+
+  static Set<QuizType> resolveActivatedQuizTypes({
+    required LockedAppQuizConfig baseConfig,
+    required LockedAppQuizProgress progress,
+  }) {
+    final baseConfigIdentity = configuredPoolIdentity(baseConfig);
+    final persistedSeedIdentity = progress.activeQuestionCountSeedIdentity
+        .trim();
+    final canUsePersistedActivatedTypes =
+        persistedSeedIdentity.isEmpty ||
+        persistedSeedIdentity == baseConfigIdentity;
+    return _normalizeLockedQuizTypes(<QuizType>{
+      ...baseConfig.quizTypes,
+      if (canUsePersistedActivatedTypes) ...progress.activatedQuizTypes,
+      if (canUsePersistedActivatedTypes)
+        ...progress.activeQuestionCountByType.keys,
+      if (canUsePersistedActivatedTypes)
+        ...progress.poolQuestionKeysByType.keys,
+    });
   }
 
   static bool _hasSourceScopeOverlap(
@@ -1252,6 +1464,8 @@ class LockedAppQuizService {
     Set<String> masteredQuestionKeys = const <String>{},
     Set<String> attemptedQuestionKeys = const <String>{},
     Set<String> currentPoolQuestionKeys = const <String>{},
+    Map<QuizType, Set<String>> currentPoolQuestionKeysByType =
+        const <QuizType, Set<String>>{},
     math.Random? random,
   }) {
     final normalizedConfig = config.normalizedForSourceSelection();
@@ -1281,6 +1495,8 @@ class LockedAppQuizService {
       final availablePool = deduplicatedQuestions
           .where((question) => matchesQuizType(question, type))
           .toList(growable: true);
+      final persistedPoolQuestionKeysForType =
+          currentPoolQuestionKeysByType[type] ?? currentPoolQuestionKeys;
 
       availablePool.sort((left, right) {
         final byOrder = _compareQuestions(left, right);
@@ -1290,11 +1506,12 @@ class LockedAppQuizService {
         return questionKey(left).compareTo(questionKey(right));
       });
 
-      final configuredPool = effectiveSourceMode == LockedAppQuizSourceMode.single
+      final configuredPool =
+          effectiveSourceMode == LockedAppQuizSourceMode.single
           ? _selectConfiguredPoolForSingleSourceBehavior(
               availablePool: availablePool,
               configuredCount: configuredCount,
-              currentPoolQuestionKeys: currentPoolQuestionKeys,
+              currentPoolQuestionKeys: persistedPoolQuestionKeysForType,
               masteredQuestionKeys: masteredQuestionKeys,
             )
           : _selectConfiguredPoolForMultiSourceBehavior(
@@ -1302,7 +1519,7 @@ class LockedAppQuizService {
               configuredCount: configuredCount,
               sourceMode: effectiveSourceMode,
               orderedSourceIds: orderedSourceIds,
-              currentPoolQuestionKeys: currentPoolQuestionKeys,
+              currentPoolQuestionKeys: persistedPoolQuestionKeysForType,
               masteredQuestionKeys: masteredQuestionKeys,
               random: random,
             );
@@ -1316,7 +1533,9 @@ class LockedAppQuizService {
 
       if (effectiveSourceMode == LockedAppQuizSourceMode.single) {
         pool.sort((left, right) {
-          final leftAttempted = attemptedQuestionKeys.contains(questionKey(left));
+          final leftAttempted = attemptedQuestionKeys.contains(
+            questionKey(left),
+          );
           final rightAttempted = attemptedQuestionKeys.contains(
             questionKey(right),
           );
@@ -1355,6 +1574,7 @@ class LockedAppQuizService {
     final poolCounts = <QuizType, int>{};
     final selectedQuestions = <QuestionModel>[];
     final poolQuestionKeys = <String>{};
+    final poolQuestionKeysByType = <QuizType, Set<String>>{};
 
     for (final type in studyQuizTypes()) {
       final target = targetCounts[type] ?? 0;
@@ -1369,6 +1589,7 @@ class LockedAppQuizService {
       poolCounts[type] = configuredPool.length;
       shortfallCounts[type] = math.max(0, target - configuredPool.length);
       final configuredPoolKeys = configuredPool.map(questionKey).toSet();
+      poolQuestionKeysByType[type] = configuredPoolKeys;
       remainingCounts[type] = deduplicatedQuestions
           .where((question) => matchesQuizType(question, type))
           .where((question) {
@@ -1382,7 +1603,8 @@ class LockedAppQuizService {
       }
     }
 
-    if (effectiveSourceMode == LockedAppQuizSourceMode.single && shuffleQuestions) {
+    if (effectiveSourceMode == LockedAppQuizSourceMode.single &&
+        shuffleQuestions) {
       selectedQuestions.shuffle(random);
     } else if (effectiveSourceMode == LockedAppQuizSourceMode.single) {
       selectedQuestions.sort(_compareQuestions);
@@ -1407,6 +1629,7 @@ class LockedAppQuizService {
       selectedCounts: selectedCounts,
       shortfallCounts: shortfallCounts,
       poolQuestionKeys: poolQuestionKeys,
+      poolQuestionKeysByType: poolQuestionKeysByType,
     );
   }
 
@@ -1481,7 +1704,8 @@ class LockedAppQuizService {
         break;
       }
       final key = questionKey(question);
-      if (configuredPoolKeys.contains(key) || masteredQuestionKeys.contains(key)) {
+      if (configuredPoolKeys.contains(key) ||
+          masteredQuestionKeys.contains(key)) {
         continue;
       }
       configuredPoolKeys.add(key);
@@ -1522,8 +1746,7 @@ class LockedAppQuizService {
       orderedSourceIds: orderedSourceIds,
       configuredPoolKeys: configuredPoolKeys,
       masteredQuestionKeys: masteredQuestionKeys,
-      shuffleWithinSource:
-          sourceMode == LockedAppQuizSourceMode.randomized,
+      shuffleWithinSource: sourceMode == LockedAppQuizSourceMode.randomized,
       random: random,
     );
 
@@ -1591,17 +1814,19 @@ class LockedAppQuizService {
     };
     for (final question in questions) {
       final key = questionKey(question);
-      if (configuredPoolKeys.contains(key) || masteredQuestionKeys.contains(key)) {
+      if (configuredPoolKeys.contains(key) ||
+          masteredQuestionKeys.contains(key)) {
         continue;
       }
       final sourceId = _normalizeSourceIdentity(question.sourceFile ?? '');
       (orderedBuckets[sourceId] ??= <QuestionModel>[]).add(question);
     }
 
-    final overflowSourceIds = orderedBuckets.keys
-        .where((sourceId) => !orderedSourceIds.contains(sourceId))
-        .toList(growable: false)
-      ..sort();
+    final overflowSourceIds =
+        orderedBuckets.keys
+            .where((sourceId) => !orderedSourceIds.contains(sourceId))
+            .toList(growable: false)
+          ..sort();
     for (final sourceId in overflowSourceIds) {
       final overflowQuestions = orderedBuckets.remove(sourceId);
       if (overflowQuestions == null) {
@@ -1636,8 +1861,7 @@ class LockedAppQuizService {
       orderedSourceIds: orderedSourceIds,
       configuredPoolKeys: const <String>{},
       masteredQuestionKeys: const <String>{},
-      shuffleWithinSource:
-          sourceMode == LockedAppQuizSourceMode.randomized,
+      shuffleWithinSource: sourceMode == LockedAppQuizSourceMode.randomized,
       random: random,
     );
     final orderedQuestions = <QuestionModel>[];

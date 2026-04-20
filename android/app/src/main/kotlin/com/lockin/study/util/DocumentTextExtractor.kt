@@ -5,12 +5,15 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.pdf.PdfRenderer
 import android.media.ExifInterface
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import com.caverock.androidsvg.SVG
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
@@ -38,12 +41,15 @@ import org.apache.poi.xwpf.usermodel.XWPFDocument
 import org.apache.poi.xwpf.usermodel.XWPFParagraph
 import org.apache.poi.xwpf.usermodel.XWPFRun
 import org.apache.poi.xwpf.usermodel.XWPFTable
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
+import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
 import java.util.LinkedHashMap
+import java.util.LinkedHashSet
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipException
@@ -55,8 +61,8 @@ object DocumentTextExtractor {
     private const val TAG = "DocumentTextExtractor"
     private const val MAX_PLAIN_TEXT_BYTES = 5 * 1024 * 1024
     private const val MAX_BINARY_DOC_BYTES = 20 * 1024 * 1024
-    private const val MAX_EMBEDDED_IMAGE_BYTES = 8 * 1024 * 1024
-    private const val MAX_TOTAL_EMBEDDED_IMAGE_BYTES = 80 * 1024 * 1024
+    private const val MAX_EMBEDDED_IMAGE_BYTES = 24 * 1024 * 1024
+    private const val MAX_TOTAL_EMBEDDED_IMAGE_BYTES = 160 * 1024 * 1024
     private const val MAX_EMBEDDED_IMAGES = 200
     private const val OCR_TIMEOUT_SECONDS = 8L
     private const val OCR_TARGET_LONG_SIDE = 1600
@@ -69,6 +75,7 @@ object DocumentTextExtractor {
     private const val OCR_MAX_ACCEPTED_SOURCE_DIAGNOSTICS = 20
     private const val OCR_MAX_REJECTED_SOURCE_DIAGNOSTICS = 24
     private const val MAX_PDF_RESOURCE_DEPTH = 5
+    private const val MAX_OPEN_XML_RELATIONSHIP_DEPTH = 6
 
     private fun logStage(stage: String, details: Map<String, Any?> = emptyMap()) {
         val suffix = if (details.isEmpty()) {
@@ -80,6 +87,104 @@ object DocumentTextExtractor {
             ) { entry -> "${entry.key}=${entry.value}" }
         }
         Log.d(TAG, "stage=$stage$suffix")
+    }
+
+    private fun sourceTagLogDetails(sourceTag: String): Map<String, Any?> {
+        val normalized = sourceTag.lowercase(Locale.US)
+        val details = LinkedHashMap<String, Any?>()
+        when {
+            normalized.startsWith("pdf") -> details["file_type"] = "pdf"
+            normalized.startsWith("docx") -> details["file_type"] = "docx"
+            normalized.startsWith("doc ") -> details["file_type"] = "doc"
+            normalized.startsWith("pptx") -> details["file_type"] = "pptx"
+            normalized.startsWith("ppt ") -> details["file_type"] = "ppt"
+        }
+
+        Regex("pdf page\\s+(\\d+)", RegexOption.IGNORE_CASE)
+            .find(sourceTag)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toIntOrNull()
+            ?.let { details["page_index"] = it }
+        Regex("pptx? slide\\s+(\\d+)", RegexOption.IGNORE_CASE)
+            .find(sourceTag)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toIntOrNull()
+            ?.let { details["slide_index"] = it }
+        Regex("docx header\\s+(\\d+)", RegexOption.IGNORE_CASE)
+            .find(sourceTag)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toIntOrNull()
+            ?.let { details["header_index"] = it }
+        Regex("docx footer\\s+(\\d+)", RegexOption.IGNORE_CASE)
+            .find(sourceTag)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toIntOrNull()
+            ?.let { details["footer_index"] = it }
+        Regex("docx paragraph\\s+(\\d+)", RegexOption.IGNORE_CASE)
+            .find(sourceTag)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toIntOrNull()
+            ?.let { details["body_paragraph_index"] = it }
+        Regex("docx table\\s+(\\d+)", RegexOption.IGNORE_CASE)
+            .find(sourceTag)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toIntOrNull()
+            ?.let { details["body_table_index"] = it }
+        return details
+    }
+
+    private fun logEmbeddedImageCandidateFound(
+        image: EmbeddedImage,
+        sourceLocation: String? = null,
+        extraDetails: Map<String, Any?> = emptyMap(),
+    ) {
+        val details = LinkedHashMap<String, Any?>()
+        details.putAll(sourceTagLogDetails(image.sourceTag))
+        details["source_tag"] = image.sourceTag
+        details["image_format"] = image.mimeType
+        details["image_width"] = image.width
+        details["image_height"] = image.height
+        details["image_bytes"] = image.bytes.size
+        if (!sourceLocation.isNullOrBlank()) {
+            details["source_path"] = sourceLocation
+        }
+        details.putAll(extraDetails)
+        logStage("embedded_image_candidate_found", details)
+    }
+
+    private fun logEmbeddedImageCandidateSkipped(
+        sourceTag: String,
+        reason: String,
+        mimeType: String? = null,
+        width: Int? = null,
+        height: Int? = null,
+        sourceLocation: String? = null,
+        extraDetails: Map<String, Any?> = emptyMap(),
+    ) {
+        val details = LinkedHashMap<String, Any?>()
+        details.putAll(sourceTagLogDetails(sourceTag))
+        details["source_tag"] = sourceTag
+        details["reason"] = reason
+        if (!mimeType.isNullOrBlank()) {
+            details["image_format"] = mimeType
+        }
+        if (width != null) {
+            details["image_width"] = width
+        }
+        if (height != null) {
+            details["image_height"] = height
+        }
+        if (!sourceLocation.isNullOrBlank()) {
+            details["source_path"] = sourceLocation
+        }
+        details.putAll(extraDetails)
+        logStage("embedded_image_candidate_skipped", details)
     }
 
     private val standaloneImageExtensions = setOf(
@@ -167,6 +272,27 @@ object DocumentTextExtractor {
         val width: Int,
         val height: Int,
         val sourceTag: String,
+    )
+
+    private data class EmbeddedImageBuildResult(
+        val image: EmbeddedImage? = null,
+        val reason: String? = null,
+        val mimeType: String? = null,
+        val width: Int? = null,
+        val height: Int? = null,
+        val sourceLocation: String? = null,
+    )
+
+    private enum class AddEmbeddedImageResult {
+        ADDED,
+        DUPLICATE,
+        IMAGE_LIMIT_REACHED,
+        TOTAL_BYTES_LIMIT_REACHED,
+    }
+
+    private data class OpenXmlRelationship(
+        val id: String,
+        val targetPath: String,
     )
 
     private data class OcrContext(
@@ -434,13 +560,24 @@ object DocumentTextExtractor {
     private fun extractStandaloneImage(file: File, ext: String): List<EmbeddedImage> {
         return try {
             val bytes = file.readBytes()
-            val image = toEmbeddedImage(
+            val images = mutableListOf<EmbeddedImage>()
+            appendEmbeddedImageCandidate(
+                sink = images,
                 data = bytes,
                 preferredMimeType = mimeTypeForStandaloneExtension(ext),
                 sourceTag = "standalone image: ${file.name}",
-            ) ?: return emptyList()
-            listOf(image)
-        } catch (_: Throwable) {
+                sourceLocation = file.absolutePath,
+            )
+            images
+        } catch (error: Throwable) {
+            logStage(
+                "standalone_image_enumeration_failed",
+                mapOf(
+                    "path" to file.absolutePath,
+                    "ext" to ext,
+                    "error" to (error.message ?: error::class.java.simpleName),
+                ),
+            )
             emptyList()
         }
     }
@@ -504,7 +641,8 @@ object DocumentTextExtractor {
                             depth = 0,
                             sourcePrefix = "PDF page $pageNumber",
                         )
-                        val hasEmbeddedPageImage = images.size > beforePageCount
+                        val embeddedPageImageCount = max(0, images.size - beforePageCount)
+                        val hasEmbeddedPageImage = embeddedPageImageCount > 0
 
                         val pageText = extractSinglePdfPageText(document, pageTextStripper, pageNumber)
                         val pageHasMeaningfulDigitalText = pageHasMeaningfulDigitalText(pageText)
@@ -512,19 +650,81 @@ object DocumentTextExtractor {
                             .replace(Regex("\\s+"), " ")
                             .trim()
                             .length
-                        val pageLikelyImageHeavy =
-                            hasEmbeddedPageImage && normalizedPageTextLength <= 900
-                        val shouldRenderPageForOcr =
-                            !pageHasMeaningfulDigitalText || pageLikelyImageHeavy
+                        val shouldRenderPageForOcr = renderer != null && images.size < MAX_EMBEDDED_IMAGES
+                        logStage(
+                            "pdf_page_scan_completed",
+                            mapOf(
+                                "path" to file.absolutePath,
+                                "page_index" to pageNumber,
+                                "embedded_image_count_found" to embeddedPageImageCount,
+                                "has_embedded_images" to hasEmbeddedPageImage,
+                                "digital_text_chars" to normalizedPageTextLength,
+                                "has_meaningful_digital_text" to pageHasMeaningfulDigitalText,
+                                "page_render_requested" to shouldRenderPageForOcr,
+                                "page_render_reason" to "always_render_page_for_mixed_content_ocr",
+                            ),
+                        )
 
-                        if (shouldRenderPageForOcr && renderer != null && images.size < MAX_EMBEDDED_IMAGES) {
+                        if (shouldRenderPageForOcr) {
                             val renderedPage = renderPdfPageAsEmbeddedImage(
                                 renderer = renderer,
                                 pageIndex = pageIndex,
                                 sourceTag = "PDF page $pageNumber rendered page",
                             )
                             if (renderedPage != null) {
-                                addEmbeddedImage(images, renderedPage)
+                                when (addEmbeddedImage(images, renderedPage)) {
+                                    AddEmbeddedImageResult.ADDED -> {
+                                        logEmbeddedImageCandidateFound(
+                                            renderedPage,
+                                            extraDetails = mapOf(
+                                                "source_path" to file.absolutePath,
+                                                "launch_method" to "pdf_page_render",
+                                            ),
+                                        )
+                                    }
+
+                                    AddEmbeddedImageResult.DUPLICATE -> {
+                                        logEmbeddedImageCandidateSkipped(
+                                            sourceTag = renderedPage.sourceTag,
+                                            reason = "duplicate_image_bytes",
+                                            mimeType = renderedPage.mimeType,
+                                            width = renderedPage.width,
+                                            height = renderedPage.height,
+                                            sourceLocation = file.absolutePath,
+                                        )
+                                    }
+
+                                    AddEmbeddedImageResult.IMAGE_LIMIT_REACHED -> {
+                                        logEmbeddedImageCandidateSkipped(
+                                            sourceTag = renderedPage.sourceTag,
+                                            reason = "embedded_image_count_limit_reached",
+                                            mimeType = renderedPage.mimeType,
+                                            width = renderedPage.width,
+                                            height = renderedPage.height,
+                                            sourceLocation = file.absolutePath,
+                                        )
+                                    }
+
+                                    AddEmbeddedImageResult.TOTAL_BYTES_LIMIT_REACHED -> {
+                                        logEmbeddedImageCandidateSkipped(
+                                            sourceTag = renderedPage.sourceTag,
+                                            reason = "embedded_image_total_bytes_limit_reached",
+                                            mimeType = renderedPage.mimeType,
+                                            width = renderedPage.width,
+                                            height = renderedPage.height,
+                                            sourceLocation = file.absolutePath,
+                                        )
+                                    }
+                                }
+                            } else {
+                                logStage(
+                                    "pdf_page_render_failed",
+                                    mapOf(
+                                        "path" to file.absolutePath,
+                                        "page_index" to pageNumber,
+                                        "reason" to "render_to_embedded_image_failed",
+                                    ),
+                                )
                             }
                         }
                     }
@@ -553,7 +753,50 @@ object DocumentTextExtractor {
                             sourceTag = "PDF page ${pageIndex + 1} rendered page",
                         )
                         if (renderedPage != null) {
-                            addEmbeddedImage(images, renderedPage)
+                            when (addEmbeddedImage(images, renderedPage)) {
+                                AddEmbeddedImageResult.ADDED -> {
+                                    logEmbeddedImageCandidateFound(
+                                        renderedPage,
+                                        sourceLocation = file.absolutePath,
+                                        extraDetails = mapOf(
+                                            "launch_method" to "pdf_page_render_fallback",
+                                        ),
+                                    )
+                                }
+
+                                AddEmbeddedImageResult.DUPLICATE -> {
+                                    logEmbeddedImageCandidateSkipped(
+                                        sourceTag = renderedPage.sourceTag,
+                                        reason = "duplicate_image_bytes",
+                                        mimeType = renderedPage.mimeType,
+                                        width = renderedPage.width,
+                                        height = renderedPage.height,
+                                        sourceLocation = file.absolutePath,
+                                    )
+                                }
+
+                                AddEmbeddedImageResult.IMAGE_LIMIT_REACHED -> {
+                                    logEmbeddedImageCandidateSkipped(
+                                        sourceTag = renderedPage.sourceTag,
+                                        reason = "embedded_image_count_limit_reached",
+                                        mimeType = renderedPage.mimeType,
+                                        width = renderedPage.width,
+                                        height = renderedPage.height,
+                                        sourceLocation = file.absolutePath,
+                                    )
+                                }
+
+                                AddEmbeddedImageResult.TOTAL_BYTES_LIMIT_REACHED -> {
+                                    logEmbeddedImageCandidateSkipped(
+                                        sourceTag = renderedPage.sourceTag,
+                                        reason = "embedded_image_total_bytes_limit_reached",
+                                        mimeType = renderedPage.mimeType,
+                                        width = renderedPage.width,
+                                        height = renderedPage.height,
+                                        sourceLocation = file.absolutePath,
+                                    )
+                                }
+                            }
                         }
                     }
                     logStage(
@@ -636,7 +879,7 @@ object DocumentTextExtractor {
                 val sourceWidth = max(1, page.width)
                 val sourceHeight = max(1, page.height)
                 val sourceLongSide = max(sourceWidth, sourceHeight)
-                val targetLongSide = sourceLongSide
+                val targetLongSide = max(OCR_TARGET_LONG_SIDE, sourceLongSide)
                     .coerceAtMost(OCR_MAX_LONG_SIDE)
                     .coerceAtLeast(OCR_MIN_LONG_SIDE)
                 val scale = targetLongSide.toDouble() / sourceLongSide.toDouble()
@@ -647,11 +890,11 @@ object DocumentTextExtractor {
                 try {
                     page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                     val bytes = bitmapToPng(bitmap) ?: return null
-                    toEmbeddedImage(
+                    buildEmbeddedImage(
                         data = bytes,
                         preferredMimeType = "image/png",
                         sourceTag = sourceTag,
-                    )
+                    ).image
                 } finally {
                     bitmap.recycle()
                 }
@@ -673,13 +916,44 @@ object DocumentTextExtractor {
         depth: Int,
         sourcePrefix: String,
     ) {
-        if (resources == null || depth > MAX_PDF_RESOURCE_DEPTH || sink.size >= MAX_EMBEDDED_IMAGES) {
+        if (resources == null) {
+            logEmbeddedImageCandidateSkipped(
+                sourceTag = "$sourcePrefix resources",
+                reason = "pdf_resources_missing",
+            )
+            return
+        }
+        if (depth > MAX_PDF_RESOURCE_DEPTH) {
+            logEmbeddedImageCandidateSkipped(
+                sourceTag = "$sourcePrefix resources depth $depth",
+                reason = "pdf_resource_depth_limit_reached",
+                extraDetails = mapOf(
+                    "max_depth" to MAX_PDF_RESOURCE_DEPTH,
+                ),
+            )
+            return
+        }
+        if (sink.size >= MAX_EMBEDDED_IMAGES) {
+            logEmbeddedImageCandidateSkipped(
+                sourceTag = "$sourcePrefix resources",
+                reason = "embedded_image_count_limit_reached",
+                extraDetails = mapOf(
+                    "max_images" to MAX_EMBEDDED_IMAGES,
+                ),
+            )
             return
         }
 
         val names: Iterable<COSName> = try {
             resources.xObjectNames
-        } catch (_: Throwable) {
+        } catch (error: Throwable) {
+            logEmbeddedImageCandidateSkipped(
+                sourceTag = "$sourcePrefix resources",
+                reason = "pdf_xobject_names_unavailable",
+                extraDetails = mapOf(
+                    "error" to (error.message ?: error::class.java.simpleName),
+                ),
+            )
             return
         }
 
@@ -690,7 +964,15 @@ object DocumentTextExtractor {
 
             val xObject = try {
                 resources.getXObject(name)
-            } catch (_: Throwable) {
+            } catch (error: Throwable) {
+                logEmbeddedImageCandidateSkipped(
+                    sourceTag = "$sourcePrefix resource ${name.name}",
+                    reason = "pdf_xobject_read_failed",
+                    sourceLocation = name.name,
+                    extraDetails = mapOf(
+                        "error" to (error.message ?: error::class.java.simpleName),
+                    ),
+                )
                 null
             } ?: continue
 
@@ -698,16 +980,39 @@ object DocumentTextExtractor {
                 is PDImageXObject -> {
                     val bitmap = try {
                         xObject.image
-                    } catch (_: Throwable) {
+                    } catch (error: Throwable) {
+                        logEmbeddedImageCandidateSkipped(
+                            sourceTag = "$sourcePrefix resource ${name.name}",
+                            reason = "pdf_xobject_bitmap_decode_failed",
+                            sourceLocation = name.name,
+                            extraDetails = mapOf(
+                                "error" to (error.message ?: error::class.java.simpleName),
+                            ),
+                        )
                         null
                     } ?: continue
-                    val bytes = bitmapToPng(bitmap) ?: continue
-                    val image = toEmbeddedImage(
-                        data = bytes,
-                        preferredMimeType = "image/png",
-                        sourceTag = "$sourcePrefix image ${sink.size + 1}",
-                    ) ?: continue
-                    addEmbeddedImage(sink, image)
+                    try {
+                        val bytes = bitmapToPng(bitmap)
+                        if (bytes == null) {
+                            logEmbeddedImageCandidateSkipped(
+                                sourceTag = "$sourcePrefix resource ${name.name}",
+                                reason = "pdf_xobject_bitmap_encode_failed",
+                                sourceLocation = name.name,
+                                width = bitmap.width,
+                                height = bitmap.height,
+                            )
+                            continue
+                        }
+                        appendEmbeddedImageCandidate(
+                            sink = sink,
+                            data = bytes,
+                            preferredMimeType = "image/png",
+                            sourceTag = "$sourcePrefix image ${sink.size + 1}",
+                            sourceLocation = name.name,
+                        )
+                    } finally {
+                        bitmap.recycle()
+                    }
                 }
 
                 is PDFormXObject -> collectPdfResourceImages(
@@ -759,6 +1064,13 @@ object DocumentTextExtractor {
                                     "DOCX header ${headerIndex + 1} paragraph ${paragraphIndex + 1}",
                             )
                         }
+                        header.tables.forEachIndexed { tableIndex, table ->
+                            collectDocxTableImages(
+                                sink = images,
+                                table = table,
+                                sourceTagPrefix = "DOCX header ${headerIndex + 1} table ${tableIndex + 1}",
+                            )
+                        }
                     }
 
                     document.footerList.forEachIndexed { footerIndex, footer ->
@@ -770,18 +1082,28 @@ object DocumentTextExtractor {
                                     "DOCX footer ${footerIndex + 1} paragraph ${paragraphIndex + 1}",
                             )
                         }
+                        footer.tables.forEachIndexed { tableIndex, table ->
+                            collectDocxTableImages(
+                                sink = images,
+                                table = table,
+                                sourceTagPrefix = "DOCX footer ${footerIndex + 1} table ${tableIndex + 1}",
+                            )
+                        }
                     }
 
                     document.allPictures.forEach { picture ->
                         if (images.size >= MAX_EMBEDDED_IMAGES) {
                             return@forEach
                         }
-                        val data = picture.data ?: return@forEach
-                        val image = toEmbeddedImage(
-                            data = data,
+                        appendEmbeddedImageCandidate(
+                            sink = images,
+                            data = picture.data,
+                            preferredMimeType = mimeTypeForFileName(picture.packagePart?.partName?.name)
+                                ?: mimeTypeForFileName(picture.suggestFileExtension()),
                             sourceTag = "DOCX trailing image ${images.size + 1}",
-                        ) ?: return@forEach
-                        addEmbeddedImage(images, image)
+                            sourceLocation = picture.packagePart?.partName?.name
+                                ?: picture.suggestFileExtension(),
+                        )
                     }
                 }
             }
@@ -826,17 +1148,26 @@ object DocumentTextExtractor {
                             picture.content
                         } catch (_: Throwable) {
                             null
-                        } ?: return@forEach
-                        val image = toEmbeddedImage(
+                        }
+                        appendEmbeddedImageCandidate(
+                            sink = images,
                             data = data,
+                            preferredMimeType = mimeTypeForFileName(picture.suggestFileExtension()),
                             sourceTag = "DOC image ${images.size + 1}",
-                        ) ?: return@forEach
-                        addEmbeddedImage(images, image)
+                            sourceLocation = picture.suggestFileExtension(),
+                        )
                     }
                     images
                 }
             }
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            logStage(
+                "doc_image_enumeration_failed",
+                mapOf(
+                    "path" to file.absolutePath,
+                    "error" to (error.message ?: error::class.java.simpleName),
+                ),
+            )
             emptyList()
         }
     }
@@ -854,18 +1185,18 @@ object DocumentTextExtractor {
                         )
                     }
 
-                    if (images.isEmpty()) {
-                        slideshow.pictureData.forEach { picture ->
-                            if (images.size >= MAX_EMBEDDED_IMAGES) {
-                                return@forEach
-                            }
-                            val data = picture.data ?: return@forEach
-                            val image = toEmbeddedImage(
-                                data = data,
-                                sourceTag = "PPTX trailing image ${images.size + 1}",
-                            ) ?: return@forEach
-                            addEmbeddedImage(images, image)
+                    slideshow.pictureData.forEach { picture ->
+                        if (images.size >= MAX_EMBEDDED_IMAGES) {
+                            return@forEach
                         }
+                        appendEmbeddedImageCandidate(
+                            sink = images,
+                            data = picture.data,
+                            preferredMimeType = mimeTypeForFileName(picture.suggestFileExtension())
+                                ?: picture.contentType,
+                            sourceTag = "PPTX trailing image ${images.size + 1}",
+                            sourceLocation = picture.suggestFileExtension() ?: picture.contentType,
+                        )
                     }
                 }
             }
@@ -909,32 +1240,39 @@ object DocumentTextExtractor {
                         )
                     }
 
-                    if (images.isEmpty()) {
-                        slideshow.pictureData.forEach { picture ->
-                            if (images.size >= MAX_EMBEDDED_IMAGES) {
-                                return@forEach
-                            }
-                            val data = try {
-                                picture.rawData
-                            } catch (_: Throwable) {
-                                null
-                            } ?: try {
-                                picture.data
-                            } catch (_: Throwable) {
-                                null
-                            } ?: return@forEach
-                            val image = toEmbeddedImage(
-                                data = data,
-                                sourceTag = "PPT trailing image ${images.size + 1}",
-                            ) ?: return@forEach
-                            addEmbeddedImage(images, image)
+                    slideshow.pictureData.forEach { picture ->
+                        if (images.size >= MAX_EMBEDDED_IMAGES) {
+                            return@forEach
                         }
+                        val data = try {
+                            picture.rawData
+                        } catch (_: Throwable) {
+                            null
+                        } ?: try {
+                            picture.data
+                        } catch (_: Throwable) {
+                            null
+                        }
+                        appendEmbeddedImageCandidate(
+                            sink = images,
+                            data = data,
+                            preferredMimeType = picture.contentType,
+                            sourceTag = "PPT trailing image ${images.size + 1}",
+                            sourceLocation = picture.contentType,
+                        )
                     }
 
                     images
                 }
             }
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            logStage(
+                "ppt_image_enumeration_failed",
+                mapOf(
+                    "path" to file.absolutePath,
+                    "error" to (error.message ?: error::class.java.simpleName),
+                ),
+            )
             emptyList()
         }
     }
@@ -953,12 +1291,35 @@ object DocumentTextExtractor {
                 if (sink.size >= MAX_EMBEDDED_IMAGES) {
                     return@forEachIndexed
                 }
-                val data = picture.pictureData?.data ?: return@forEachIndexed
-                val image = toEmbeddedImage(
-                    data = data,
+                appendEmbeddedImageCandidate(
+                    sink = sink,
+                    data = picture.pictureData?.data,
+                    preferredMimeType = picture.pictureData?.packagePart?.contentType
+                        ?: mimeTypeForFileName(picture.pictureData?.packagePart?.partName?.name)
+                        ?: mimeTypeForFileName(picture.pictureData?.suggestFileExtension()),
                     sourceTag = "$sourceTagPrefix run ${runIndex + 1} image ${pictureIndex + 1}",
-                ) ?: return@forEachIndexed
-                addEmbeddedImage(sink, image)
+                    sourceLocation = picture.pictureData?.packagePart?.partName?.name
+                        ?: picture.pictureData?.suggestFileExtension(),
+                )
+            }
+        }
+    }
+
+    private fun collectDocxTableImages(
+        sink: MutableList<EmbeddedImage>,
+        table: XWPFTable,
+        sourceTagPrefix: String,
+    ) {
+        table.rows.forEachIndexed { rowIndex, row ->
+            row.tableCells.forEachIndexed { cellIndex, cell ->
+                cell.paragraphs.forEachIndexed { paragraphIndex, paragraph ->
+                    collectDocxRunImages(
+                        sink = sink,
+                        runs = paragraph.runs,
+                        sourceTagPrefix =
+                            "$sourceTagPrefix row ${rowIndex + 1} cell ${cellIndex + 1} paragraph ${paragraphIndex + 1}",
+                    )
+                }
             }
         }
     }
@@ -974,12 +1335,15 @@ object DocumentTextExtractor {
             }
             when (shape) {
                 is XSLFPictureShape -> {
-                    val data = shape.pictureData?.data ?: continue
-                    val image = toEmbeddedImage(
-                        data = data,
+                    appendEmbeddedImageCandidate(
+                        sink = sink,
+                        data = shape.pictureData?.data,
+                        preferredMimeType = shape.pictureData?.contentType
+                            ?: mimeTypeForFileName(shape.pictureData?.suggestFileExtension()),
                         sourceTag = "$sourcePrefix image ${shapeIndex + 1}",
-                    ) ?: continue
-                    addEmbeddedImage(sink, image)
+                        sourceLocation = shape.pictureData?.suggestFileExtension()
+                            ?: shape.pictureData?.contentType,
+                    )
                 }
 
                 is XSLFGroupShape -> collectPptxShapeImages(
@@ -1010,12 +1374,14 @@ object DocumentTextExtractor {
                         shape.pictureData?.data
                     } catch (_: Throwable) {
                         null
-                    } ?: continue
-                    val image = toEmbeddedImage(
+                    }
+                    appendEmbeddedImageCandidate(
+                        sink = sink,
                         data = data,
+                        preferredMimeType = shape.pictureData?.contentType,
                         sourceTag = "$sourcePrefix image ${shapeIndex + 1}",
-                    ) ?: continue
-                    addEmbeddedImage(sink, image)
+                        sourceLocation = shape.pictureData?.contentType,
+                    )
                 }
 
                 is HSLFGroupShape -> collectPptShapeImages(
@@ -1031,15 +1397,12 @@ object DocumentTextExtractor {
         return try {
             ZipFile(file).use { zip ->
                 val hints = LinkedHashMap<String, String>()
-                val documentHints = collectDocxPartMediaHints(
-                    zip = zip,
-                    partPath = "word/document.xml",
-                    relsPath = "word/_rels/document.xml.rels",
-                    paragraphPrefix = "DOCX paragraph",
-                    tablePrefix = "DOCX table",
-                )
-                hints.putAll(documentHints)
-
+                val seedParts = LinkedHashSet<String>().apply {
+                    add("word/document.xml")
+                    add("word/footnotes.xml")
+                    add("word/endnotes.xml")
+                    add("word/comments.xml")
+                }
                 zip.entries()
                     .asSequence()
                     .filter { entry ->
@@ -1049,35 +1412,108 @@ object DocumentTextExtractor {
                     }
                     .sortedBy { entry -> entry.name.lowercase(Locale.US) }
                     .forEach { entry ->
-                        val normalizedPart = entry.name.replace('\\', '/')
-                        val xmlName = normalizedPart.substringAfterLast('/')
-                        val relsPath = normalizedPart
-                            .substringBeforeLast('/')
-                            .plus("/_rels/")
-                            .plus(xmlName)
-                            .plus(".rels")
-                        val match = Regex("(header|footer)(\\d+)\\.xml", RegexOption.IGNORE_CASE)
-                            .find(xmlName)
-                        val sectionType = match?.groupValues?.getOrNull(1)?.lowercase(Locale.US).orEmpty()
-                        val sectionIndex = match?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 1
-                        val prefix = when (sectionType) {
-                            "header" -> "DOCX header $sectionIndex paragraph"
-                            "footer" -> "DOCX footer $sectionIndex paragraph"
-                            else -> "DOCX part paragraph"
-                        }
-                        hints.putAll(
-                            collectSequentialParagraphMediaHints(
-                                zip = zip,
-                                partPath = normalizedPart,
-                                relsPath = relsPath,
-                                paragraphPrefix = prefix,
-                            ),
-                        )
+                        seedParts.add(entry.name.replace('\\', '/'))
                     }
+
+                val visited = LinkedHashSet<String>()
+                seedParts.forEach { partPath ->
+                    collectDocxPartMediaHintsRecursively(
+                        zip = zip,
+                        partPath = partPath,
+                        hints = hints,
+                        visited = visited,
+                        depth = 0,
+                    )
+                }
                 hints
             }
         } catch (_: Throwable) {
             emptyMap()
+        }
+    }
+
+    private fun collectDocxPartMediaHintsRecursively(
+        zip: ZipFile,
+        partPath: String,
+        hints: MutableMap<String, String>,
+        visited: MutableSet<String>,
+        depth: Int,
+    ) {
+        val normalizedPartPath = partPath.replace('\\', '/').lowercase(Locale.US)
+        if (depth > MAX_OPEN_XML_RELATIONSHIP_DEPTH || !visited.add(normalizedPartPath)) {
+            return
+        }
+
+        val prefixes = docxMediaPrefixesForPart(normalizedPartPath)
+        if (prefixes != null) {
+            hints.putAll(
+                collectDocxPartMediaHints(
+                    zip = zip,
+                    partPath = normalizedPartPath,
+                    relsPath = openXmlRelsPathForPart(normalizedPartPath),
+                    paragraphPrefix = prefixes.first,
+                    tablePrefix = prefixes.second,
+                ),
+            )
+        }
+
+        readOpenXmlRelationships(
+            zip = zip,
+            relsPath = openXmlRelsPathForPart(normalizedPartPath),
+            basePartPath = normalizedPartPath,
+        ).forEach { relationship ->
+            val targetPath = relationship.targetPath
+            if (targetPath.startsWith("word/") && targetPath.endsWith(".xml")) {
+                collectDocxPartMediaHintsRecursively(
+                    zip = zip,
+                    partPath = targetPath,
+                    hints = hints,
+                    visited = visited,
+                    depth = depth + 1,
+                )
+            }
+        }
+    }
+
+    private fun docxMediaPrefixesForPart(partPath: String): Pair<String, String>? {
+        val normalized = partPath.replace('\\', '/').lowercase(Locale.US)
+        return when {
+            normalized == "word/document.xml" -> "DOCX paragraph" to "DOCX table"
+            normalized == "word/footnotes.xml" ->
+                "DOCX footnote paragraph" to "DOCX footnote table"
+            normalized == "word/endnotes.xml" ->
+                "DOCX endnote paragraph" to "DOCX endnote table"
+            normalized == "word/comments.xml" ->
+                "DOCX comment paragraph" to "DOCX comment table"
+            normalized.matches(Regex("word/header(\\d+)\\.xml", RegexOption.IGNORE_CASE)) -> {
+                val index = Regex("word/header(\\d+)\\.xml", RegexOption.IGNORE_CASE)
+                    .find(normalized)
+                    ?.groupValues
+                    ?.getOrNull(1)
+                    ?.toIntOrNull() ?: 1
+                "DOCX header $index paragraph" to "DOCX header $index table"
+            }
+
+            normalized.matches(Regex("word/footer(\\d+)\\.xml", RegexOption.IGNORE_CASE)) -> {
+                val index = Regex("word/footer(\\d+)\\.xml", RegexOption.IGNORE_CASE)
+                    .find(normalized)
+                    ?.groupValues
+                    ?.getOrNull(1)
+                    ?.toIntOrNull() ?: 1
+                "DOCX footer $index paragraph" to "DOCX footer $index table"
+            }
+
+            normalized.startsWith("word/") && normalized.endsWith(".xml") -> {
+                val partLabel = normalized
+                    .substringAfterLast('/')
+                    .substringBeforeLast('.')
+                    .replace(Regex("[^a-z0-9]+"), " ")
+                    .trim()
+                    .ifBlank { "part" }
+                "DOCX $partLabel paragraph" to "DOCX $partLabel table"
+            }
+
+            else -> null
         }
     }
 
@@ -1095,37 +1531,63 @@ object DocumentTextExtractor {
         }
 
         val hints = LinkedHashMap<String, String>()
-        val tagPattern = Regex("""<w:p\b|<w:tbl\b|r:embed="([^"]+)"""", RegexOption.IGNORE_CASE)
+        val tagPattern = Regex(
+            """<w:p\b|<w:tbl\b|</w:tbl>|(?:r:(?:embed|id|link)|o:relid)\s*=\s*(["'])([^"']+)\1""",
+            RegexOption.IGNORE_CASE,
+        )
         var bodyElementIndex = 0
         var currentContainer = "paragraph"
         var currentImageIndex = 0
+        var tableDepth = 0
 
         tagPattern.findAll(xml).forEach { match ->
             val token = match.value.lowercase(Locale.US)
             when {
+                token.startsWith("</w:tbl") -> {
+                    tableDepth = max(0, tableDepth - 1)
+                    if (tableDepth == 0) {
+                        currentContainer = "paragraph"
+                    }
+                }
+
                 token.startsWith("<w:p") -> {
-                    bodyElementIndex += 1
-                    currentContainer = "paragraph"
-                    currentImageIndex = 0
+                    if (tableDepth > 0) {
+                        currentContainer = "table"
+                    } else {
+                        bodyElementIndex += 1
+                        currentContainer = "paragraph"
+                        currentImageIndex = 0
+                    }
                 }
 
                 token.startsWith("<w:tbl") -> {
-                    bodyElementIndex += 1
+                    if (tableDepth == 0) {
+                        bodyElementIndex += 1
+                        currentImageIndex = 0
+                    }
                     currentContainer = "table"
-                    currentImageIndex = 0
+                    tableDepth += 1
                 }
 
                 else -> {
-                    val relId = match.groupValues.getOrNull(1)?.trim().orEmpty()
-                    if (relId.isBlank() || bodyElementIndex <= 0) {
+                    val relId = match.groupValues.getOrNull(2)?.trim().orEmpty()
+                    if (relId.isBlank()) {
                         return@forEach
                     }
                     val target = relationships[relId]?.lowercase(Locale.US) ?: return@forEach
+                    if (!target.contains("/media/")) {
+                        return@forEach
+                    }
                     currentImageIndex += 1
-                    val prefix = if (currentContainer == "table") tablePrefix else paragraphPrefix
+                    val elementIndex = if (bodyElementIndex > 0) bodyElementIndex else 1
+                    val prefix = if (currentContainer == "table" && bodyElementIndex > 0) {
+                        tablePrefix
+                    } else {
+                        paragraphPrefix
+                    }
                     hints.putIfAbsent(
                         target,
-                        "$prefix $bodyElementIndex image $currentImageIndex",
+                        "$prefix $elementIndex image $currentImageIndex",
                     )
                 }
             }
@@ -1159,18 +1621,13 @@ object DocumentTextExtractor {
                             ?.groupValues
                             ?.getOrNull(1)
                             ?.toIntOrNull() ?: return@forEach
-                        val relsPath = normalizedPart
-                            .substringBeforeLast('/')
-                            .plus("/_rels/")
-                            .plus(normalizedPart.substringAfterLast('/'))
-                            .plus(".rels")
-                        hints.putAll(
-                            collectSequentialEmbedHints(
-                                zip = zip,
-                                partPath = normalizedPart,
-                                relsPath = relsPath,
-                                prefix = "PPTX slide $slideNumber image",
-                            ),
+                        collectPptxPartMediaHintsRecursively(
+                            zip = zip,
+                            partPath = normalizedPart,
+                            slideNumber = slideNumber,
+                            hints = hints,
+                            visited = LinkedHashSet(),
+                            depth = 0,
                         )
                     }
                 hints
@@ -1180,72 +1637,102 @@ object DocumentTextExtractor {
         }
     }
 
-    private fun collectSequentialParagraphMediaHints(
+    private fun collectPptxPartMediaHintsRecursively(
         zip: ZipFile,
         partPath: String,
-        relsPath: String,
-        paragraphPrefix: String,
-    ): Map<String, String> {
-        val xml = readZipText(zip, partPath) ?: return emptyMap()
-        val relationships = readOpenXmlRelationshipTargets(zip, relsPath, partPath)
+        slideNumber: Int,
+        hints: MutableMap<String, String>,
+        visited: MutableSet<String>,
+        depth: Int,
+    ) {
+        if (depth > MAX_OPEN_XML_RELATIONSHIP_DEPTH || !visited.add(partPath.lowercase(Locale.US))) {
+            return
+        }
+
+        val relsPath = openXmlRelsPathForPart(partPath)
+        val relationships = readOpenXmlRelationships(zip, relsPath, partPath)
         if (relationships.isEmpty()) {
-            return emptyMap()
+            return
         }
 
-        val hints = LinkedHashMap<String, String>()
-        val tagPattern = Regex("""<w:p\b|r:embed="([^"]+)"""", RegexOption.IGNORE_CASE)
-        var paragraphIndex = 0
-        var currentImageIndex = 0
-
-        tagPattern.findAll(xml).forEach { match ->
-            val token = match.value.lowercase(Locale.US)
-            if (token.startsWith("<w:p")) {
-                paragraphIndex += 1
-                currentImageIndex = 0
-                return@forEach
+        val prefix = pptxMediaPrefixForPart(partPath, slideNumber)
+        val xml = readZipText(zip, partPath)
+        if (!xml.isNullOrBlank()) {
+            collectOpenXmlImageReferenceHints(
+                xml = xml,
+                relationships = relationships.associate { relation -> relation.id to relation.targetPath },
+                prefix = prefix,
+            ).forEach { (target, sourceTag) ->
+                hints.putIfAbsent(target, sourceTag)
             }
-
-            val relId = match.groupValues.getOrNull(1)?.trim().orEmpty()
-            if (relId.isBlank() || paragraphIndex <= 0) {
-                return@forEach
-            }
-            val target = relationships[relId]?.lowercase(Locale.US) ?: return@forEach
-            currentImageIndex += 1
-            hints.putIfAbsent(
-                target,
-                "$paragraphPrefix $paragraphIndex image $currentImageIndex",
-            )
         }
 
-        return hints
+        relationships.forEach { relationship ->
+            val targetPath = relationship.targetPath
+            if (targetPath.startsWith("ppt/") && targetPath.endsWith(".xml")) {
+                collectPptxPartMediaHintsRecursively(
+                    zip = zip,
+                    partPath = targetPath,
+                    slideNumber = slideNumber,
+                    hints = hints,
+                    visited = visited,
+                    depth = depth + 1,
+                )
+            }
+        }
     }
 
-    private fun collectSequentialEmbedHints(
-        zip: ZipFile,
-        partPath: String,
-        relsPath: String,
+    private fun collectOpenXmlImageReferenceHints(
+        xml: String,
+        relationships: Map<String, String>,
         prefix: String,
     ): Map<String, String> {
-        val xml = readZipText(zip, partPath) ?: return emptyMap()
-        val relationships = readOpenXmlRelationshipTargets(zip, relsPath, partPath)
-        if (relationships.isEmpty()) {
-            return emptyMap()
-        }
-
         val hints = LinkedHashMap<String, String>()
         var imageIndex = 0
-        Regex("""r:embed="([^"]+)"""", RegexOption.IGNORE_CASE)
+        Regex(
+            """(?:r:(?:embed|id|link)|o:relid)\s*=\s*(["'])([^"']+)\1""",
+            RegexOption.IGNORE_CASE,
+        )
             .findAll(xml)
             .forEach { match ->
-                val relId = match.groupValues.getOrNull(1)?.trim().orEmpty()
+                val relId = match.groupValues.getOrNull(2)?.trim().orEmpty()
                 if (relId.isBlank()) {
                     return@forEach
                 }
                 val target = relationships[relId]?.lowercase(Locale.US) ?: return@forEach
+                if (!target.contains("/media/")) {
+                    return@forEach
+                }
                 imageIndex += 1
                 hints.putIfAbsent(target, "$prefix $imageIndex")
             }
         return hints
+    }
+
+    private fun pptxMediaPrefixForPart(partPath: String, slideNumber: Int): String {
+        val normalized = partPath.lowercase(Locale.US)
+        return when {
+            normalized.matches(Regex("ppt/slides/slide\\d+\\.xml")) ->
+                "PPTX slide $slideNumber image"
+            normalized.matches(Regex("ppt/slidelayouts/slidelayout\\d+\\.xml")) ->
+                "PPTX slide $slideNumber layout image"
+            normalized.matches(Regex("ppt/slidemasters/slidemaster\\d+\\.xml")) ->
+                "PPTX slide $slideNumber master image"
+            normalized.matches(Regex("ppt/notesslides/notesslide\\d+\\.xml")) ->
+                "PPTX slide $slideNumber notes image"
+            else -> "PPTX slide $slideNumber related image"
+        }
+    }
+
+    private fun openXmlRelsPathForPart(partPath: String): String {
+        val normalizedPart = partPath.replace('\\', '/')
+        val directory = normalizedPart.substringBeforeLast('/', "")
+        val name = normalizedPart.substringAfterLast('/')
+        return if (directory.isBlank()) {
+            "_rels/$name.rels"
+        } else {
+            "$directory/_rels/$name.rels"
+        }
     }
 
     private fun readOpenXmlRelationshipTargets(
@@ -1253,16 +1740,34 @@ object DocumentTextExtractor {
         relsPath: String,
         basePartPath: String,
     ): Map<String, String> {
-        val xml = readZipText(zip, relsPath) ?: return emptyMap()
-        val targets = LinkedHashMap<String, String>()
-        val relationshipPattern = Regex(
-            """<Relationship\b[^>]*\bId="([^"]+)"[^>]*\bTarget="([^"]+)"[^>]*/?>""",
+        return readOpenXmlRelationships(zip, relsPath, basePartPath)
+            .associate { relationship -> relationship.id to relationship.targetPath }
+    }
+
+    private fun readOpenXmlRelationships(
+        zip: ZipFile,
+        relsPath: String,
+        basePartPath: String,
+    ): List<OpenXmlRelationship> {
+        val xml = readZipText(zip, relsPath) ?: return emptyList()
+        val targets = mutableListOf<OpenXmlRelationship>()
+        val relationshipTagPattern = Regex(
+            """<Relationship\b[^>]*>""",
+            RegexOption.IGNORE_CASE,
+        )
+        val idPattern = Regex(
+            """\bId\s*=\s*(["'])([^"']+)\1""",
+            RegexOption.IGNORE_CASE,
+        )
+        val targetPattern = Regex(
+            """\bTarget\s*=\s*(["'])([^"']+)\1""",
             RegexOption.IGNORE_CASE,
         )
 
-        relationshipPattern.findAll(xml).forEach { match ->
-            val relId = match.groupValues.getOrNull(1)?.trim().orEmpty()
-            val target = match.groupValues.getOrNull(2)?.trim().orEmpty()
+        relationshipTagPattern.findAll(xml).forEach { match ->
+            val tag = match.value
+            val relId = idPattern.find(tag)?.groupValues?.getOrNull(2)?.trim().orEmpty()
+            val target = targetPattern.find(tag)?.groupValues?.getOrNull(2)?.trim().orEmpty()
             if (relId.isBlank() || target.isBlank()) {
                 return@forEach
             }
@@ -1272,7 +1777,7 @@ object DocumentTextExtractor {
                 return@forEach
             }
             resolveOpenXmlTargetPath(basePartPath, target)?.let { resolved ->
-                targets[relId] = resolved
+                targets.add(OpenXmlRelationship(relId, resolved))
             }
         }
 
@@ -1281,13 +1786,26 @@ object DocumentTextExtractor {
 
     private fun readZipText(zip: ZipFile, entryPath: String): String? {
         return try {
-            val entry = zip.getEntry(entryPath) ?: return null
+            val entry = findZipEntry(zip, entryPath) ?: return null
             zip.getInputStream(entry).use { input ->
                 input.readBytes().toString(Charsets.UTF_8)
             }
         } catch (_: Throwable) {
             null
         }
+    }
+
+    private fun findZipEntry(zip: ZipFile, entryPath: String): java.util.zip.ZipEntry? {
+        val direct = zip.getEntry(entryPath)
+        if (direct != null) {
+            return direct
+        }
+        val normalizedTarget = entryPath.replace('\\', '/').lowercase(Locale.US)
+        return zip.entries()
+            .asSequence()
+            .firstOrNull { entry ->
+                entry.name.replace('\\', '/').lowercase(Locale.US) == normalizedTarget
+            }
     }
 
     private fun resolveOpenXmlTargetPath(
@@ -1348,13 +1866,18 @@ object DocumentTextExtractor {
                     if (sink.size >= MAX_EMBEDDED_IMAGES) {
                         break
                     }
-                    val entrySize = entry.size
-                    if (entrySize > MAX_EMBEDDED_IMAGE_BYTES) {
-                        continue
-                    }
                     val data = try {
                         zip.getInputStream(entry).use { input -> input.readBytes() }
-                    } catch (_: Throwable) {
+                    } catch (error: Throwable) {
+                        logEmbeddedImageCandidateSkipped(
+                            sourceTag = sourceTagHints[entry.name.replace('\\', '/').lowercase(Locale.US)]
+                                ?: "$sourceTagPrefix ${entry.name.substringAfterLast('/')}",
+                            reason = "zip_media_entry_read_failed",
+                            sourceLocation = entry.name.replace('\\', '/'),
+                            extraDetails = mapOf(
+                                "error" to (error.message ?: error::class.java.simpleName),
+                            ),
+                        )
                         null
                     } ?: continue
 
@@ -1365,15 +1888,24 @@ object DocumentTextExtractor {
                     val normalizedEntryName = entry.name
                         .replace('\\', '/')
                         .lowercase(Locale.US)
-                    val image = toEmbeddedImage(
+                    appendEmbeddedImageCandidate(
+                        sink = sink,
                         data = data,
+                        preferredMimeType = mimeTypeForFileName(fileName),
                         sourceTag = sourceTagHints[normalizedEntryName] ?: "$sourceTagPrefix $fileName",
-                    ) ?: continue
-                    addEmbeddedImage(sink, image)
+                        sourceLocation = normalizedEntryName,
+                    )
                 }
             }
-        } catch (_: Throwable) {
-            // Ignore package-level media enumeration failures.
+        } catch (error: Throwable) {
+            logStage(
+                "open_xml_media_enumeration_failed",
+                mapOf(
+                    "path" to file.absolutePath,
+                    "media_prefix" to mediaPrefix,
+                    "error" to (error.message ?: error::class.java.simpleName),
+                ),
+            )
         }
     }
 
@@ -1390,27 +1922,211 @@ object DocumentTextExtractor {
         }
     }
 
-    private fun toEmbeddedImage(
+    private fun mimeTypeForFileName(fileName: String?): String? {
+        val extension = fileName
+            ?.replace('\\', '/')
+            ?.substringAfterLast('.', "")
+            ?.lowercase(Locale.US)
+            .orEmpty()
+        if (extension.isBlank()) {
+            return null
+        }
+        return when (extension) {
+            "jpg", "jpeg", "jpe", "jfif" -> "image/jpeg"
+            "png" -> "image/png"
+            "gif" -> "image/gif"
+            "bmp", "dib" -> "image/bmp"
+            "webp" -> "image/webp"
+            "tif", "tiff" -> "image/tiff"
+            "svg", "svgz" -> "image/svg+xml"
+            "wmf" -> "image/wmf"
+            "emf" -> "image/emf"
+            else -> null
+        }
+    }
+
+    private fun appendEmbeddedImageCandidate(
+        sink: MutableList<EmbeddedImage>,
+        data: ByteArray?,
+        sourceTag: String,
+        preferredMimeType: String? = null,
+        sourceLocation: String? = null,
+        extraDetails: Map<String, Any?> = emptyMap(),
+    ): Boolean {
+        if (data == null) {
+            logEmbeddedImageCandidateSkipped(
+                sourceTag = sourceTag,
+                reason = "missing_image_bytes",
+                sourceLocation = sourceLocation,
+                extraDetails = extraDetails,
+            )
+            return false
+        }
+
+        val result = buildEmbeddedImage(
+            data = data,
+            preferredMimeType = preferredMimeType,
+            sourceTag = sourceTag,
+            sourceLocation = sourceLocation,
+        )
+        val image = result.image
+        if (image == null) {
+            logEmbeddedImageCandidateSkipped(
+                sourceTag = sourceTag,
+                reason = result.reason ?: "embedded_image_build_failed",
+                mimeType = result.mimeType,
+                width = result.width,
+                height = result.height,
+                sourceLocation = result.sourceLocation ?: sourceLocation,
+                extraDetails = extraDetails,
+            )
+            return false
+        }
+
+        return when (addEmbeddedImage(sink, image)) {
+            AddEmbeddedImageResult.ADDED -> {
+                logEmbeddedImageCandidateFound(
+                    image = image,
+                    sourceLocation = result.sourceLocation ?: sourceLocation,
+                    extraDetails = extraDetails,
+                )
+                true
+            }
+
+            AddEmbeddedImageResult.DUPLICATE -> {
+                logEmbeddedImageCandidateSkipped(
+                    sourceTag = image.sourceTag,
+                    reason = "duplicate_image_bytes",
+                    mimeType = image.mimeType,
+                    width = image.width,
+                    height = image.height,
+                    sourceLocation = result.sourceLocation ?: sourceLocation,
+                    extraDetails = extraDetails,
+                )
+                false
+            }
+
+            AddEmbeddedImageResult.IMAGE_LIMIT_REACHED -> {
+                logEmbeddedImageCandidateSkipped(
+                    sourceTag = image.sourceTag,
+                    reason = "embedded_image_count_limit_reached",
+                    mimeType = image.mimeType,
+                    width = image.width,
+                    height = image.height,
+                    sourceLocation = result.sourceLocation ?: sourceLocation,
+                    extraDetails = extraDetails,
+                )
+                false
+            }
+
+            AddEmbeddedImageResult.TOTAL_BYTES_LIMIT_REACHED -> {
+                logEmbeddedImageCandidateSkipped(
+                    sourceTag = image.sourceTag,
+                    reason = "embedded_image_total_bytes_limit_reached",
+                    mimeType = image.mimeType,
+                    width = image.width,
+                    height = image.height,
+                    sourceLocation = result.sourceLocation ?: sourceLocation,
+                    extraDetails = extraDetails,
+                )
+                false
+            }
+        }
+    }
+
+    private fun buildEmbeddedImage(
         data: ByteArray,
         preferredMimeType: String? = null,
         sourceTag: String,
-    ): EmbeddedImage? {
-        if (data.isEmpty() || data.size > MAX_EMBEDDED_IMAGE_BYTES) {
-            return null
+        sourceLocation: String? = null,
+    ): EmbeddedImageBuildResult {
+        if (data.isEmpty()) {
+            return EmbeddedImageBuildResult(
+                reason = "empty_image_bytes",
+                sourceLocation = sourceLocation,
+            )
         }
 
-        val mimeType = normalizeMimeType(preferredMimeType) ?: detectMimeType(data) ?: return null
-        val (width, height) = decodeDimensions(data) ?: return null
+        val detectedMimeType = normalizeMimeType(preferredMimeType)
+            ?: mimeTypeForFileName(sourceLocation)
+            ?: detectMimeType(data)
+        if (detectedMimeType == null) {
+            return EmbeddedImageBuildResult(
+                reason = "mime_type_unknown",
+                sourceLocation = sourceLocation,
+            )
+        }
+
+        var normalizedBytes = data
+        var normalizedMimeType = detectedMimeType
+        if (detectedMimeType == "image/svg+xml") {
+            val rasterized = rasterizeSvgToPng(data)
+            if (rasterized == null) {
+                return EmbeddedImageBuildResult(
+                    reason = "svg_rasterization_failed",
+                    mimeType = detectedMimeType,
+                    sourceLocation = sourceLocation,
+                )
+            }
+            normalizedBytes = rasterized
+            normalizedMimeType = "image/png"
+        } else if (detectedMimeType == "image/emf" || detectedMimeType == "image/wmf") {
+            val rasterized = rasterizeMetafileVectorToPng(data)
+            if (rasterized == null) {
+                return EmbeddedImageBuildResult(
+                    reason = "unsupported_vector_format_rasterization_failed",
+                    mimeType = detectedMimeType,
+                    sourceLocation = sourceLocation,
+                )
+            }
+            normalizedBytes = rasterized
+            normalizedMimeType = "image/png"
+        }
+
+        if (normalizedBytes.size > MAX_EMBEDDED_IMAGE_BYTES) {
+            val reduced = normalizeOversizedRasterImage(normalizedBytes)
+            if (reduced == null || reduced.size > MAX_EMBEDDED_IMAGE_BYTES) {
+                return EmbeddedImageBuildResult(
+                    reason = "image_bytes_over_limit",
+                    mimeType = normalizedMimeType,
+                    sourceLocation = sourceLocation,
+                )
+            }
+            normalizedBytes = reduced
+            normalizedMimeType = "image/png"
+        }
+
+        val dimensions = decodeDimensions(normalizedBytes)
+        if (dimensions == null) {
+            return EmbeddedImageBuildResult(
+                reason = "image_dimensions_unreadable",
+                mimeType = normalizedMimeType,
+                sourceLocation = sourceLocation,
+            )
+        }
+        val (width, height) = dimensions
         if (width <= 0 || height <= 0) {
-            return null
+            return EmbeddedImageBuildResult(
+                reason = "invalid_image_dimensions",
+                mimeType = normalizedMimeType,
+                width = width,
+                height = height,
+                sourceLocation = sourceLocation,
+            )
         }
 
-        return EmbeddedImage(
-            bytes = data,
-            mimeType = mimeType,
+        return EmbeddedImageBuildResult(
+            image = EmbeddedImage(
+                bytes = normalizedBytes,
+                mimeType = normalizedMimeType,
+                width = width,
+                height = height,
+                sourceTag = sourceTag,
+            ),
+            mimeType = normalizedMimeType,
             width = width,
             height = height,
-            sourceTag = sourceTag,
+            sourceLocation = sourceLocation,
         )
     }
 
@@ -1419,7 +2135,12 @@ object DocumentTextExtractor {
             val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(data, 0, data.size, options)
             if (options.outWidth <= 0 || options.outHeight <= 0) {
-                null
+                val decoded = decodeBitmap(data) ?: return null
+                try {
+                    decoded.width to decoded.height
+                } finally {
+                    decoded.recycle()
+                }
             } else {
                 options.outWidth to options.outHeight
             }
@@ -1428,28 +2149,102 @@ object DocumentTextExtractor {
         }
     }
 
+    private fun rasterizeSvgToPng(data: ByteArray): ByteArray? {
+        return try {
+            val svg = ByteArrayInputStream(data).use { input ->
+                SVG.getFromInputStream(input)
+            }
+            val viewBox = svg.documentViewBox
+            val rawWidth = svg.documentWidth
+            val rawHeight = svg.documentHeight
+            val fallbackWidth = when {
+                rawWidth.isFinite() && rawWidth > 0f -> rawWidth
+                viewBox != null && viewBox.width() > 0f -> viewBox.width()
+                else -> OCR_TARGET_LONG_SIDE.toFloat()
+            }
+            val fallbackHeight = when {
+                rawHeight.isFinite() && rawHeight > 0f -> rawHeight
+                viewBox != null && viewBox.height() > 0f -> viewBox.height()
+                else -> OCR_TARGET_LONG_SIDE.toFloat()
+            }
+            val longSide = max(1f, max(fallbackWidth, fallbackHeight))
+            val targetLongSide = OCR_TARGET_LONG_SIDE.toFloat()
+                .coerceAtMost(OCR_MAX_LONG_SIDE.toFloat())
+                .coerceAtLeast(OCR_MIN_LONG_SIDE.toFloat())
+            val scale = targetLongSide / longSide
+            val renderWidth = max(1, (fallbackWidth * scale).toInt())
+            val renderHeight = max(1, (fallbackHeight * scale).toInt())
+            val bitmap = Bitmap.createBitmap(renderWidth, renderHeight, Bitmap.Config.ARGB_8888)
+            try {
+                val canvas = Canvas(bitmap)
+                canvas.drawRGB(255, 255, 255)
+                svg.setDocumentWidth(renderWidth.toFloat())
+                svg.setDocumentHeight(renderHeight.toFloat())
+                svg.renderToCanvas(canvas)
+                bitmapToPng(bitmap)
+            } finally {
+                bitmap.recycle()
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun rasterizeMetafileVectorToPng(data: ByteArray): ByteArray? {
+        val decoded = decodeBitmap(data) ?: return null
+        val flattened = flattenTransparentBitmap(decoded)
+        if (flattened !== decoded) {
+            decoded.recycle()
+        }
+        val resized = normalizeBitmapSize(flattened)
+        if (resized !== flattened) {
+            flattened.recycle()
+        }
+        return try {
+            bitmapToPng(resized)
+        } finally {
+            resized.recycle()
+        }
+    }
+
+    private fun normalizeOversizedRasterImage(data: ByteArray): ByteArray? {
+        val decoded = decodeBitmap(data) ?: return null
+        val flattened = flattenTransparentBitmap(decoded)
+        if (flattened !== decoded) {
+            decoded.recycle()
+        }
+        val resized = normalizeBitmapSize(flattened)
+        if (resized !== flattened) {
+            flattened.recycle()
+        }
+        return try {
+            bitmapToPng(resized)
+        } finally {
+            resized.recycle()
+        }
+    }
+
     private fun addEmbeddedImage(
         sink: MutableList<EmbeddedImage>,
         image: EmbeddedImage,
-    ): Boolean {
+    ): AddEmbeddedImageResult {
         if (sink.size >= MAX_EMBEDDED_IMAGES) {
-            return false
+            return AddEmbeddedImageResult.IMAGE_LIMIT_REACHED
         }
-        val imageHash = image.bytes.contentHashCode()
         val duplicate = sink.any {
             it.bytes.size == image.bytes.size &&
-                it.bytes.contentHashCode() == imageHash
+                it.bytes.contentEquals(image.bytes)
         }
         if (duplicate) {
-            return false
+            return AddEmbeddedImageResult.DUPLICATE
         }
         val currentTotal = sink.sumOf { it.bytes.size.toLong() }
         val nextTotal = currentTotal + image.bytes.size.toLong()
         if (nextTotal > MAX_TOTAL_EMBEDDED_IMAGE_BYTES) {
-            return false
+            return AddEmbeddedImageResult.TOTAL_BYTES_LIMIT_REACHED
         }
         sink.add(image)
-        return true
+        return AddEmbeddedImageResult.ADDED
     }
 
     private fun mergeDigitalAndOcrText(
@@ -1601,7 +2396,14 @@ object DocumentTextExtractor {
         if (slideMatch != null) {
             val slide = slideMatch.groupValues.getOrNull(1)?.toIntOrNull() ?: return null
             val imageIndex = slideMatch.groupValues.getOrNull(2)?.toIntOrNull() ?: 0
-            return 1_000_000 + slide * 10_000 + imageIndex
+            val partBias = when {
+                sourceTag.contains(" layout ", ignoreCase = true) -> 200
+                sourceTag.contains(" master ", ignoreCase = true) -> 400
+                sourceTag.contains(" notes ", ignoreCase = true) -> 600
+                sourceTag.contains(" related ", ignoreCase = true) -> 800
+                else -> 0
+            }
+            return 1_000_000 + slide * 10_000 + partBias + imageIndex
         }
 
         val paragraphMatch = Regex(
@@ -1644,6 +2446,17 @@ object DocumentTextExtractor {
             return 3_000_000 + headerIndex * 10_000 + paragraphIndex * 100 + imageIndex
         }
 
+        val headerTableMatch = Regex(
+            "docx header\\s+(\\d+) table\\s+(\\d+)(?:.*?image\\s+(\\d+))?",
+            RegexOption.IGNORE_CASE,
+        ).find(sourceTag)
+        if (headerTableMatch != null) {
+            val headerIndex = headerTableMatch.groupValues.getOrNull(1)?.toIntOrNull() ?: return null
+            val tableIndex = headerTableMatch.groupValues.getOrNull(2)?.toIntOrNull() ?: 0
+            val imageIndex = headerTableMatch.groupValues.getOrNull(3)?.toIntOrNull() ?: 0
+            return 3_100_000 + headerIndex * 10_000 + tableIndex * 100 + imageIndex
+        }
+
         val footerMatch = Regex(
             "docx footer\\s+(\\d+) paragraph\\s+(\\d+)(?:.*?image\\s+(\\d+))?",
             RegexOption.IGNORE_CASE,
@@ -1653,6 +2466,17 @@ object DocumentTextExtractor {
             val paragraphIndex = footerMatch.groupValues.getOrNull(2)?.toIntOrNull() ?: 0
             val imageIndex = footerMatch.groupValues.getOrNull(3)?.toIntOrNull() ?: 0
             return 4_000_000 + footerIndex * 10_000 + paragraphIndex * 100 + imageIndex
+        }
+
+        val footerTableMatch = Regex(
+            "docx footer\\s+(\\d+) table\\s+(\\d+)(?:.*?image\\s+(\\d+))?",
+            RegexOption.IGNORE_CASE,
+        ).find(sourceTag)
+        if (footerTableMatch != null) {
+            val footerIndex = footerTableMatch.groupValues.getOrNull(1)?.toIntOrNull() ?: return null
+            val tableIndex = footerTableMatch.groupValues.getOrNull(2)?.toIntOrNull() ?: 0
+            val imageIndex = footerTableMatch.groupValues.getOrNull(3)?.toIntOrNull() ?: 0
+            return 4_100_000 + footerIndex * 10_000 + tableIndex * 100 + imageIndex
         }
 
         val legacyMatch = Regex("(docx|pptx?|pdf|doc) .*?image\\s+(\\d+)", RegexOption.IGNORE_CASE)
@@ -1761,7 +2585,13 @@ object DocumentTextExtractor {
         val page = Regex("pdf page\\s+(\\d+)").find(normalized)
             ?.groupValues
             ?.getOrNull(1)
+            ?.toIntOrNull()
         if (page != null) {
+            findNearestStructuredAnchor(
+                anchorLineIndexes = anchorLineIndexes,
+                prefixRegex = Regex("^pdf page\\s+(\\d+)$", RegexOption.IGNORE_CASE),
+                targetIndex = page,
+            )?.let { return it.coerceIn(0, baseLines.lastIndex) }
             val pagePattern = Regex("\\bpage\\s+$page\\b", RegexOption.IGNORE_CASE)
             val index = baseLines.indexOfFirst { line -> pagePattern.containsMatchIn(line) }
             if (index >= 0) {
@@ -1772,7 +2602,13 @@ object DocumentTextExtractor {
         val slide = Regex("pptx? slide\\s+(\\d+)").find(normalized)
             ?.groupValues
             ?.getOrNull(1)
+            ?.toIntOrNull()
         if (slide != null) {
+            findNearestStructuredAnchor(
+                anchorLineIndexes = anchorLineIndexes,
+                prefixRegex = Regex("^pptx? slide\\s+(\\d+)$", RegexOption.IGNORE_CASE),
+                targetIndex = slide,
+            )?.let { return it.coerceIn(0, baseLines.lastIndex) }
             val slidePattern = Regex("\\bslide\\s+$slide\\b", RegexOption.IGNORE_CASE)
             val index = baseLines.indexOfFirst { line -> slidePattern.containsMatchIn(line) }
             if (index >= 0) {
@@ -1786,6 +2622,11 @@ object DocumentTextExtractor {
             ?.getOrNull(1)
             ?.toIntOrNull()
         if (docxBodyIndex != null) {
+            findNearestStructuredAnchor(
+                anchorLineIndexes = anchorLineIndexes,
+                prefixRegex = Regex("^docx (?:paragraph|table)\\s+(\\d+)(?:\\b.*)?$", RegexOption.IGNORE_CASE),
+                targetIndex = docxBodyIndex,
+            )?.let { return it.coerceIn(0, baseLines.lastIndex) }
             val anchor = (docxBodyIndex - 1).coerceIn(0, baseLines.lastIndex)
             return anchor
         }
@@ -1822,7 +2663,65 @@ object DocumentTextExtractor {
             }
         }
 
+        val headerTable = Regex(
+            "docx header\\s+(\\d+) table\\s+(\\d+)",
+            RegexOption.IGNORE_CASE,
+        ).find(normalized)
+        if (headerTable != null) {
+            val tableIndex = headerTable.groupValues.getOrNull(2)?.toIntOrNull()
+            if (tableIndex != null) {
+                val headerStart = baseLines.indexOfFirst { line ->
+                    line.contains("header", ignoreCase = true)
+                }
+                if (headerStart >= 0) {
+                    return (headerStart + tableIndex - 1).coerceIn(headerStart, baseLines.lastIndex)
+                }
+            }
+        }
+
+        val footerTable = Regex(
+            "docx footer\\s+(\\d+) table\\s+(\\d+)",
+            RegexOption.IGNORE_CASE,
+        ).find(normalized)
+        if (footerTable != null) {
+            val tableIndex = footerTable.groupValues.getOrNull(2)?.toIntOrNull()
+            if (tableIndex != null) {
+                val footerStart = baseLines.indexOfFirst { line ->
+                    line.contains("footer", ignoreCase = true)
+                }
+                if (footerStart >= 0) {
+                    return (footerStart + tableIndex - 1).coerceIn(footerStart, baseLines.lastIndex)
+                }
+            }
+        }
+
         return -1
+    }
+
+    private fun findNearestStructuredAnchor(
+        anchorLineIndexes: Map<String, Int>,
+        prefixRegex: Regex,
+        targetIndex: Int,
+    ): Int? {
+        var nearestLower: Pair<Int, Int>? = null
+        var nearestHigher: Pair<Int, Int>? = null
+
+        anchorLineIndexes.forEach { (key, value) ->
+            val match = prefixRegex.find(key) ?: return@forEach
+            val index = match.groupValues.getOrNull(1)?.toIntOrNull() ?: return@forEach
+            if (index == targetIndex) {
+                return value
+            }
+            if (index < targetIndex) {
+                if (nearestLower == null || index > nearestLower!!.first) {
+                    nearestLower = index to value
+                }
+            } else if (nearestHigher == null || index < nearestHigher!!.first) {
+                nearestHigher = index to value
+            }
+        }
+
+        return nearestLower?.second ?: nearestHigher?.second
     }
 
     private fun distributedAnchorIndex(totalLines: Int, ordinal: Int, total: Int): Int {
@@ -2047,14 +2946,34 @@ object DocumentTextExtractor {
             overlapWithDigital: Double = 0.0,
         ) {
             rejectedChars += quality.cleanedText.length
+            logStage(
+                "embedded_image_ocr_completed",
+                LinkedHashMap<String, Any?>().apply {
+                    putAll(sourceTagLogDetails(image.sourceTag))
+                    put("source_tag", image.sourceTag)
+                    put("image_format", image.mimeType)
+                    put("image_width", image.width)
+                    put("image_height", image.height)
+                    put("ocr_attempted", true)
+                    put("ocr_success", false)
+                    put("reason", reason)
+                    put("recognized_text_length", quality.cleanedText.length)
+                    put("quality_score", quality.score)
+                    put("overlap_with_digital", overlapWithDigital)
+                },
+            )
             if (rejectedSources.size < OCR_MAX_REJECTED_SOURCE_DIAGNOSTICS) {
                 rejectedSources.add(
                     mapOf(
                         "source_tag" to image.sourceTag,
+                        "image_format" to image.mimeType,
+                        "image_width" to image.width,
+                        "image_height" to image.height,
                         "context_heading" to quality.contextHeading,
                         "quality_score" to quality.score,
                         "heading_match_score" to quality.headingMatchScore,
                         "formula_sensitive" to quality.formulaSensitive,
+                        "recognized_text_length" to quality.cleanedText.length,
                         "overlap_with_digital" to overlapWithDigital,
                         "reason" to reason,
                     ),
@@ -2065,6 +2984,17 @@ object DocumentTextExtractor {
         for (image in images) {
 
             processedImages += 1
+            logStage(
+                "embedded_image_ocr_started",
+                LinkedHashMap<String, Any?>().apply {
+                    putAll(sourceTagLogDetails(image.sourceTag))
+                    put("source_tag", image.sourceTag)
+                    put("image_format", image.mimeType)
+                    put("image_width", image.width)
+                    put("image_height", image.height)
+                    put("ocr_attempted", true)
+                },
+            )
 
             val quality = runOcrForImage(
                 image = image,
@@ -2137,7 +3067,7 @@ object DocumentTextExtractor {
             }
 
             val boundedText = block.text.trim()
-            if (boundedText.length < 16) {
+            if (boundedText.length < 8) {
                 addRejected(
                     image = image,
                     quality = quality,
@@ -2154,14 +3084,34 @@ object DocumentTextExtractor {
                 acceptedSources.add(
                     mapOf(
                         "source_tag" to image.sourceTag,
+                        "image_format" to image.mimeType,
+                        "image_width" to image.width,
+                        "image_height" to image.height,
                         "context_heading" to quality.contextHeading,
                         "quality_score" to quality.score,
                         "heading_match_score" to quality.headingMatchScore,
                         "formula_sensitive" to quality.formulaSensitive,
+                        "recognized_text_length" to boundedText.length,
                         "overlap_with_digital" to overlapWithDigital,
                     ),
                 )
             }
+
+            logStage(
+                "embedded_image_ocr_completed",
+                LinkedHashMap<String, Any?>().apply {
+                    putAll(sourceTagLogDetails(image.sourceTag))
+                    put("source_tag", image.sourceTag)
+                    put("image_format", image.mimeType)
+                    put("image_width", image.width)
+                    put("image_height", image.height)
+                    put("ocr_attempted", true)
+                    put("ocr_success", true)
+                    put("recognized_text_length", boundedText.length)
+                    put("quality_score", quality.score)
+                    put("merged_output_length", totalChars)
+                },
+            )
         }
 
         val averageScore = if (blocks.isEmpty()) {
@@ -2243,13 +3193,15 @@ object DocumentTextExtractor {
                 decoded.recycle()
                 decoded = corrected
             }
+        } else {
+            val corrected = applyExifOrientationIfNeeded(decoded, image.bytes)
+            if (corrected !== decoded) {
+                decoded.recycle()
+                decoded = corrected
+            }
         }
 
         val preprocessed = preprocessBitmapForOcr(decoded)
-        if (preprocessed !== decoded) {
-            decoded.recycle()
-        }
-
         val quality = extractBestOcrQuality(preprocessed, context)
         preprocessed.recycle()
 
@@ -2275,8 +3227,23 @@ object DocumentTextExtractor {
     }
 
     private fun decodeBitmap(data: ByteArray): Bitmap? {
-        return try {
+        val factoryDecoded = try {
             BitmapFactory.decodeByteArray(data, 0, data.size)
+        } catch (_: Throwable) {
+            null
+        }
+        if (factoryDecoded != null) {
+            return factoryDecoded
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            return null
+        }
+        return try {
+            val source = ImageDecoder.createSource(ByteBuffer.wrap(data))
+            ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+                decoder.isMutableRequired = false
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            }
         } catch (_: Throwable) {
             null
         }
@@ -2297,13 +3264,52 @@ object DocumentTextExtractor {
         }
     }
 
+    private fun applyExifOrientationIfNeeded(bitmap: Bitmap, imageBytes: ByteArray): Bitmap {
+        return try {
+            val orientation = ByteArrayInputStream(imageBytes).use { input ->
+                ExifInterface(input)
+                    .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            }
+            when (orientation) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> rotateBitmap(bitmap, 90f) ?: bitmap
+                ExifInterface.ORIENTATION_ROTATE_180 -> rotateBitmap(bitmap, 180f) ?: bitmap
+                ExifInterface.ORIENTATION_ROTATE_270 -> rotateBitmap(bitmap, 270f) ?: bitmap
+                else -> bitmap
+            }
+        } catch (_: Throwable) {
+            bitmap
+        }
+    }
+
     private fun preprocessBitmapForOcr(bitmap: Bitmap): Bitmap {
-        val resized = normalizeBitmapSize(bitmap)
+        val flattened = flattenTransparentBitmap(bitmap)
+        if (flattened !== bitmap) {
+            bitmap.recycle()
+        }
+        val resized = normalizeBitmapSize(flattened)
+        if (resized !== flattened) {
+            flattened.recycle()
+        }
         val contrasted = createContrastEnhancedBitmap(resized)
         if (contrasted !== resized) {
             resized.recycle()
         }
         return contrasted
+    }
+
+    private fun flattenTransparentBitmap(bitmap: Bitmap): Bitmap {
+        if (!bitmap.hasAlpha()) {
+            return bitmap
+        }
+        return try {
+            val flattened = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(flattened)
+            canvas.drawRGB(255, 255, 255)
+            canvas.drawBitmap(bitmap, 0f, 0f, null)
+            flattened
+        } catch (_: Throwable) {
+            bitmap
+        }
     }
 
     private fun normalizeBitmapSize(bitmap: Bitmap): Bitmap {
@@ -2527,9 +3533,11 @@ object DocumentTextExtractor {
         if (
             useful &&
                 context.normalizedBaseText.isNotBlank() &&
-                headingMatchScore < 0.06 &&
-                score < 0.66 &&
-                charCount < 120
+                headingMatchScore < 0.03 &&
+                score < 0.52 &&
+                charCount < 60 &&
+                !hasStudySignal &&
+                !hasFormulaSignal
         ) {
             useful = false
             rejectionReason = "context_match_too_weak"
@@ -2770,7 +3778,19 @@ object DocumentTextExtractor {
 
     private fun detectMimeType(data: ByteArray): String? {
         if (data.size < 12) {
+            val snippet = runCatching {
+                data.toString(Charsets.UTF_8)
+            }.getOrNull()
+            if (!snippet.isNullOrBlank() && snippet.contains("<svg", ignoreCase = true)) {
+                return "image/svg+xml"
+            }
             return null
+        }
+        val prefixSnippet = runCatching {
+            data.copyOfRange(0, min(data.size, 512)).toString(Charsets.UTF_8)
+        }.getOrNull()
+        if (!prefixSnippet.isNullOrBlank() && prefixSnippet.contains("<svg", ignoreCase = true)) {
+            return "image/svg+xml"
         }
         if (
             data[0] == 0x89.toByte() &&
@@ -2810,6 +3830,23 @@ object DocumentTextExtractor {
             (data[0] == 0x4D.toByte() && data[1] == 0x4D.toByte() && data[3] == 0x2A.toByte())
         ) {
             return "image/tiff"
+        }
+        if (
+            data[0] == 0xD7.toByte() &&
+            data[1] == 0xCD.toByte() &&
+            data[2] == 0xC6.toByte() &&
+            data[3] == 0x9A.toByte()
+        ) {
+            return "image/wmf"
+        }
+        if (
+            data.size >= 44 &&
+            data[40] == 0x20.toByte() &&
+            data[41] == 0x45.toByte() &&
+            data[42] == 0x4D.toByte() &&
+            data[43] == 0x46.toByte()
+        ) {
+            return "image/emf"
         }
         return null
     }
@@ -2954,6 +3991,28 @@ object DocumentTextExtractor {
                                 lines.size
                             lines.add(line)
                         }
+                        header.tables.forEachIndexed { tableIndex, table ->
+                            var tableHasLine = false
+                            table.rows.forEach { row ->
+                                val line = row.tableCells
+                                    .mapNotNull { cell ->
+                                        cell.text
+                                            ?.replace(Regex("\\s+"), " ")
+                                            ?.trim()
+                                            ?.takeIf { it.isNotEmpty() }
+                                    }
+                                    .joinToString(" | ")
+                                if (line.isBlank()) {
+                                    return@forEach
+                                }
+                                if (!tableHasLine) {
+                                    anchors["docx header ${headerIndex + 1} table ${tableIndex + 1}"] =
+                                        lines.size
+                                    tableHasLine = true
+                                }
+                                lines.add(line)
+                            }
+                        }
                     }
 
                     doc.footerList.forEachIndexed { footerIndex, footer ->
@@ -2962,6 +4021,28 @@ object DocumentTextExtractor {
                             anchors["docx footer ${footerIndex + 1} paragraph ${paragraphIndex + 1}"] =
                                 lines.size
                             lines.add(line)
+                        }
+                        footer.tables.forEachIndexed { tableIndex, table ->
+                            var tableHasLine = false
+                            table.rows.forEach { row ->
+                                val line = row.tableCells
+                                    .mapNotNull { cell ->
+                                        cell.text
+                                            ?.replace(Regex("\\s+"), " ")
+                                            ?.trim()
+                                            ?.takeIf { it.isNotEmpty() }
+                                    }
+                                    .joinToString(" | ")
+                                if (line.isBlank()) {
+                                    return@forEach
+                                }
+                                if (!tableHasLine) {
+                                    anchors["docx footer ${footerIndex + 1} table ${tableIndex + 1}"] =
+                                        lines.size
+                                    tableHasLine = true
+                                }
+                                lines.add(line)
+                            }
                         }
                     }
 
@@ -3008,14 +4089,15 @@ object DocumentTextExtractor {
                                 .flatMap { shape -> extractShapeTexts(shape) }
                                 .map { it.trim() }
                                 .filter { it.isNotBlank() }
+                        anchors["pptx slide ${index + 1}"] = lines.size
                         if (slideLines.isEmpty()) {
                             return@forEachIndexed
                         }
 
                         if (lines.isNotEmpty() && lines.last().isNotBlank()) {
                             lines.add("")
+                            anchors["pptx slide ${index + 1}"] = lines.size
                         }
-                        anchors["pptx slide ${index + 1}"] = lines.size
                         lines.addAll(slideLines)
                     }
 
@@ -3291,5 +4373,13 @@ object DocumentTextExtractor {
         target: String,
     ): String? {
         return resolveOpenXmlTargetPath(basePartPath, target)
+    }
+
+    internal fun debugBuildDocxMediaSourceTagHintsForTest(file: File): Map<String, String> {
+        return buildDocxMediaSourceTagHints(file)
+    }
+
+    internal fun debugBuildPptxMediaSourceTagHintsForTest(file: File): Map<String, String> {
+        return buildPptxMediaSourceTagHints(file)
     }
 }

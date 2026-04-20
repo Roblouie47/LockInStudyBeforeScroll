@@ -25,14 +25,7 @@ void main() {
   }
 
   Finder findMascotImage() {
-    return find.byWidgetPredicate((widget) {
-      if (widget is! Image) {
-        return false;
-      }
-      final key = widget.key;
-      return key is ValueKey<String> &&
-          key.value.startsWith('home-protection-mascot-');
-    });
+    return find.byKey(const ValueKey<String>('home-protection-mascot-frame'));
   }
 
   Finder findMascotShadow() =>
@@ -224,13 +217,13 @@ void main() {
       }
       expect(mascotFrameNumber(tester), 18);
 
-      for (var i = 0; i < 80 && mascotFrameNumber(tester) != 38; i++) {
+      for (var i = 0; i < 90 && mascotFrameNumber(tester) != 39; i++) {
         await tester.pump(const Duration(milliseconds: 90));
       }
-      expect(mascotFrameNumber(tester), 38);
+      expect(mascotFrameNumber(tester), 39);
 
       await tester.pump(const Duration(milliseconds: 90));
-      expect(mascotFrameNumber(tester), 37);
+      expect(mascotFrameNumber(tester), 38);
 
       for (var i = 0; i < 80 && mascotFrameNumber(tester) != 6; i++) {
         await tester.pump(const Duration(milliseconds: 90));

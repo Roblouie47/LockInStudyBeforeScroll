@@ -33,6 +33,7 @@ class QuizUnlockScreen extends StatefulWidget {
     required this.packageName,
     this.requiredCorrectAnswers = 3,
     this.onUnlocked,
+    this.lockRequestToken,
     this.initialDifficulty,
     this.initialSourceFile,
     this.initialSourceFiles,
@@ -51,6 +52,7 @@ class QuizUnlockScreen extends StatefulWidget {
   final String packageName;
   final int requiredCorrectAnswers;
   final VoidCallback? onUnlocked;
+  final String? lockRequestToken;
   final String? initialDifficulty;
   final String? initialSourceFile;
   final List<String>? initialSourceFiles;
@@ -154,6 +156,7 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
   Offset? _matchingDragGlobalPosition;
   bool _lockedReviewWrongOnlyRound = false;
   List<String> _lockedRetryWrongQuestionKeys = const <String>[];
+  bool _lockRouteDisplayReported = false;
   Future<void>? _drainQuestionLoadFuture;
   bool _questionLoadQueued = false;
   bool _getNewOpenQuizItemsInFlight = false;
@@ -253,10 +256,12 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
       _loadEmergencyCooldown();
       _loadUnlockInterval();
     }
+    _scheduleLockRouteDisplayReport();
   }
 
   @override
   void dispose() {
+    _reportLockRouteDismissed();
     WidgetsBinding.instance.removeObserver(this);
     _animationController.dispose();
     _sessionPersistDebounce?.cancel();
@@ -272,6 +277,43 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     _quizScrollController.dispose();
     unawaited(_recordQuizSessionIfNeeded());
     super.dispose();
+  }
+
+  void _scheduleLockRouteDisplayReport() {
+    if (_lockRouteDisplayReported) {
+      return;
+    }
+    final requestToken = widget.lockRequestToken?.trim();
+    if (requestToken == null || requestToken.isEmpty) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _lockRouteDisplayReported) {
+        return;
+      }
+      _lockRouteDisplayReported = true;
+      unawaited(
+        NativeChannelService.reportLockOverlayLaunchEvent(
+          event: 'route_displayed',
+          packageName: widget.packageName,
+          requestToken: requestToken,
+        ),
+      );
+    });
+  }
+
+  void _reportLockRouteDismissed() {
+    final requestToken = widget.lockRequestToken?.trim();
+    if (requestToken == null || requestToken.isEmpty) {
+      return;
+    }
+    unawaited(
+      NativeChannelService.reportLockOverlayLaunchEvent(
+        event: 'route_dismissed',
+        packageName: widget.packageName,
+        requestToken: requestToken,
+      ),
+    );
   }
 
   bool get _isPracticeMode => widget.practiceMode;
@@ -342,6 +384,8 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
   int get _lockedQuizConfiguredTotal {
     final configuredCounts = _assignedQuestionCountByType.isNotEmpty
         ? _assignedQuestionCountByType
+        : _lockedQuizProgress.activeQuestionCountByType.isNotEmpty
+        ? _lockedQuizProgress.activeQuestionCountByType
         : _lockedQuizConfig.questionCountByType;
     final total = configuredCounts.values.fold<int>(
       0,
@@ -387,6 +431,21 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
       totalAcrossDisplayPoolCount: displayPoolQuestionKeys.length,
       answeredByOtherAppsCount: answeredByOtherAppsCount,
     );
+  }
+
+  bool _lockedQuestionKeyMapEquals(
+    Map<QuizType, Set<String>> left,
+    Map<QuizType, Set<String>> right,
+  ) {
+    if (left.length != right.length) {
+      return false;
+    }
+    for (final entry in left.entries) {
+      if (!setEquals(entry.value, right[entry.key] ?? const <String>{})) {
+        return false;
+      }
+    }
+    return true;
   }
 
   int get _lockedQuizCompletedCount {
@@ -703,6 +762,7 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     final strictAssignedSession = _hasStrictAssignedQuiz && !_isPracticeMode;
     Future<List<StudyFileModel>>? deferredStudyFilesFuture;
     List<StudyFileModel> preloadedStrictFiles = const <StudyFileModel>[];
+    Set<QuizType> activatedLockedQuizTypes = const <QuizType>{};
 
     if (strictAssignedSession) {
       final lockedPayload = await Future.wait<Object?>([
@@ -711,7 +771,7 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
       ]);
       final allLockedConfigs =
           lockedPayload[0] as Map<String, LockedAppQuizConfig>;
-      final lockedConfig =
+      final storedLockedConfig =
           allLockedConfigs[widget.packageName] ??
           LockedAppQuizConfig.defaultValue;
       _hasAssignedLockedQuizSet = allLockedConfigs.containsKey(
@@ -723,11 +783,19 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
       _pendingStrictProgressBootstrap = allLockedProgress;
       final lockedProgress =
           allLockedProgress[widget.packageName] ?? LockedAppQuizProgress.empty;
+      final lockedConfig = LockedAppQuizService.resolveEffectiveConfig(
+        baseConfig: storedLockedConfig,
+        progress: lockedProgress,
+      );
+      activatedLockedQuizTypes = LockedAppQuizService.resolveActivatedQuizTypes(
+        baseConfig: storedLockedConfig,
+        progress: lockedProgress,
+      );
       final sharedScopePackages =
           LockedAppQuizService.resolveSharedScopePackages(
             packageName: widget.packageName,
             configs: allLockedConfigs,
-            sourceFileNames: lockedConfig.sourceFileNames,
+            sourceFileNames: storedLockedConfig.sourceFileNames,
           );
       _lockedQuizConfig = lockedConfig;
       _lockedQuizProgress = lockedProgress;
@@ -795,7 +863,9 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
             ? strictRequestedTypes
             : Set<QuizType>.from(allQuizTypes());
         _lockedActivatedQuizTypes = _normalizedStudyQuizTypes(
-          strictRequestedTypes,
+          activatedLockedQuizTypes.isNotEmpty
+              ? activatedLockedQuizTypes
+              : strictRequestedTypes,
         );
         _openConsumedQuestionKeys = const <String>{};
         _unlockIntervalMinutes = initialUnlockMinutes ?? _unlockIntervalMinutes;
@@ -1057,6 +1127,8 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
   ) {
     final configuredCounts = _assignedQuestionCountByType.isNotEmpty
         ? _assignedQuestionCountByType
+        : _lockedQuizProgress.activeQuestionCountByType.isNotEmpty
+        ? _lockedQuizProgress.activeQuestionCountByType
         : _lockedQuizConfig.questionCountByType;
     if (configuredCounts.isNotEmpty) {
       return {
@@ -1229,9 +1301,24 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
           allLockedProgress =
               lockedPayload[1] as Map<String, LockedAppQuizProgress>;
         }
+        final storedLockedConfig =
+            allLockedConfigs[widget.packageName] ??
+            LockedAppQuizConfig.defaultValue;
+        final storedLockedConfigIdentity =
+            LockedAppQuizService.configuredPoolIdentity(storedLockedConfig);
         final packageProgress =
             allLockedProgress[widget.packageName] ??
             LockedAppQuizProgress.empty;
+        final persistedLockedConfig =
+            LockedAppQuizService.resolveEffectiveConfig(
+              baseConfig: storedLockedConfig,
+              progress: packageProgress,
+            );
+        final persistedActivatedLockedQuizTypes =
+            LockedAppQuizService.resolveActivatedQuizTypes(
+              baseConfig: storedLockedConfig,
+              progress: packageProgress,
+            );
         final sharedScopePackages =
             LockedAppQuizService.resolveSharedScopePackages(
               packageName: widget.packageName,
@@ -1257,16 +1344,21 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
           ...packageProgress.masteredQuestionKeys,
         };
 
-        final lockedTypes = _assignedQuestionCountByType.isNotEmpty
-            ? _assignedQuestionCountByType.keys.toSet()
-            : _lockedQuizConfig.quizTypes;
+        final lockedTypes = persistedLockedConfig.questionCountByType.isNotEmpty
+            ? persistedLockedConfig.questionCountByType.keys.toSet()
+            : persistedLockedConfig.quizTypes;
         nextLockedActivatedQuizTypes = _normalizedStudyQuizTypes(<QuizType>{
+          ...persistedActivatedLockedQuizTypes,
           ..._lockedActivatedQuizTypes,
           ...lockedTypes,
         });
-        final requestedCounts = _effectiveLockedQuestionPoolCounts(lockedTypes);
+        final requestedCounts = <QuizType, int>{
+          for (final entry in persistedLockedConfig.questionCountByType.entries)
+            if (lockedTypes.contains(entry.key) && entry.value > 0)
+              entry.key: entry.value,
+        };
         final effectiveConfig = LockedAppQuizService.clampConfigToAvailability(
-          config: _lockedQuizConfig.copyWith(
+          config: persistedLockedConfig.copyWith(
             quizTypeIds: requestedCounts.keys.map((type) => type.id).toList(),
             questionCountByType: requestedCounts,
           ),
@@ -1287,18 +1379,27 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
           masteredQuestionKeys: exhaustedQuestionKeys,
           quizTypes: studyQuizTypes(),
         );
+        final canReusePersistedLockedPools =
+            packageProgress.activeQuestionCountSeedIdentity.isEmpty ||
+            packageProgress.activeQuestionCountSeedIdentity ==
+                storedLockedConfigIdentity;
         final configuredPoolIdentity =
             LockedAppQuizService.configuredPoolIdentity(effectiveConfig);
         final persistedCurrentPoolQuestionKeys =
             packageProgress.currentPoolIdentity == configuredPoolIdentity
             ? packageProgress.currentPoolQuestionKeys
             : const <String>{};
+        final persistedCurrentPoolQuestionKeysByType =
+            canReusePersistedLockedPools
+            ? packageProgress.poolQuestionKeysByType
+            : const <QuizType, Set<String>>{};
         lockedSelection = LockedAppQuizService.selectQuestions(
           questions: scopedQuestions,
           config: effectiveConfig,
           masteredQuestionKeys: exhaustedQuestionKeys,
           attemptedQuestionKeys: attemptedQuestionKeys,
           currentPoolQuestionKeys: persistedCurrentPoolQuestionKeys,
+          currentPoolQuestionKeysByType: persistedCurrentPoolQuestionKeysByType,
           shuffleQuestions: widget.shuffleQuestions,
         );
         final configuredPoolQuestionKeys = lockedSelection.poolQuestionKeys;
@@ -1330,9 +1431,25 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
           lockedSelection.totalPoolCount -
               progressMetrics.answeredInConfiguredPoolCount,
         );
+        final mergedPoolQuestionKeysByType = <QuizType, Set<String>>{
+          if (canReusePersistedLockedPools)
+            for (final entry in packageProgress.poolQuestionKeysByType.entries)
+              if (!effectiveConfig.quizTypes.contains(entry.key))
+                entry.key: entry.value,
+          for (final entry in lockedSelection.poolQuestionKeysByType.entries)
+            entry.key: entry.value,
+        };
         final snapshot = packageProgress
+            .withActiveQuizSelection(
+              questionCountByType: effectiveConfig.questionCountByType,
+              baseConfigIdentity: storedLockedConfigIdentity,
+              activatedQuizTypes:
+                  nextLockedActivatedQuizTypes ??
+                  persistedActivatedLockedQuizTypes,
+            )
             .withCurrentPool(
               questionKeys: configuredPoolQuestionKeys,
+              questionKeysByType: mergedPoolQuestionKeysByType,
               poolIdentity: configuredPoolIdentity,
             )
             .withPoolSnapshot(
@@ -1344,12 +1461,26 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
         nextLockedProgress = snapshot;
 
         final snapshotChanged =
+            !mapEquals(
+              snapshot.activeQuestionCountByType,
+              packageProgress.activeQuestionCountByType,
+            ) ||
+            !setEquals(
+              snapshot.activatedQuizTypes,
+              packageProgress.activatedQuizTypes,
+            ) ||
+            snapshot.activeQuestionCountSeedIdentity !=
+                packageProgress.activeQuestionCountSeedIdentity ||
             snapshot.currentPoolIdentity !=
                 packageProgress.currentPoolIdentity ||
             snapshot.currentPoolQuestionKeys.length !=
                 packageProgress.currentPoolQuestionKeys.length ||
             !snapshot.currentPoolQuestionKeys.containsAll(
               packageProgress.currentPoolQuestionKeys,
+            ) ||
+            !_lockedQuestionKeyMapEquals(
+              snapshot.poolQuestionKeysByType,
+              packageProgress.poolQuestionKeysByType,
             ) ||
             snapshot.answeredCountSnapshot !=
                 packageProgress.answeredCountSnapshot ||
@@ -2265,6 +2396,7 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     return _normalizedStudyQuizTypes(<QuizType>{
       ..._lockedActivatedQuizTypes,
       ..._lockedQuizConfig.quizTypes,
+      ..._lockedQuizProgress.poolQuestionKeysByType.keys,
     });
   }
 
@@ -2465,8 +2597,12 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
       return 0;
     }
     final configuredCount = _lockedQuizConfig.itemCountFor(type);
+    final persistedPoolCount =
+        _lockedQuizProgress.poolQuestionKeysByType[type]?.length ?? 0;
     final suggested = configuredCount > 0
         ? configuredCount
+        : persistedPoolCount > 0
+        ? persistedPoolCount
         : _suggestedContinuationCount(type);
     final fallback = suggested > 0 ? suggested : 1;
     return fallback.clamp(1, availableCount).toInt();
@@ -3051,16 +3187,48 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     if (persistConfig) {
       await LockedAppQuizService.saveConfig(widget.packageName, nextConfig);
     }
+    final storedLockedConfig = await LockedAppQuizService.loadConfig(
+      widget.packageName,
+    );
+    final preservedPoolQuestionKeysByType = <QuizType, Set<String>>{
+      for (final entry in _lockedQuizProgress.poolQuestionKeysByType.entries)
+        if (!normalizedCounts.containsKey(entry.key)) entry.key: entry.value,
+    };
+
+    final nextLockedProgress = _lockedQuizProgress
+        .withActiveQuizSelection(
+          questionCountByType: normalizedCounts,
+          baseConfigIdentity: LockedAppQuizService.configuredPoolIdentity(
+            storedLockedConfig,
+          ),
+          activatedQuizTypes: nextActivatedQuizTypes,
+        )
+        .copyWith(
+          currentPoolQuestionKeys: const <String>{},
+          poolQuestionKeysByType: preservedPoolQuestionKeysByType,
+          currentPoolIdentity: '',
+          answeredCountSnapshot: 0,
+          totalPoolCountSnapshot: 0,
+          remainingPoolCountSnapshot: 0,
+          currentPoolExhausted: false,
+        );
+    await LockedAppQuizService.saveProgress(
+      widget.packageName,
+      nextLockedProgress,
+    );
 
     if (!mounted) {
       return;
     }
+
+    _suspendSessionPersistence = false;
 
     setState(() {
       _resetAnswerReactionState();
       _selectedQuizTypes = normalizedCounts.keys.toSet();
       _assignedQuestionCountByType = normalizedCounts;
       _lockedQuizConfig = nextConfig;
+      _lockedQuizProgress = nextLockedProgress;
       _lockedActivatedQuizTypes = nextActivatedQuizTypes;
       _requiredCorrectAnswersForSession = nextConfig.requiredCorrectAnswers;
       _answerStatesByQuestionKey.clear();

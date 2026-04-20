@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:lockin_study_before_scroll/core/services/app_launch_session_service.dart';
 import 'package:lockin_study_before_scroll/core/services/app_open_ad_service.dart';
+import 'package:lockin_study_before_scroll/core/services/billing_service.dart';
 import 'package:lockin_study_before_scroll/core/services/monetization_runtime_config_service.dart';
 
 void main() {
@@ -139,6 +140,31 @@ void main() {
     expect(result, isFalse);
     expect(showCalls, 0);
   });
+
+  test(
+    'store-owned entitlement skips app-open ad display without verified flag',
+    () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'billing_status': 'active',
+        'billing_store_owned_purchase': true,
+      });
+      var showCalls = 0;
+      AppOpenAdService.debugSetShowColdStartAdOverride(() async {
+        showCalls += 1;
+        return true;
+      });
+      AppOpenAdService.debugSetEntitlementAccessOverride(null);
+      BillingService.debugSetOnlineOverride(() async => true);
+      BillingService.debugSetStoreAvailabilityOverride(() async => true);
+
+      final result = await AppOpenAdService.showOnColdStartIfEligible(
+        explanationLeadIn: Duration.zero,
+      );
+
+      expect(result, isFalse);
+      expect(showCalls, 0);
+    },
+  );
 
   test(
     'startup trigger remains available when entitlement blocks first attempt',

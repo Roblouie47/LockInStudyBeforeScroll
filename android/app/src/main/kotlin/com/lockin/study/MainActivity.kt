@@ -22,6 +22,7 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import com.lockin.study.service.ForegroundAppMonitorService
+import com.lockin.study.service.LockLaunchCoordinator
 import com.lockin.study.service.LockIntentSecurity
 import com.lockin.study.service.LockedAppsStore
 import com.lockin.study.service.MonitoringDiagnostics
@@ -142,9 +143,22 @@ class MainActivity : FlutterActivity() {
     private fun extractLockPayload(intent: Intent?): Map<String, Any?>? {
         val request = LockIntentSecurity.extractLockRequest(intent)
             ?: return null
+        val requestToken = request.nonce.trim()
         val validation = LockIntentSecurity.consumeAndValidateLockRequest(this, request)
         val payload = validation.payload ?: run {
             logRejectedLockIntent(validation.failure)
+            return null
+        }
+        val accepted = LockLaunchCoordinator.onActivityIntentAccepted(
+            context = this,
+            packageName = payload.packageName,
+            requestToken = requestToken,
+        )
+        if (!accepted) {
+            Log.w(
+                securityLogTag,
+                "Rejected superseded lock intent: package_hash=${payload.packageName.hashCode()} request_token_hash=${requestToken.hashCode()}",
+            )
             return null
         }
 
@@ -155,7 +169,63 @@ class MainActivity : FlutterActivity() {
             "relockIntervalMinutes" to payload.relockIntervalMinutes,
             "quizTypes" to payload.quizTypes,
             "sourceFiles" to payload.sourceFiles,
+            "lockRequestToken" to requestToken,
         )
+    }
+
+    private fun maybeClearPendingLockPayload(
+        requestToken: String?,
+        packageName: String?,
+    ) {
+        val activePayload = pendingLockPayload ?: return
+        val pendingToken = (activePayload["lockRequestToken"] as? String)?.trim().orEmpty()
+        val pendingPackage = (activePayload["lockedPackage"] as? String)?.trim().orEmpty()
+        val normalizedToken = requestToken?.trim()?.takeIf { it.isNotEmpty() }
+        val normalizedPackage = packageName?.trim()?.takeIf { it.isNotEmpty() }
+        val matchesToken = normalizedToken != null && normalizedToken == pendingToken
+        val matchesPackage =
+            normalizedToken == null &&
+                normalizedPackage != null &&
+                normalizedPackage == pendingPackage
+        if (matchesToken || matchesPackage) {
+            pendingLockPayload = null
+        }
+    }
+
+    private fun reportLockOverlayLaunchEvent(
+        args: Map<*, *>?,
+        result: MethodChannel.Result,
+    ) {
+        val event = (args?.get("event") as? String)?.trim().orEmpty()
+        if (event.isBlank()) {
+            result.success(false)
+            return
+        }
+
+        val packageName = (args?.get("packageName") as? String)?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        val requestToken = (args?.get("requestToken") as? String)?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        val detail = (args?.get("detail") as? String)?.trim()
+            ?.takeIf { it.isNotEmpty() }
+
+        LockLaunchCoordinator.reportFlutterLaunchEvent(
+            event = event,
+            packageName = packageName,
+            requestToken = requestToken,
+            detail = detail,
+        )
+
+        if (event.equals("route_displayed", ignoreCase = true) ||
+            event.equals("route_dismissed", ignoreCase = true)
+        ) {
+            maybeClearPendingLockPayload(
+                requestToken = requestToken,
+                packageName = packageName,
+            )
+        }
+
+        result.success(true)
     }
 
     private fun logRejectedLockIntent(failure: LockIntentSecurity.ValidationFailure?) {
@@ -958,9 +1028,11 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
                     "consumePendingLockRequest" -> {
-                        val payload = pendingLockPayload
-                        pendingLockPayload = null
-                        result.success(payload)
+                        result.success(pendingLockPayload)
+                    }
+                    "reportLockOverlayLaunchEvent" -> {
+                        val args = call.arguments as? Map<*, *>
+                        reportLockOverlayLaunchEvent(args, result)
                     }
                     "insertNote" -> {
                         val args = call.arguments as? Map<*, *>

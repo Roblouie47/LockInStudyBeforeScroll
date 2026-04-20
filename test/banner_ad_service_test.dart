@@ -153,4 +153,21 @@ void main() {
 
     expect(canShow, isTrue);
   });
+
+  test(
+    'store-owned entitlement suppresses banners without verified flag',
+    () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'billing_status': 'active',
+        'billing_store_owned_purchase': true,
+      });
+
+      BillingService.debugSetOnlineOverride(() async => true);
+      BillingService.debugSetStoreAvailabilityOverride(() async => true);
+
+      final canShow = await BannerAdService.canShowBannerAds();
+
+      expect(canShow, isFalse);
+    },
+  );
 }

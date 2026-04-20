@@ -84,6 +84,12 @@ class ForegroundAppMonitorService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (!PermissionUtils.hasAllRequiredPermissions(this)) {
+            MonitoringDiagnostics.recordLockLaunchEvent(
+                event = "monitor_stopped",
+                fields = PermissionUtils.permissionStatusFields(this) + mapOf(
+                    "blocked_reason" to "missing_required_permissions",
+                ),
+            )
             stopSelf()
             return START_NOT_STICKY
         }
@@ -125,7 +131,7 @@ class ForegroundAppMonitorService : Service() {
 
         while (events.hasNextEvent()) {
             events.getNextEvent(event)
-            if (event.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND) {
+            if (isForegroundUsageEvent(event)) {
                 currentPackage = event.packageName
             }
         }
@@ -153,7 +159,26 @@ class ForegroundAppMonitorService : Service() {
                 lastDetectedTime = now
                 pollDelayMs = 450L
                 MonitoringDiagnostics.recordTrigger()
-                OverlayLockService.show(this, packageName)
+                MonitoringDiagnostics.recordLockLaunchEvent(
+                    event = "app_detected",
+                    fields = mapOf(
+                        "source" to "usage_stats",
+                        "package_name_hash" to packageName.hashCode().toString(),
+                    ),
+                )
+                MonitoringDiagnostics.recordLockLaunchEvent(
+                    event = "lock_match",
+                    fields = mapOf(
+                        "source" to "usage_stats",
+                        "package_name_hash" to packageName.hashCode().toString(),
+                        "protection_active" to true,
+                    ),
+                )
+                OverlayLockService.show(
+                    context = this,
+                    packageName = packageName,
+                    triggerSource = "usage_stats",
+                )
             } else if (LockedAppsStore.contains(packageName)) {
                 pollDelayMs = 600L
             } else {
@@ -162,6 +187,14 @@ class ForegroundAppMonitorService : Service() {
         } ?: run {
             pollDelayMs = if (LockedAppsStore.hasAnyLockedApps()) 900L else 2200L
         }
+    }
+
+    private fun isForegroundUsageEvent(event: UsageEvents.Event): Boolean {
+        if (event.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND) {
+            return true
+        }
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            event.eventType == UsageEvents.Event.ACTIVITY_RESUMED
     }
 
     private fun updateUnlockedUsageSession(currentPackage: String, now: Long) {
@@ -196,7 +229,26 @@ class ForegroundAppMonitorService : Service() {
         lastDetectedTime = now
         pollDelayMs = 450L
         MonitoringDiagnostics.recordTrigger()
-        OverlayLockService.show(this, packageName)
+        MonitoringDiagnostics.recordLockLaunchEvent(
+            event = "app_detected",
+            fields = mapOf(
+                "source" to "usage_stats",
+                "package_name_hash" to packageName.hashCode().toString(),
+            ),
+        )
+        MonitoringDiagnostics.recordLockLaunchEvent(
+            event = "lock_match",
+            fields = mapOf(
+                "source" to "usage_stats",
+                "package_name_hash" to packageName.hashCode().toString(),
+                "protection_active" to true,
+            ),
+        )
+        OverlayLockService.show(
+            context = this,
+            packageName = packageName,
+            triggerSource = "usage_stats",
+        )
     }
 
     private fun flushUnlockedUsageSession(now: Long = System.currentTimeMillis()) {

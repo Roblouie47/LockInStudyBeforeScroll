@@ -9,7 +9,8 @@ class LockInAccessibilityService : AccessibilityService() {
     private var lastTriggerTimeMs: Long = 0L
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+        val eventType = event?.eventType ?: return
+        if (!shouldHandleEventType(eventType)) {
             return
         }
 
@@ -34,7 +35,26 @@ class LockInAccessibilityService : AccessibilityService() {
         if (LockedAppsStore.isCurrentlyLocked(packageName)) {
             lastPackageName = packageName
             lastTriggerTimeMs = now
-            OverlayLockService.show(this, packageName)
+            MonitoringDiagnostics.recordLockLaunchEvent(
+                event = "app_detected",
+                fields = mapOf(
+                    "source" to "accessibility",
+                    "package_name_hash" to packageName.hashCode().toString(),
+                ),
+            )
+            MonitoringDiagnostics.recordLockLaunchEvent(
+                event = "lock_match",
+                fields = mapOf(
+                    "source" to "accessibility",
+                    "package_name_hash" to packageName.hashCode().toString(),
+                    "protection_active" to true,
+                ),
+            )
+            OverlayLockService.show(
+                context = this,
+                packageName = packageName,
+                triggerSource = "accessibility",
+            )
         }
     }
 
@@ -42,5 +62,10 @@ class LockInAccessibilityService : AccessibilityService() {
         // Accessibility can be interrupted by system changes. Reset debounce state and rely on usage monitor fallback.
         lastPackageName = null
         lastTriggerTimeMs = 0L
+    }
+
+    private fun shouldHandleEventType(eventType: Int): Boolean {
+        return eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
     }
 }

@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter/foundation.dart';
@@ -100,10 +99,8 @@ class PinnedHttpClient extends http.BaseClient {
           }
 
           if (proxyHost != null || proxyPort != null) {
-            throw const PinnedTransportException(
-              'proxy_not_supported',
-              'Sensitive pinned transport does not allow proxy interception.',
-            );
+            // Do not preemptively reject proxy metadata. TLS pin checks below
+            // still enforce the actual trust decision on the certificate.
           }
 
           final port = url.hasPort ? url.port : 443;

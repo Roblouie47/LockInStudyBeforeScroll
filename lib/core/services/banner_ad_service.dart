@@ -112,9 +112,7 @@ class BannerAdService {
         forceRefresh: refreshEntitlement,
       );
     } catch (_) {
-      // Fail closed for premium unlocks: when entitlement cannot be validated,
-      // default to showing ads instead of granting ad-free access.
-      hasEntitlementAccess = false;
+      hasEntitlementAccess = BillingService.adFreeEntitlementActive;
     }
 
     if (hasEntitlementAccess) {

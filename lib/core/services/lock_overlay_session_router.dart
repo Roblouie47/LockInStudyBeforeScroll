@@ -4,6 +4,7 @@ class LockOverlaySession {
   const LockOverlaySession({
     required this.sessionId,
     required this.packageName,
+    required this.requestToken,
     required this.requiredCorrectAnswers,
     required this.relockIntervalMinutes,
     required this.quizTypeIds,
@@ -14,6 +15,7 @@ class LockOverlaySession {
 
   final String sessionId;
   final String packageName;
+  final String? requestToken;
   final int requiredCorrectAnswers;
   final int relockIntervalMinutes;
   final List<String> quizTypeIds;
@@ -40,6 +42,7 @@ class LockOverlaySession {
       sessionId:
           '${normalizedPackageName.toLowerCase()}|${activatedAt.microsecondsSinceEpoch}',
       packageName: normalizedPackageName,
+      requestToken: (payload['lockRequestToken'] as String?)?.trim(),
       requiredCorrectAnswers:
           (payload['requiredCorrectAnswers'] as int?)?.clamp(1, 100) ?? 3,
       relockIntervalMinutes:
@@ -62,6 +65,7 @@ class LockOverlaySession {
     return LockOverlaySession(
       sessionId: sessionId,
       packageName: packageName,
+      requestToken: next.requestToken ?? requestToken,
       requiredCorrectAnswers: next.requiredCorrectAnswers,
       relockIntervalMinutes: next.relockIntervalMinutes,
       quizTypeIds: next.quizTypeIds,
@@ -77,10 +81,11 @@ class LockOverlayRoutingDecision {
     required this.action,
     this.session,
     this.routeGeneration,
+    this.reason,
   });
 
-  const LockOverlayRoutingDecision.none()
-    : this._(action: LockOverlayRouteAction.none);
+  const LockOverlayRoutingDecision.none({String? reason})
+    : this._(action: LockOverlayRouteAction.none, reason: reason);
 
   const LockOverlayRoutingDecision.present({
     required LockOverlayRouteAction action,
@@ -95,6 +100,7 @@ class LockOverlayRoutingDecision {
   final LockOverlayRouteAction action;
   final LockOverlaySession? session;
   final int? routeGeneration;
+  final String? reason;
 
   bool get shouldPresent =>
       action != LockOverlayRouteAction.none &&
@@ -124,18 +130,20 @@ class LockOverlaySessionRouter {
   }) {
     final incomingSession = LockOverlaySession.fromPayload(payload, now: now);
     if (incomingSession == null) {
-      return const LockOverlayRoutingDecision.none();
+      return const LockOverlayRoutingDecision.none(reason: 'invalid_payload');
+    }
+
+    final currentSession = _displayedSession;
+    if (_isSameDisplayedRequest(currentSession, incomingSession)) {
+      return const LockOverlayRoutingDecision.none(
+        reason: 'same_request_displayed',
+      );
     }
 
     final existingSession = _sessionsByPackage[incomingSession.packageName];
     final nextSession =
         existingSession?.refreshedFrom(incomingSession) ?? incomingSession;
     _sessionsByPackage[nextSession.packageName] = nextSession;
-
-    final currentSession = _displayedSession;
-    if (currentSession?.packageName == nextSession.packageName) {
-      return const LockOverlayRoutingDecision.none();
-    }
 
     _displayedSession = nextSession;
     _routeGeneration += 1;
@@ -154,5 +162,25 @@ class LockOverlaySessionRouter {
     }
     _displayedSession = null;
     return true;
+  }
+
+  bool _isSameDisplayedRequest(
+    LockOverlaySession? currentSession,
+    LockOverlaySession incomingSession,
+  ) {
+    if (currentSession == null ||
+        currentSession.packageName != incomingSession.packageName) {
+      return false;
+    }
+
+    final currentRequestToken = currentSession.requestToken?.trim();
+    final incomingRequestToken = incomingSession.requestToken?.trim();
+    final hasDistinctRequestToken =
+        currentRequestToken != null &&
+        currentRequestToken.isNotEmpty &&
+        incomingRequestToken != null &&
+        incomingRequestToken.isNotEmpty &&
+        currentRequestToken != incomingRequestToken;
+    return !hasDistinctRequestToken;
   }
 }

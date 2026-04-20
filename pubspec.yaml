@@ -1,7 +1,7 @@
 name: lockin_study_before_scroll
 description: "LockIn: Study before scroll"
 publish_to: "none"
-version: 1.1.1+2026041111
+version: 1.1.7+2026041117
 
 environment:
   sdk: ">=3.9.0 <4.0.0"

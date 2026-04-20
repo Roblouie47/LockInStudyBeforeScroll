@@ -12,6 +12,7 @@ import 'billing_service.dart';
 import 'ad_timing_policy.dart';
 import 'issue_report_service.dart';
 import 'monetization_runtime_config_service.dart';
+import 'operational_event_service.dart';
 
 enum QuizAdAction { createQuiz, generateQuiz }
 
@@ -280,7 +281,7 @@ class QuizActionAdService {
         forceRefresh: forceRefresh,
       );
     } catch (_) {
-      return false;
+      return BillingService.adFreeEntitlementActive;
     }
   }
 
@@ -414,21 +415,52 @@ class QuizActionAdService {
   }
 
   static void _handleBillingSnapshotChanged() {
-    final active = BillingService.currentSnapshot?.adFreeActive ?? false;
+    final active = BillingService.adFreeEntitlementActive;
     if (_adsSuppressedByEntitlement == active) {
       if (active) {
         _disposeRewardedAd();
+        unawaited(
+          OperationalEventService.logEvent(
+            'ad_enforcement_rewarded_steady_active',
+            fields: {
+              'showing_ad': _showingAd,
+              'loading_ad': _loadingAd,
+              'has_cached_ad': _rewardedAd != null,
+            },
+          ),
+        );
       }
       return;
     }
 
     _adsSuppressedByEntitlement = active;
+    unawaited(
+      OperationalEventService.logEvent(
+        'ad_enforcement_rewarded_transition',
+        fields: {
+          'ad_free_active': active,
+          'showing_ad': _showingAd,
+          'loading_ad': _loadingAd,
+          'has_cached_ad': _rewardedAd != null,
+        },
+      ),
+    );
     if (active) {
       _disposeRewardedAd();
+      unawaited(
+        OperationalEventService.logEvent(
+          'ad_enforcement_rewarded_suppressed',
+        ),
+      );
       return;
     }
     if (_initialized && !_loadingAd && !_showingAd) {
       unawaited(_primeRewardedAd());
+      unawaited(
+        OperationalEventService.logEvent(
+          'ad_enforcement_rewarded_unsuppressed_prime_requested',
+        ),
+      );
     }
   }
 

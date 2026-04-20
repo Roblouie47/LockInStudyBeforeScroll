@@ -218,6 +218,33 @@ class NativeChannelService {
     return Map<String, dynamic>.from(raw as Map);
   }
 
+  static Future<void> reportLockOverlayLaunchEvent({
+    required String event,
+    String? packageName,
+    String? requestToken,
+    String? detail,
+  }) async {
+    final normalizedEvent = event.trim();
+    if (normalizedEvent.isEmpty) {
+      return;
+    }
+
+    try {
+      await _channel.invokeMethod<void>('reportLockOverlayLaunchEvent', {
+        'event': normalizedEvent,
+        if (packageName != null && packageName.trim().isNotEmpty)
+          'packageName': packageName.trim(),
+        if (requestToken != null && requestToken.trim().isNotEmpty)
+          'requestToken': requestToken.trim(),
+        if (detail != null && detail.trim().isNotEmpty) 'detail': detail.trim(),
+      });
+    } on MissingPluginException {
+      // Ignore in widget tests and non-Android environments.
+    } on PlatformException {
+      // Keep the lock flow resilient even if native diagnostics are unavailable.
+    }
+  }
+
   static Future<String> extractTextFromFile(
     String path, {
     String? fileNameHint,

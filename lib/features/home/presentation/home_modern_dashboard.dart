@@ -43,8 +43,9 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     with WidgetsBindingObserver {
   static const _cardRadius = AppLayoutTokens.cardRadius;
   static const _buttonHeight = AppLayoutTokens.buttonHeight;
+  static const int _dashboardMascotFrameCount = 39;
   static final List<String> _dashboardMascotFrames = List<String>.generate(
-    38,
+    _dashboardMascotFrameCount,
     (index) => 'animation in dashboard/animation_${index + 1}.png',
     growable: false,
   );
@@ -53,7 +54,8 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   );
   static const int _dashboardMascotIdleFrameIndex = 0;
   static const int _dashboardMascotMinActiveFrameIndex = 5;
-  static const int _dashboardMascotMaxActiveFrameIndex = 37;
+  static const int _dashboardMascotMaxActiveFrameIndex =
+      _dashboardMascotFrameCount - 1;
 
   Map<String, dynamic> _permissions = {};
   bool _startingMonitor = false;
@@ -1184,8 +1186,8 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
         builder: (context, constraints) {
           final bool compact = constraints.maxWidth < 340;
           final double mascotSize = compact ? 98 : 108;
-          final double mascotShadowWidth = mascotSize * (compact ? 0.58 : 0.62);
-          final double mascotShadowHeight = mascotSize * (compact ? 0.09 : 0.1);
+          final double mascotShadowWidth = mascotSize * (compact ? 0.84 : 0.9);
+          final double mascotShadowHeight = mascotSize * (compact ? 0.17 : 0.18);
           final double buttonWidth = compact
               ? (constraints.maxWidth - mascotSize - 38).clamp(148.0, 190.0)
               : (constraints.maxWidth - mascotSize - 42).clamp(166.0, 204.0);
@@ -1271,7 +1273,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                         Positioned(
                           left: 0,
                           right: 0,
-                          bottom: mascotSize * 0.01,
+                          bottom: 0,
                           child: Center(
                             child: SizedBox(
                               width: mascotShadowWidth,
@@ -1280,50 +1282,80 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                                 key: const ValueKey<String>(
                                   'home-protection-mascot-shadow',
                                 ),
-                                decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(999),
-                                  gradient: RadialGradient(
-                                    center: Alignment.center,
-                                    radius: 1.12,
-                                    colors: [
-                                      Colors.black.withValues(
-                                        alpha:
-                                            theme.brightness == Brightness.dark
-                                            ? 0.34
-                                            : 0.28,
+                                decoration: const BoxDecoration(),
+                                child: Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    DecoratedBox(
+                                      decoration: BoxDecoration(
+                                        borderRadius: BorderRadius.circular(999),
+                                        gradient: RadialGradient(
+                                          center: Alignment.center,
+                                          radius: 1.22,
+                                          colors: [
+                                            Colors.black.withValues(
+                                              alpha:
+                                                  theme.brightness ==
+                                                      Brightness.dark
+                                                  ? 0.24
+                                                  : 0.2,
+                                            ),
+                                            Colors.black.withValues(
+                                              alpha:
+                                                  theme.brightness ==
+                                                      Brightness.dark
+                                                  ? 0.13
+                                                  : 0.1,
+                                            ),
+                                            Colors.black.withValues(
+                                              alpha:
+                                                  theme.brightness ==
+                                                      Brightness.dark
+                                                  ? 0.05
+                                                  : 0.035,
+                                            ),
+                                            Colors.black.withValues(alpha: 0),
+                                          ],
+                                          stops: const [0, 0.42, 0.76, 1],
+                                        ),
                                       ),
-                                      Colors.black.withValues(
-                                        alpha:
-                                            theme.brightness == Brightness.dark
-                                            ? 0.18
-                                            : 0.12,
-                                      ),
-                                      Colors.black.withValues(alpha: 0),
-                                    ],
-                                    stops: const [0, 0.46, 1],
-                                  ),
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: Colors.black.withValues(
-                                        alpha:
-                                            theme.brightness == Brightness.dark
-                                            ? 0.22
-                                            : 0.18,
-                                      ),
-                                      blurRadius: mascotSize * 0.16,
-                                      spreadRadius: mascotSize * 0.012,
-                                      offset: Offset(0, mascotSize * 0.024),
                                     ),
-                                    BoxShadow(
-                                      color: Colors.black.withValues(
-                                        alpha:
-                                            theme.brightness == Brightness.dark
-                                            ? 0.12
-                                            : 0.09,
+                                    Align(
+                                      alignment: Alignment.center,
+                                      child: FractionallySizedBox(
+                                        widthFactor: 0.6,
+                                        heightFactor: 0.56,
+                                        child: DecoratedBox(
+                                          decoration: BoxDecoration(
+                                            borderRadius:
+                                                BorderRadius.circular(999),
+                                            gradient: RadialGradient(
+                                              center: Alignment.center,
+                                              radius: 1.04,
+                                              colors: [
+                                                Colors.black.withValues(
+                                                  alpha:
+                                                      theme.brightness ==
+                                                          Brightness.dark
+                                                      ? 0.3
+                                                      : 0.26,
+                                                ),
+                                                Colors.black.withValues(
+                                                  alpha:
+                                                      theme.brightness ==
+                                                          Brightness.dark
+                                                      ? 0.1
+                                                      : 0.08,
+                                                ),
+                                                Colors.black.withValues(
+                                                  alpha: 0,
+                                                ),
+                                              ],
+                                              stops: const [0, 0.58, 1],
+                                            ),
+                                          ),
+                                        ),
                                       ),
-                                      blurRadius: mascotSize * 0.24,
-                                      spreadRadius: mascotSize * 0.018,
-                                      offset: Offset(0, mascotSize * 0.055),
                                     ),
                                   ],
                                 ),
@@ -1334,10 +1366,12 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                         Positioned.fill(
                           child: Image.asset(
                             _currentDashboardMascotAsset,
-                            key: ValueKey<String>(
-                              'home-protection-mascot-$_currentDashboardMascotAsset',
+                            key: const ValueKey<String>(
+                              'home-protection-mascot-frame',
                             ),
                             fit: BoxFit.contain,
+                            alignment: Alignment.bottomCenter,
+                            gaplessPlayback: true,
                             filterQuality: FilterQuality.medium,
                           ),
                         ),

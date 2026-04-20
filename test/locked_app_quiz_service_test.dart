@@ -254,14 +254,16 @@ void main() {
     test(
       'single-source configs keep stored multi-source mode but still fall back to single-source behavior',
       () {
-        final singleSourceConfig = LockedAppQuizConfig.fromMap(<String, dynamic>{
-          'requiredCorrectAnswers': 1,
-          'relockIntervalMinutes': 5,
-          'quizTypes': const <String>['true_false'],
-          'sourceFiles': const <String>['Lesson A'],
-          'sourceMode': 'randomized',
-          'questionCountByType': <String, int>{'true_false': 1},
-        });
+        final singleSourceConfig = LockedAppQuizConfig.fromMap(
+          <String, dynamic>{
+            'requiredCorrectAnswers': 1,
+            'relockIntervalMinutes': 5,
+            'quizTypes': const <String>['true_false'],
+            'sourceFiles': const <String>['Lesson A'],
+            'sourceMode': 'randomized',
+            'questionCountByType': <String, int>{'true_false': 1},
+          },
+        );
 
         expect(
           singleSourceConfig.sourceMode,
@@ -312,9 +314,7 @@ void main() {
 
         expect(
           LockedAppQuizService.configuredPoolIdentity(inOrderConfig),
-          isNot(
-            LockedAppQuizService.configuredPoolIdentity(randomizedConfig),
-          ),
+          isNot(LockedAppQuizService.configuredPoolIdentity(randomizedConfig)),
         );
         expect(
           LockedAppQuizService.configuredPoolIdentity(inOrderConfig),
@@ -380,7 +380,12 @@ void main() {
             'lesson-b',
           ]),
         );
-        expect(result.questions.map((question) => question.id), <int>[10, 11, 1, 2]);
+        expect(result.questions.map((question) => question.id), <int>[
+          10,
+          11,
+          1,
+          2,
+        ]);
       },
     );
 
@@ -429,11 +434,7 @@ void main() {
           requiredCorrectAnswers: 1,
           relockIntervalMinutes: 5,
           quizTypeIds: const <String>['true_false'],
-          sourceFileNames: const <String>[
-            'lesson-a',
-            'lesson-b',
-            'lesson-c',
-          ],
+          sourceFileNames: const <String>['lesson-a', 'lesson-b', 'lesson-c'],
           questionCountByType: const <QuizType, int>{QuizType.trueFalse: 6},
           sourceMode: LockedAppQuizSourceMode.roundRobinPerQuestion,
         );
@@ -520,12 +521,14 @@ void main() {
         );
         expect(
           result.questions.map((question) => question.sourceFile).toList(),
-          isNot(equals(const <String?>[
-            'lesson-a',
-            'lesson-a',
-            'lesson-b',
-            'lesson-b',
-          ])),
+          isNot(
+            equals(const <String?>[
+              'lesson-a',
+              'lesson-a',
+              'lesson-b',
+              'lesson-b',
+            ]),
+          ),
         );
         expect(
           result.questions.map((question) => question.id).toList(),
@@ -601,9 +604,31 @@ void main() {
     test(
       'pool snapshot and new-item request metadata persist across reload',
       () async {
+        final baseConfig = LockedAppQuizConfig(
+          requiredCorrectAnswers: 2,
+          relockIntervalMinutes: 5,
+          quizTypeIds: const <String>['true_false'],
+          sourceFileNames: const <String>['lesson-a'],
+          questionCountByType: const <QuizType, int>{QuizType.trueFalse: 2},
+        );
         final snapshot = LockedAppQuizProgress.empty
+            .withActiveQuizSelection(
+              questionCountByType: const <QuizType, int>{
+                QuizType.identification: 4,
+              },
+              baseConfigIdentity: LockedAppQuizService.configuredPoolIdentity(
+                baseConfig,
+              ),
+              activatedQuizTypes: const <QuizType>{
+                QuizType.trueFalse,
+                QuizType.identification,
+              },
+            )
             .withCurrentPool(
               questionKeys: const <String>{'id:11', 'id:12'},
+              questionKeysByType: const <QuizType, Set<String>>{
+                QuizType.trueFalse: <String>{'id:11', 'id:12'},
+              },
               poolIdentity: 'lesson-a|true_false:2',
             )
             .withPoolSnapshot(
@@ -623,7 +648,21 @@ void main() {
           loaded.currentPoolQuestionKeys,
           containsAll(const <String>['id:11', 'id:12']),
         );
+        expect(
+          loaded.poolQuestionKeysByType[QuizType.trueFalse],
+          containsAll(const <String>['id:11', 'id:12']),
+        );
         expect(loaded.currentPoolIdentity, 'lesson-a|true_false:2');
+        expect(loaded.activeQuestionCountByType, const <QuizType, int>{
+          QuizType.identification: 4,
+        });
+        expect(
+          loaded.activatedQuizTypes,
+          containsAll(const <QuizType>[
+            QuizType.trueFalse,
+            QuizType.identification,
+          ]),
+        );
         expect(loaded.currentPoolExhausted, isFalse);
         expect(loaded.requestedNewQuizItems, isFalse);
         expect(loaded.newQuizItemsRequestCount, 0);
@@ -638,6 +677,16 @@ void main() {
         expect(marked.newQuizItemsRequestCount, 1);
         expect(marked.currentPoolQuestionKeys, isEmpty);
         expect(marked.currentPoolIdentity, isEmpty);
+        expect(marked.activeQuestionCountByType, const <QuizType, int>{
+          QuizType.identification: 4,
+        });
+        expect(
+          marked.activatedQuizTypes,
+          containsAll(const <QuizType>[
+            QuizType.trueFalse,
+            QuizType.identification,
+          ]),
+        );
 
         final reloadedAfterRequest = await LockedAppQuizService.loadProgress(
           'app.snapshot',
@@ -646,6 +695,13 @@ void main() {
         expect(reloadedAfterRequest.newQuizItemsRequestCount, 1);
         expect(reloadedAfterRequest.currentPoolQuestionKeys, isEmpty);
         expect(reloadedAfterRequest.currentPoolIdentity, isEmpty);
+        expect(
+          LockedAppQuizService.resolveEffectiveConfig(
+            baseConfig: baseConfig,
+            progress: reloadedAfterRequest,
+          ).questionCountByType,
+          const <QuizType, int>{QuizType.identification: 4},
+        );
 
         final incremented =
             await LockedAppQuizService.markNewQuizItemsRequested(
@@ -655,6 +711,228 @@ void main() {
         expect(incremented.newQuizItemsRequestCount, 2);
         expect(incremented.currentPoolQuestionKeys, isEmpty);
         expect(incremented.currentPoolIdentity, isEmpty);
+      },
+    );
+
+    test(
+      'resolveEffectiveConfig ignores stale continuation state after base config changes',
+      () {
+        final originalBaseConfig = LockedAppQuizConfig(
+          requiredCorrectAnswers: 2,
+          relockIntervalMinutes: 5,
+          quizTypeIds: const <String>['true_false'],
+          sourceFileNames: const <String>['lesson-a'],
+          questionCountByType: const <QuizType, int>{QuizType.trueFalse: 2},
+        );
+        final changedBaseConfig = LockedAppQuizConfig(
+          requiredCorrectAnswers: 2,
+          relockIntervalMinutes: 5,
+          quizTypeIds: const <String>['evaluation'],
+          sourceFileNames: const <String>['lesson-a'],
+          questionCountByType: const <QuizType, int>{QuizType.evaluation: 3},
+        );
+        final persistedProgress = LockedAppQuizProgress.empty
+            .withActiveQuizSelection(
+              questionCountByType: const <QuizType, int>{
+                QuizType.identification: 4,
+              },
+              baseConfigIdentity: LockedAppQuizService.configuredPoolIdentity(
+                originalBaseConfig,
+              ),
+              activatedQuizTypes: const <QuizType>{
+                QuizType.trueFalse,
+                QuizType.identification,
+              },
+            );
+
+        final resolvedConfig = LockedAppQuizService.resolveEffectiveConfig(
+          baseConfig: changedBaseConfig,
+          progress: persistedProgress,
+        );
+        final resolvedActivatedTypes =
+            LockedAppQuizService.resolveActivatedQuizTypes(
+              baseConfig: changedBaseConfig,
+              progress: persistedProgress,
+            );
+
+        expect(
+          resolvedConfig.questionCountByType,
+          changedBaseConfig.questionCountByType,
+        );
+        expect(resolvedActivatedTypes, changedBaseConfig.quizTypes);
+      },
+    );
+
+    test(
+      'recordAnswer keeps pool snapshot scoped to the current configured pool',
+      () {
+        final staleTrueFalseA = buildQuestion(
+          id: 31,
+          type: QuizType.trueFalse,
+          sourceFile: 'lesson-a',
+        );
+        final staleTrueFalseB = buildQuestion(
+          id: 32,
+          type: QuizType.trueFalse,
+          sourceFile: 'lesson-a',
+        );
+        final multipleChoiceOne = buildQuestion(
+          id: 41,
+          type: QuizType.multipleChoice,
+          sourceFile: 'lesson-a',
+        );
+        final multipleChoiceTwo = buildQuestion(
+          id: 42,
+          type: QuizType.multipleChoice,
+          sourceFile: 'lesson-a',
+        );
+        final multipleChoiceThree = buildQuestion(
+          id: 43,
+          type: QuizType.multipleChoice,
+          sourceFile: 'lesson-a',
+        );
+        final multipleChoiceFour = buildQuestion(
+          id: 44,
+          type: QuizType.multipleChoice,
+          sourceFile: 'lesson-a',
+        );
+
+        final progress = LockedAppQuizProgress(
+          attemptedQuestionKeys: <String>{
+            LockedAppQuizService.questionKey(staleTrueFalseA),
+            LockedAppQuizService.questionKey(staleTrueFalseB),
+          },
+          masteredQuestionKeys: <String>{
+            LockedAppQuizService.questionKey(staleTrueFalseA),
+            LockedAppQuizService.questionKey(staleTrueFalseB),
+          },
+          overallScore: LockedAppQuizScoreSummary.empty,
+          sourceFileScores: const <String, LockedAppQuizScoreSummary>{},
+          currentPoolQuestionKeys: <String>{
+            LockedAppQuizService.questionKey(multipleChoiceOne),
+            LockedAppQuizService.questionKey(multipleChoiceTwo),
+            LockedAppQuizService.questionKey(multipleChoiceThree),
+            LockedAppQuizService.questionKey(multipleChoiceFour),
+          },
+          currentPoolIdentity: 'lesson-a|multiple_choice:4',
+          answeredCountSnapshot: 0,
+          totalPoolCountSnapshot: 4,
+          remainingPoolCountSnapshot: 4,
+          currentPoolExhausted: false,
+        );
+
+        final afterFirstCorrect = progress.recordAnswer(
+          question: multipleChoiceOne,
+          isCorrect: true,
+        );
+        expect(afterFirstCorrect.answeredCountSnapshot, 1);
+        expect(afterFirstCorrect.remainingPoolCountSnapshot, 3);
+        expect(afterFirstCorrect.currentPoolExhausted, isFalse);
+
+        final afterSecondCorrect = afterFirstCorrect.recordAnswer(
+          question: multipleChoiceTwo,
+          isCorrect: true,
+        );
+        expect(afterSecondCorrect.answeredCountSnapshot, 2);
+        expect(afterSecondCorrect.remainingPoolCountSnapshot, 2);
+        expect(afterSecondCorrect.currentPoolExhausted, isFalse);
+      },
+    );
+
+    test(
+      'selectQuestions preserves persisted pool membership for each quiz type when the active config changes',
+      () {
+        final trueFalseOne = buildQuestion(
+          id: 51,
+          type: QuizType.trueFalse,
+          sourceFile: 'lesson-a',
+        );
+        final trueFalseTwo = buildQuestion(
+          id: 52,
+          type: QuizType.trueFalse,
+          sourceFile: 'lesson-a',
+        );
+        final multipleChoiceOne = buildQuestion(
+          id: 61,
+          type: QuizType.multipleChoice,
+          sourceFile: 'lesson-a',
+        );
+        final multipleChoiceTwo = buildQuestion(
+          id: 62,
+          type: QuizType.multipleChoice,
+          sourceFile: 'lesson-a',
+        );
+        final multipleChoiceThree = buildQuestion(
+          id: 63,
+          type: QuizType.multipleChoice,
+          sourceFile: 'lesson-a',
+        );
+        final multipleChoiceFour = buildQuestion(
+          id: 64,
+          type: QuizType.multipleChoice,
+          sourceFile: 'lesson-a',
+        );
+        final multipleChoiceFive = buildQuestion(
+          id: 65,
+          type: QuizType.multipleChoice,
+          sourceFile: 'lesson-a',
+        );
+        final multipleChoiceSix = buildQuestion(
+          id: 66,
+          type: QuizType.multipleChoice,
+          sourceFile: 'lesson-a',
+        );
+
+        final config = LockedAppQuizConfig(
+          requiredCorrectAnswers: 2,
+          relockIntervalMinutes: 5,
+          quizTypeIds: const <String>['true_false', 'multiple_choice'],
+          sourceFileNames: const <String>['lesson-a'],
+          questionCountByType: const <QuizType, int>{
+            QuizType.trueFalse: 2,
+            QuizType.multipleChoice: 4,
+          },
+        );
+
+        final persistedMultipleChoicePool = <String>{
+          LockedAppQuizService.questionKey(multipleChoiceThree),
+          LockedAppQuizService.questionKey(multipleChoiceFour),
+          LockedAppQuizService.questionKey(multipleChoiceFive),
+          LockedAppQuizService.questionKey(multipleChoiceSix),
+        };
+
+        final result = LockedAppQuizService.selectQuestions(
+          questions: <QuestionModel>[
+            trueFalseOne,
+            trueFalseTwo,
+            multipleChoiceOne,
+            multipleChoiceTwo,
+            multipleChoiceThree,
+            multipleChoiceFour,
+            multipleChoiceFive,
+            multipleChoiceSix,
+          ],
+          config: config,
+          shuffleQuestions: false,
+          currentPoolQuestionKeysByType: <QuizType, Set<String>>{
+            QuizType.multipleChoice: persistedMultipleChoicePool,
+          },
+        );
+
+        expect(
+          result.poolQuestionKeysByType[QuizType.multipleChoice],
+          persistedMultipleChoicePool,
+        );
+        expect(
+          result.questions
+              .where(
+                (question) =>
+                    inferQuizType(question) == QuizType.multipleChoice,
+              )
+              .map(LockedAppQuizService.questionKey)
+              .toSet(),
+          persistedMultipleChoicePool,
+        );
       },
     );
 
@@ -825,9 +1103,9 @@ void main() {
           isCorrect: false,
         );
 
-        await LockedAppQuizService.resetProgressForPackages(
-          const <String>{'app.a'},
-        );
+        await LockedAppQuizService.resetProgressForPackages(const <String>{
+          'app.a',
+        });
 
         final appAProgress = await LockedAppQuizService.loadProgress('app.a');
         final appBProgress = await LockedAppQuizService.loadProgress('app.b');

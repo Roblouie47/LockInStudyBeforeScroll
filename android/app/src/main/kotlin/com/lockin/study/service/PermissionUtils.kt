@@ -30,6 +30,29 @@ object PermissionUtils {
         return missingRequiredPermissions(context).isEmpty()
     }
 
+    fun permissionStatusFields(context: Context): Map<String, Any?> {
+        val status = permissionStatus(context)
+        val missing = status
+            .filterValues { granted -> !granted }
+            .keys
+            .filter { key -> key in criticalPermissionKeys }
+
+        return buildMap<String, Any?> {
+            status.forEach { (key, granted) ->
+                put("permission_$key", granted)
+            }
+            put("permissions_healthy", missing.isEmpty())
+            put(
+                "missing_permissions",
+                if (missing.isEmpty()) {
+                    "none"
+                } else {
+                    missing.joinToString(",")
+                },
+            )
+        }
+    }
+
     fun hasUsageStatsPermission(context: Context): Boolean {
         val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
         val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

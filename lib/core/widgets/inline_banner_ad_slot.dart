@@ -6,6 +6,7 @@ import 'package:google_mobile_ads/google_mobile_ads.dart';
 
 import '../services/banner_ad_service.dart';
 import '../services/billing_service.dart';
+import '../services/operational_event_service.dart';
 
 bool _isWidgetTestEnvironment() {
   final bindingName = WidgetsBinding.instance.runtimeType.toString();
@@ -138,11 +139,23 @@ class _InlineBannerAdSlotState extends State<InlineBannerAdSlot>
   }
 
   void _handleBillingSnapshotChanged() {
-    final adFreeActive = BillingService.currentSnapshot?.adFreeActive ?? false;
+    final adFreeActive = BillingService.adFreeEntitlementActive;
     if (_lastKnownAdFreeActive == adFreeActive) {
       return;
     }
     _lastKnownAdFreeActive = adFreeActive;
+
+    unawaited(
+      OperationalEventService.logEvent(
+        'ad_enforcement_banner_transition',
+        fields: {
+          'placement': widget.placement.name,
+          'ad_free_active': adFreeActive,
+          'is_loading': _isLoading,
+          'has_banner': _bannerAd != null,
+        },
+      ),
+    );
 
     if (!mounted) {
       return;
@@ -151,6 +164,12 @@ class _InlineBannerAdSlotState extends State<InlineBannerAdSlot>
     if (adFreeActive) {
       _loadTicket += 1;
       _disposeAd(reason: 'entitlement_activated');
+      unawaited(
+        OperationalEventService.logEvent(
+          'ad_enforcement_banner_suppressed',
+          fields: {'placement': widget.placement.name},
+        ),
+      );
       setState(() {
         _eligibilityResolved = true;
         _shouldShow = false;
@@ -161,6 +180,12 @@ class _InlineBannerAdSlotState extends State<InlineBannerAdSlot>
     }
 
     unawaited(_refreshEligibility());
+    unawaited(
+      OperationalEventService.logEvent(
+        'ad_enforcement_banner_unsuppressed_refresh_requested',
+        fields: {'placement': widget.placement.name},
+      ),
+    );
   }
 
   Future<void> _refreshEligibility() async {

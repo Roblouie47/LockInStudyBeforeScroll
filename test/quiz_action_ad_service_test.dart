@@ -164,6 +164,37 @@ void main() {
   });
 
   testWidgets(
+    'store-owned entitlement bypasses rewarded ad gate even without verified flag',
+    (tester) async {
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        'billing_status': 'active',
+        'billing_store_owned_purchase': true,
+      });
+      BillingService.debugSetSecurityPostureOverride(({
+        required bool forceRefresh,
+      }) async {
+        return <String, dynamic>{
+          'storeInstallerTrusted': true,
+          'signingCertTrusted': true,
+        };
+      });
+      BillingService.debugSetStoredProofOverride(() async => null);
+      QuizActionAdService.debugSetOnlineOverride(() async => false);
+      QuizActionAdService.debugSetEntitlementAccessOverride(null);
+      final rootContext = await pumpRootContext(tester);
+
+      final result = await QuizActionAdService.requireAccess(
+        rootContext,
+        action: QuizAdAction.generateQuiz,
+      ).timeout(const Duration(seconds: 8));
+
+      expect(result.granted, isTrue);
+      expect(result.usedFallback, isFalse);
+      expect(result.message, contains('Remove Ads is active'));
+    },
+  );
+
+  testWidgets(
     'premium quiz gate uses the cached verified entitlement source without extra live revalidation',
     (tester) async {
       bool? requestedForceRefresh;

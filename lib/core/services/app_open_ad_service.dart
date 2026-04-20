@@ -74,7 +74,7 @@ class AppOpenAdService {
         forceRefresh: forceRefresh,
       );
     } catch (_) {
-      return false;
+      return BillingService.adFreeEntitlementActive;
     }
   }
 
@@ -152,23 +152,52 @@ class AppOpenAdService {
   }
 
   static void _handleBillingSnapshotChanged() {
-    final active = BillingService.currentSnapshot?.adFreeActive ?? false;
+    final active = BillingService.adFreeEntitlementActive;
     if (_adsSuppressedByEntitlement == active) {
       if (active) {
         _cancelScheduledRetry();
         _disposeCachedAd();
+        unawaited(
+          OperationalEventService.logEvent(
+            'ad_enforcement_app_open_steady_active',
+            fields: {
+              'showing_ad': _showingAd,
+              'has_cached_ad': _appOpenAd != null,
+            },
+          ),
+        );
       }
       return;
     }
 
     _adsSuppressedByEntitlement = active;
+    unawaited(
+      OperationalEventService.logEvent(
+        'ad_enforcement_app_open_transition',
+        fields: {
+          'ad_free_active': active,
+          'showing_ad': _showingAd,
+          'has_cached_ad': _appOpenAd != null,
+        },
+      ),
+    );
     if (active) {
       _cancelScheduledRetry();
       _disposeCachedAd();
+      unawaited(
+        OperationalEventService.logEvent(
+          'ad_enforcement_app_open_suppressed',
+        ),
+      );
       return;
     }
     if (!_showingAd) {
       unawaited(_primeAdIfNeeded());
+      unawaited(
+        OperationalEventService.logEvent(
+          'ad_enforcement_app_open_unsuppressed_prime_requested',
+        ),
+      );
     }
   }
 

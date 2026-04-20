@@ -17,7 +17,7 @@ void main() {
   });
 
   testWidgets(
-    'post-extraction helper dialog shows clear guidance and copies prompt with text',
+    'post-extraction helper dialog confirms before continuing and keeps copy actions unchanged',
     (tester) async {
       tester.view.physicalSize = const Size(380, 820);
       tester.view.devicePixelRatio = 1.0;
@@ -38,7 +38,16 @@ void main() {
                         context: context,
                         builder: (dialogContext) {
                           return PostExtractionHelperDialog(
-                            onContinue: () => Navigator.of(dialogContext).pop(),
+                            onContinue: () {
+                              showPostExtractionContinueConfirmationDialog(
+                                dialogContext,
+                              ).then((shouldContinue) {
+                                if (!shouldContinue) {
+                                  return;
+                                }
+                                Navigator.of(dialogContext).pop();
+                              });
+                            },
                             onCopyPromptOnly: () {
                               copiedText = postExtractionHelperPrompt;
                             },
@@ -81,8 +90,57 @@ void main() {
 
       expect(copiedText, buildPostExtractionCopyAllText(extractedText));
 
+      await tester.tap(
+        find.widgetWithText(OutlinedButton, 'Copy Prompt Only'),
+      );
+      await tester.pump();
+
+      expect(copiedText, postExtractionHelperPrompt);
+      expect(
+        find.text(
+          'Your quiz will be more reliable and accurate if you follow the instructions for improving the extracted text by using the prompt in any AI app. Do you still want to continue?',
+        ),
+        findsNothing,
+      );
+
       await tester.tap(find.widgetWithText(OutlinedButton, 'Continue'));
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+
+      expect(find.text('Improve extracted text'), findsOneWidget);
+      expect(
+        find.text(
+          'Your quiz will be more reliable and accurate if you follow the instructions for improving the extracted text by using the prompt in any AI app. Do you still want to continue?',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.widgetWithText(TextButton, 'Cancel'),
+        findsOneWidget,
+      );
+      expect(
+        find.widgetWithText(FilledButton, 'Continue Anyway'),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+
+      expect(find.text('Improve extracted text'), findsOneWidget);
+      expect(
+        find.text(
+          'Your quiz will be more reliable and accurate if you follow the instructions for improving the extracted text by using the prompt in any AI app. Do you still want to continue?',
+        ),
+        findsNothing,
+      );
+
+      await tester.tap(find.widgetWithText(OutlinedButton, 'Continue'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.tap(find.widgetWithText(FilledButton, 'Continue Anyway'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
       await tester.pump(const Duration(milliseconds: 250));
 
       expect(find.text('Improve extracted text'), findsNothing);
