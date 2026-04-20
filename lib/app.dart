@@ -876,7 +876,8 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
             ),
         ],
       ),
-      bottomNavigationBar: keyboardVisible || showStartupOverlay || showDisplayNameGate
+      bottomNavigationBar:
+          keyboardVisible || showStartupOverlay || showDisplayNameGate
           ? null
           : DecoratedBox(
               decoration: BoxDecoration(color: navBackgroundColor),

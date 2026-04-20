@@ -241,6 +241,14 @@ test('profile exposes nullable display name and allows one-time setup with valid
     assert.equal(saved.body.ok, true);
     assert.equal(saved.body.displayName, 'Alex-01!');
 
+    const unchanged = await setDisplayName(
+      harness.app,
+      user.sessionToken,
+      'Renamed Later',
+      200,
+    );
+    assert.equal(unchanged.body.displayName, 'Alex-01!');
+
     const after = await getMe(harness.app, user.sessionToken);
     assert.equal(after.displayName, 'Alex-01!');
   } finally {

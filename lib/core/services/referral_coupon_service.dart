@@ -135,11 +135,7 @@ class ReferralLeaderboardSnapshot {
 
 @immutable
 class DisplayNameSetResult {
-  const DisplayNameSetResult({
-    required this.ok,
-    this.displayName,
-    this.error,
-  });
+  const DisplayNameSetResult({required this.ok, this.displayName, this.error});
 
   final bool ok;
   final String? displayName;
@@ -216,7 +212,7 @@ class ReferralCouponSnapshot {
       googleSub: identical(googleSub, _noValue)
           ? this.googleSub
           : googleSub as String?,
-        displayName: identical(displayName, _noValue)
+      displayName: identical(displayName, _noValue)
           ? this.displayName
           : displayName as String?,
       referralCode: identical(referralCode, _noValue)
@@ -307,10 +303,7 @@ class CouponCreationCompletionResult {
 
 @immutable
 class ReferralRedeemResult {
-  const ReferralRedeemResult({
-    required this.status,
-    this.reason,
-  });
+  const ReferralRedeemResult({required this.status, this.reason});
 
   final String status;
   final String? reason;
@@ -360,10 +353,10 @@ class ReferralCouponService {
   final Map<String, Future<CouponConsumeResult>> _consumeInFlightByPurpose =
       <String, Future<CouponConsumeResult>>{};
   final Map<String, Future<CouponCreationRefundResult>>
-      _refundInFlightBySessionPurpose =
+  _refundInFlightBySessionPurpose =
       <String, Future<CouponCreationRefundResult>>{};
   final Map<String, Future<CouponCreationCompletionResult>>
-      _completeInFlightBySessionPurpose =
+  _completeInFlightBySessionPurpose =
       <String, Future<CouponCreationCompletionResult>>{};
   final Map<String, String> _secureMemoryFallback = <String, String>{};
   final Random _secureRandom = Random.secure();
@@ -395,7 +388,7 @@ class ReferralCouponService {
   _debugCompletionOverride;
 
   Future<DisplayNameSetResult> Function(String displayName)?
-      _debugDisplayNameSetOverride;
+  _debugDisplayNameSetOverride;
 
   Future<ReferralLeaderboardSnapshot> Function({
     required ReferralLeaderboardPeriod period,
@@ -426,10 +419,7 @@ class ReferralCouponService {
   Future<void> initializeOnStartup({bool forceRefresh = false}) {
     if (!_isServiceEnabled) {
       _setSnapshot(
-        currentSnapshot.copyWith(
-          authenticated: false,
-          lastError: null,
-        ),
+        currentSnapshot.copyWith(authenticated: false, lastError: null),
       );
       return Future<void>.value();
     }
@@ -451,12 +441,7 @@ class ReferralCouponService {
   }
 
   Future<void> _initializeOnStartupInternal() async {
-    _setSnapshot(
-      currentSnapshot.copyWith(
-        initializing: true,
-        lastError: null,
-      ),
-    );
+    _setSnapshot(currentSnapshot.copyWith(initializing: true, lastError: null));
 
     try {
       final pendingCode = await _readPendingReferralCode();
@@ -528,7 +513,8 @@ class ReferralCouponService {
         currentSnapshot.copyWith(
           initializing: false,
           authenticated: false,
-          lastError: 'Referral service startup failed. You can retry from Share.',
+          lastError:
+              'Referral service startup failed. You can retry from Share.',
         ),
       );
     } finally {
@@ -541,12 +527,7 @@ class ReferralCouponService {
       return false;
     }
 
-    _setSnapshot(
-      currentSnapshot.copyWith(
-        initializing: true,
-        lastError: null,
-      ),
-    );
+    _setSnapshot(currentSnapshot.copyWith(initializing: true, lastError: null));
 
     try {
       final account = await _signInInteractive();
@@ -561,8 +542,7 @@ class ReferralCouponService {
           currentSnapshot.copyWith(
             initializing: false,
             authenticated: false,
-            lastError:
-                'Google sign-in succeeded but no ID token was returned.',
+            lastError: 'Google sign-in succeeded but no ID token was returned.',
           ),
         );
         return false;
@@ -678,9 +658,7 @@ class ReferralCouponService {
         method: 'POST',
         endpointPath: '/me/display-name',
         sessionToken: sessionToken,
-        body: {
-          'displayName': normalized,
-        },
+        body: {'displayName': normalized},
       );
 
       final saved = (response['displayName'] as String?)?.trim();
@@ -755,8 +733,8 @@ class ReferralCouponService {
     final parsedPeriod = referralLeaderboardPeriodFromApiValue(
       '${response['period'] ?? period.apiValue}',
     );
-    final updatedAt = DateTime.tryParse('${response['updatedAt'] ?? ''}') ??
-        DateTime.now();
+    final updatedAt =
+        DateTime.tryParse('${response['updatedAt'] ?? ''}') ?? DateTime.now();
 
     final rawTop = (response['top'] as List?) ?? const <dynamic>[];
     final top = rawTop
@@ -924,12 +902,16 @@ class ReferralCouponService {
     final sessionToken = await _readSecure(_secureSessionTokenKey);
     if (sessionToken == null || sessionToken.isEmpty) {
       _setSnapshot(currentSnapshot.copyWith(pendingReferralCode: pendingCode));
-      return const ReferralRedeemResult(status: 'deferred', reason: 'missing_session');
+      return const ReferralRedeemResult(
+        status: 'deferred',
+        reason: 'missing_session',
+      );
     }
 
     final prefs = await SharedPreferences.getInstance();
     final requestId =
-        prefs.getString(_pendingReferralRequestIdKey)?.trim() ?? _newRequestId();
+        prefs.getString(_pendingReferralRequestIdKey)?.trim() ??
+        _newRequestId();
     await prefs.setString(_pendingReferralRequestIdKey, requestId);
 
     try {
@@ -937,10 +919,7 @@ class ReferralCouponService {
         method: 'POST',
         endpointPath: '/referrals/redeem',
         sessionToken: sessionToken,
-        body: {
-          'referralCode': pendingCode,
-          'requestId': requestId,
-        },
+        body: {'referralCode': pendingCode, 'requestId': requestId},
       );
 
       final status = (response['status'] as String?)?.trim() ?? 'rejected';
@@ -1070,16 +1049,15 @@ class ReferralCouponService {
           'purpose': purpose.apiValue,
           'creationSessionId': normalizedCreationSessionId,
           'requestId': requestId,
-          'metadata': {
-            'quizDraftId': normalizedDraftId,
-          },
+          'metadata': {'quizDraftId': normalizedDraftId},
         },
       );
 
       await _clearPendingConsumeState(prefs, purpose);
 
       final consumed = response['consumed'] == true;
-      final remainingBalance = (response['remainingBalance'] as num?)?.toInt() ??
+      final remainingBalance =
+          (response['remainingBalance'] as num?)?.toInt() ??
           currentSnapshot.couponBalance;
       final transactionId = (response['transactionId'] as String?)?.trim();
 
@@ -1375,7 +1353,8 @@ class ReferralCouponService {
           (response['status'] as String?)?.trim().toLowerCase() ??
           'not_eligible';
       final balance =
-          (response['balance'] as num?)?.toInt() ?? currentSnapshot.couponBalance;
+          (response['balance'] as num?)?.toInt() ??
+          currentSnapshot.couponBalance;
       final transactionId = (response['transactionId'] as String?)?.trim();
 
       if (refunded) {
@@ -1608,7 +1587,8 @@ class ReferralCouponService {
     String? requestId,
   }) async {
     final normalizedRequestId = requestId?.trim().toLowerCase();
-    if (normalizedRequestId != null && _uuidV4Pattern.hasMatch(normalizedRequestId)) {
+    if (normalizedRequestId != null &&
+        _uuidV4Pattern.hasMatch(normalizedRequestId)) {
       return normalizedRequestId;
     }
 
@@ -1630,9 +1610,9 @@ class ReferralCouponService {
     _PendingCreationCouponAction action,
   ) async {
     final prefs = await SharedPreferences.getInstance();
-    final actions = _readPendingCreationCouponActions(prefs).toList(
-      growable: true,
-    );
+    final actions = _readPendingCreationCouponActions(
+      prefs,
+    ).toList(growable: true);
     final index = actions.indexWhere(
       (entry) =>
           entry.type == action.type &&
@@ -1726,8 +1706,8 @@ class ReferralCouponService {
     );
 
     final displayName = (profileResponse['displayName'] as String?)?.trim();
-    final profileReferralCode =
-        (profileResponse['referralCode'] as String?)?.trim();
+    final profileReferralCode = (profileResponse['referralCode'] as String?)
+        ?.trim();
     final referralCode =
         (referralResponse['referralCode'] as String?)?.trim() ??
         profileReferralCode;
@@ -1738,7 +1718,8 @@ class ReferralCouponService {
     final invites = (stats['invites'] as num?)?.toInt() ?? 0;
     final successfulReferrals =
         (stats['successfulReferrals'] as num?)?.toInt() ?? 0;
-    final balance = (profileResponse['couponBalance'] as num?)?.toInt() ??
+    final balance =
+        (profileResponse['couponBalance'] as num?)?.toInt() ??
         currentSnapshot.couponBalance;
 
     _setSnapshot(
@@ -1762,9 +1743,7 @@ class ReferralCouponService {
       final response = await _requestJson(
         method: 'POST',
         endpointPath: '/auth/google-play',
-        body: {
-          'idToken': idToken,
-        },
+        body: {'idToken': idToken},
       );
 
       final sessionToken = (response['sessionToken'] as String?)?.trim();
@@ -1827,9 +1806,9 @@ class ReferralCouponService {
     try {
       late final http.Response response;
       if (method == 'GET') {
-        response = await client.get(uri, headers: headers).timeout(
-          const Duration(seconds: 12),
-        );
+        response = await client
+            .get(uri, headers: headers)
+            .timeout(const Duration(seconds: 12));
       } else if (method == 'POST') {
         response = await client
             .post(
@@ -1899,8 +1878,7 @@ class ReferralCouponService {
         : '/$endpointPath';
     return baseUri.replace(
       path: '$normalizedBasePath$normalizedEndpoint',
-      queryParameters:
-          queryParameters == null || queryParameters.isEmpty
+      queryParameters: queryParameters == null || queryParameters.isEmpty
           ? null
           : queryParameters,
     );
@@ -2004,8 +1982,9 @@ class ReferralCouponService {
       return null;
     }
     final draftId = _normalizeDraftId(prefs.getString(draftIdKey));
-    final creationSessionId =
-        _normalizeCreationSessionId(prefs.getString(creationSessionIdKey));
+    final creationSessionId = _normalizeCreationSessionId(
+      prefs.getString(creationSessionIdKey),
+    );
     return _PendingConsumeState(
       requestId: requestId,
       quizDraftId: draftId,
@@ -2073,9 +2052,7 @@ class ReferralCouponService {
     if (normalized == null || normalized.isEmpty) {
       return null;
     }
-    return normalized.length <= 128
-        ? normalized
-        : normalized.substring(0, 128);
+    return normalized.length <= 128 ? normalized : normalized.substring(0, 128);
   }
 
   String? _normalizeCreationSessionId(String? value) {
@@ -2100,7 +2077,10 @@ class ReferralCouponService {
     return normalized;
   }
 
-  String _normalizeLeaderboardDisplayName(Object? value, {required String fallback}) {
+  String _normalizeLeaderboardDisplayName(
+    Object? value, {
+    required String fallback,
+  }) {
     final normalized = '${value ?? ''}'.trim();
     return normalized.isEmpty ? fallback : normalized;
   }

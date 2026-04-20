@@ -903,6 +903,9 @@ export function createReferralCouponStore({
     if (!existing || !isActiveUser(existing)) {
       return null;
     }
+    if (normalizeDisplayName(existing.displayName)) {
+      return existing;
+    }
     const now = nowIso(clock);
     stmt.updateUserDisplayName.run(displayName, now, userId);
     return stmt.userById.get(userId) ?? null;

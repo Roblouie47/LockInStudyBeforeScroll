@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
 import '../../../../core/i18n/app_strings.dart';
@@ -18,7 +19,7 @@ import '../../../../core/services/onboarding_service.dart';
 import '../../../../core/services/operational_event_service.dart';
 import '../../../../core/services/quiz_action_ad_service.dart';
 import '../../../../core/services/referral_coupon_service.dart';
-import '../../../referral/presentation/referral_leaderboard_screen.dart';
+import '../../referral/presentation/referral_leaderboard_screen.dart';
 import '../../quiz/presentation/take_quiz_setup_screen.dart';
 import '../../trust/presentation/data_trust_center_screen.dart';
 
@@ -86,12 +87,12 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   int _dashboardMascotFrameDirection = 1;
   _DashboardMascotAnimationMode _dashboardMascotAnimationMode =
       _DashboardMascotAnimationMode.idleOff;
-    ReferralCouponSnapshot _referralSnapshot =
+  ReferralCouponSnapshot _referralSnapshot =
       ReferralCouponService.instance.currentSnapshot;
-    ReferralLeaderboardSnapshot? _referralLeaderboard;
-    bool _leaderboardLoading = false;
-    bool _leaderboardViewedLogged = false;
-    String? _leaderboardError;
+  ReferralLeaderboardSnapshot? _referralLeaderboard;
+  bool _leaderboardLoading = false;
+  bool _leaderboardViewedLogged = false;
+  String? _leaderboardError;
 
   static const Map<String, String> _permissionTitles = {
     'usageStats': 'Usage Access',
@@ -245,28 +246,44 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   }
 
   void _handleReferralSnapshotChanged() {
-    if (!mounted) {
-      return;
-    }
-
     final next = ReferralCouponService.instance.currentSnapshot;
     final shouldReload =
         (_referralSnapshot.authenticated != next.authenticated) ||
         (_referralSnapshot.successfulReferrals != next.successfulReferrals) ||
         (_referralSnapshot.displayName != next.displayName);
 
-    setState(() {
-      _referralSnapshot = next;
-      if (!next.authenticated) {
-        _referralLeaderboard = null;
-        _leaderboardError = null;
-        _leaderboardViewedLogged = false;
+    void applySnapshotUpdate() {
+      if (!mounted) {
+        return;
       }
-    });
 
-    if (shouldReload && next.authenticated) {
-      unawaited(_loadReferralLeaderboardPreview(force: true));
+      setState(() {
+        _referralSnapshot = next;
+        if (!next.authenticated) {
+          _referralLeaderboard = null;
+          _leaderboardError = null;
+          _leaderboardViewedLogged = false;
+        }
+      });
+
+      if (shouldReload && next.authenticated) {
+        unawaited(_loadReferralLeaderboardPreview(force: true));
+      }
     }
+
+    final phase = SchedulerBinding.instance.schedulerPhase;
+    final canSetStateNow =
+        phase == SchedulerPhase.idle ||
+        phase == SchedulerPhase.postFrameCallbacks;
+
+    if (canSetStateNow) {
+      applySnapshotUpdate();
+      return;
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      applySnapshotUpdate();
+    });
   }
 
   Future<void> _loadReferralLeaderboardPreview({required bool force}) async {
@@ -1318,7 +1335,8 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
           final bool compact = constraints.maxWidth < 340;
           final double mascotSize = compact ? 98 : 108;
           final double mascotShadowWidth = mascotSize * (compact ? 0.84 : 0.9);
-          final double mascotShadowHeight = mascotSize * (compact ? 0.17 : 0.18);
+          final double mascotShadowHeight =
+              mascotSize * (compact ? 0.17 : 0.18);
           final double buttonWidth = compact
               ? (constraints.maxWidth - mascotSize - 38).clamp(148.0, 190.0)
               : (constraints.maxWidth - mascotSize - 42).clamp(166.0, 204.0);
@@ -1419,7 +1437,9 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                                   children: [
                                     DecoratedBox(
                                       decoration: BoxDecoration(
-                                        borderRadius: BorderRadius.circular(999),
+                                        borderRadius: BorderRadius.circular(
+                                          999,
+                                        ),
                                         gradient: RadialGradient(
                                           center: Alignment.center,
                                           radius: 1.22,
@@ -1458,8 +1478,9 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                                         heightFactor: 0.56,
                                         child: DecoratedBox(
                                           decoration: BoxDecoration(
-                                            borderRadius:
-                                                BorderRadius.circular(999),
+                                            borderRadius: BorderRadius.circular(
+                                              999,
+                                            ),
                                             gradient: RadialGradient(
                                               center: Alignment.center,
                                               radius: 1.04,
@@ -1611,7 +1632,8 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
 
   Widget _buildLeaderboardPreviewCard(ThemeData theme) {
     final leaderboard = _referralLeaderboard;
-    final top = leaderboard?.top.take(3).toList(growable: false) ??
+    final top =
+        leaderboard?.top.take(3).toList(growable: false) ??
         const <ReferralLeaderboardEntry>[];
     final me = leaderboard?.me;
     final showLoading = _leaderboardLoading && leaderboard == null;
@@ -1641,7 +1663,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                         borderRadius: BorderRadius.circular(14),
                       ),
                       alignment: Alignment.center,
-                      child: const Semantics(
+                      child: Semantics(
                         label: 'Top Referrers icon',
                         child: Icon(
                           Icons.emoji_events_rounded,
@@ -1703,7 +1725,9 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                     style: theme.textTheme.bodyMedium,
                   )
                 else
-                  ...top.map((entry) => _buildLeaderboardPreviewRow(theme, entry)),
+                  ...top.map(
+                    (entry) => _buildLeaderboardPreviewRow(theme, entry),
+                  ),
                 if (me != null) ...[
                   const SizedBox(height: 10),
                   Container(
@@ -1779,7 +1803,9 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: theme.textTheme.bodyMedium?.copyWith(
-                fontWeight: entry.isCurrentUser ? FontWeight.w800 : FontWeight.w600,
+                fontWeight: entry.isCurrentUser
+                    ? FontWeight.w800
+                    : FontWeight.w600,
               ),
             ),
           ),
@@ -2611,14 +2637,16 @@ class _QuickActionCard extends StatelessWidget {
                       ),
                       alignment: Alignment.center,
                       child: Semantics(
-                        label: item.iconSemanticLabel ??
+                        label:
+                            item.iconSemanticLabel ??
                             item.semanticsLabel ??
                             item.title,
                         child: Icon(
                           item.icon,
                           color: item.accent,
                           size: 22,
-                          semanticLabel: item.iconSemanticLabel ??
+                          semanticLabel:
+                              item.iconSemanticLabel ??
                               item.semanticsLabel ??
                               item.title,
                         ),

@@ -15,49 +15,55 @@ void main() {
     ReferralCouponService.instance.debugResetForTesting();
   });
 
-  test('display name validation enforces rules and allows basic punctuation', () {
-    final service = ReferralCouponService.instance;
+  test(
+    'display name validation enforces rules and allows basic punctuation',
+    () {
+      final service = ReferralCouponService.instance;
 
-    expect(service.validateDisplayNameInput('ab'), isNotNull);
-    expect(service.validateDisplayNameInput(''), isNotNull);
-    expect(service.validateDisplayNameInput('Name<>'), isNotNull);
-    expect(service.validateDisplayNameInput('Valid Name-21!'), isNull);
-    expect(service.validateDisplayNameInput('A_B C'), isNull);
-  });
+      expect(service.validateDisplayNameInput('ab'), isNotNull);
+      expect(service.validateDisplayNameInput(''), isNotNull);
+      expect(service.validateDisplayNameInput('Name<>'), isNotNull);
+      expect(service.validateDisplayNameInput('Valid Name-21!'), isNull);
+      expect(service.validateDisplayNameInput('A_B C'), isNull);
+    },
+  );
 
-  test('snapshot gate requirement tracks authenticated users without display name', () {
-    const signedOut = ReferralCouponSnapshot(
-      initializing: false,
-      authenticated: false,
-      couponBalance: 0,
-      invites: 0,
-      successfulReferrals: 0,
-    );
-    expect(signedOut.requiresDisplayNameSetup, isFalse);
+  test(
+    'snapshot gate requirement tracks authenticated users without display name',
+    () {
+      const signedOut = ReferralCouponSnapshot(
+        initializing: false,
+        authenticated: false,
+        couponBalance: 0,
+        invites: 0,
+        successfulReferrals: 0,
+      );
+      expect(signedOut.requiresDisplayNameSetup, isFalse);
 
-    const missingName = ReferralCouponSnapshot(
-      initializing: false,
-      authenticated: true,
-      userId: 'u1',
-      googleSub: 'sub1',
-      couponBalance: 0,
-      invites: 0,
-      successfulReferrals: 0,
-    );
-    expect(missingName.requiresDisplayNameSetup, isTrue);
+      const missingName = ReferralCouponSnapshot(
+        initializing: false,
+        authenticated: true,
+        userId: 'u1',
+        googleSub: 'sub1',
+        couponBalance: 0,
+        invites: 0,
+        successfulReferrals: 0,
+      );
+      expect(missingName.requiresDisplayNameSetup, isTrue);
 
-    const withName = ReferralCouponSnapshot(
-      initializing: false,
-      authenticated: true,
-      userId: 'u1',
-      googleSub: 'sub1',
-      displayName: 'Alex',
-      couponBalance: 0,
-      invites: 0,
-      successfulReferrals: 0,
-    );
-    expect(withName.requiresDisplayNameSetup, isFalse);
-  });
+      const withName = ReferralCouponSnapshot(
+        initializing: false,
+        authenticated: true,
+        userId: 'u1',
+        googleSub: 'sub1',
+        displayName: 'Alex',
+        couponBalance: 0,
+        invites: 0,
+        successfulReferrals: 0,
+      );
+      expect(withName.requiresDisplayNameSetup, isFalse);
+    },
+  );
 
   testWidgets('display-name gate blocks progress until valid name is saved', (
     tester,

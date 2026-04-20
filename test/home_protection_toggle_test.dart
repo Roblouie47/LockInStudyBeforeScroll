@@ -1508,13 +1508,18 @@ void main() {
         find.text('Invite friends and climb the leaderboard.'),
         findsOneWidget,
       );
-      expect(find.bySemanticsLabel('Top Referrers icon'), findsOneWidget);
+      final leaderboardIcon = tester.widget<Icon>(
+        find.byIcon(Icons.emoji_events_rounded).first,
+      );
+      expect(leaderboardIcon.semanticLabel, 'Top Referrers icon');
       expect(find.text('Your rank: #3'), findsOneWidget);
       expect(find.text('Referrals: 5'), findsAtLeastNWidgets(1));
 
       final topReferrersTop = tester.getTopLeft(find.text('Top Referrers')).dy;
       final protectionBannerTop = tester
-          .getTopLeft(find.byKey(const ValueKey<String>('home-protection-hero')))
+          .getTopLeft(
+            find.byKey(const ValueKey<String>('home-protection-hero')),
+          )
           .dy;
       expect(topReferrersTop, lessThan(protectionBannerTop));
     },

@@ -7,7 +7,8 @@ class ReferralLeaderboardScreen extends StatefulWidget {
   const ReferralLeaderboardScreen({super.key});
 
   @override
-  State<ReferralLeaderboardScreen> createState() => _ReferralLeaderboardScreenState();
+  State<ReferralLeaderboardScreen> createState() =>
+      _ReferralLeaderboardScreenState();
 }
 
 class _ReferralLeaderboardScreenState extends State<ReferralLeaderboardScreen> {
@@ -46,10 +47,8 @@ class _ReferralLeaderboardScreenState extends State<ReferralLeaderboardScreen> {
     }
 
     try {
-      final next = await ReferralCouponService.instance.fetchReferralLeaderboard(
-        period: _period,
-        limit: 50,
-      );
+      final next = await ReferralCouponService.instance
+          .fetchReferralLeaderboard(period: _period, limit: 50);
       if (!mounted) {
         return;
       }
@@ -64,7 +63,8 @@ class _ReferralLeaderboardScreenState extends State<ReferralLeaderboardScreen> {
       }
       setState(() {
         _loading = false;
-        _error = 'Could not load leaderboard right now. Pull to refresh or tap retry.';
+        _error =
+            'Could not load leaderboard right now. Pull to refresh or tap retry.';
       });
     }
   }
@@ -252,9 +252,7 @@ class _ReferralLeaderboardScreenState extends State<ReferralLeaderboardScreen> {
           ),
         ),
         subtitle: Text('Referrals: ${entry.score}'),
-        trailing: entry.isCurrentUser
-            ? const Chip(label: Text('You'))
-            : null,
+        trailing: entry.isCurrentUser ? const Chip(label: Text('You')) : null,
       ),
     );
   }

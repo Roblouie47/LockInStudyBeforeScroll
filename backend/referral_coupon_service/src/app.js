@@ -379,15 +379,21 @@ export function createReferralCouponApp({
       return jsonError(res, 404, 'user_not_found', 'User not found.');
     }
 
+    const savedDisplayName = String(updated.displayName || '').trim();
+    const result = savedDisplayName === parsed.displayName
+      ? 'saved'
+      : 'already_set';
+
     logger.info?.('display_name_set', {
       userId: req.auth.user.id,
-      displayName: parsed.displayName,
+      displayName: savedDisplayName || parsed.displayName,
+      result,
       timestamp: nowIso(clock),
     });
 
     return res.status(200).json({
       ok: true,
-      displayName: updated.displayName ?? parsed.displayName,
+      displayName: savedDisplayName || parsed.displayName,
     });
   });
 
