@@ -10,7 +10,8 @@
     "support-service": "node scripts/support_issue_report_service_secure.js",
     "referral-service": "node backend/referral_coupon_service/src/server.js",
     "referral-service:test": "node --test backend/referral_coupon_service/tests/*.test.js",
-    "start": "node backend/referral_coupon_service/src/server.js"
+    "start":"node src/server.js",
+     "build": "echo \"No build step\""
   },
   "dependencies": {
     "better-sqlite3": "^11.8.1",
