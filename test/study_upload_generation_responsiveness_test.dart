@@ -8,9 +8,25 @@ import 'package:lockin_study_before_scroll/core/services/quiz_generation_mode_se
 import 'package:lockin_study_before_scroll/core/services/referral_coupon_service.dart';
 import 'package:lockin_study_before_scroll/features/upload/presentation/study_upload_screen.dart';
 
-const _generationOverlayKey = ValueKey<String>('create-quiz-generating-overlay');
+const _generationOverlayKey = ValueKey<String>(
+  'create-quiz-generating-overlay',
+);
 
 Future<void> _pumpUntilGenerationOverlayClears(WidgetTester tester) async {
+  var overlayAppeared = false;
+  for (var i = 0; i < 50; i++) {
+    await tester.pump(const Duration(milliseconds: 100));
+    if (find.byKey(_generationOverlayKey).evaluate().isNotEmpty) {
+      overlayAppeared = true;
+      break;
+    }
+  }
+
+  if (!overlayAppeared) {
+    await tester.pumpAndSettle();
+    return;
+  }
+
   for (var i = 0; i < 100; i++) {
     await tester.pump(const Duration(milliseconds: 100));
     if (find.byKey(_generationOverlayKey).evaluate().isEmpty) {
@@ -321,10 +337,11 @@ Noise disrupts message delivery.
       MaterialApp(
         home: Scaffold(
           body: StudyUploadScreen(
-            internetCheckOverride: () async => const QuizInternetConnectionStatus(
-              isOnline: true,
-              checkFailed: false,
-            ),
+            internetCheckOverride: () async =>
+                const QuizInternetConnectionStatus(
+                  isOnline: true,
+                  checkFailed: false,
+                ),
           ),
         ),
       ),
@@ -342,10 +359,7 @@ Noise disrupts message delivery.
     createButtons.first.onPressed!.call();
     await tester.pumpAndSettle();
 
-    expect(
-      consumedPurposes,
-      contains(CouponConsumePurpose.createQuizStep1),
-    );
+    expect(consumedPurposes, contains(CouponConsumePurpose.createQuizStep1));
     expect(adAttemptCount, 0);
 
     // Drain the ad-prime timeout timer started during environment refresh.
@@ -448,8 +462,8 @@ Noise disrupts message delivery.
       MaterialApp(
         home: Scaffold(
           body: StudyUploadScreen(
-            internetCheckOverride:
-                () async => const QuizInternetConnectionStatus(
+            internetCheckOverride: () async =>
+                const QuizInternetConnectionStatus(
                   isOnline: true,
                   checkFailed: false,
                 ),
@@ -478,7 +492,10 @@ Noise disrupts message delivery.
     await tester.pump();
 
     Finder resolveTitleFieldFinder() {
-      final textFieldFinder = find.widgetWithText(TextField, 'Study file title');
+      final textFieldFinder = find.widgetWithText(
+        TextField,
+        'Study file title',
+      );
       if (textFieldFinder.evaluate().isNotEmpty) {
         return textFieldFinder;
       }
@@ -492,14 +509,8 @@ Noise disrupts message delivery.
       titleFieldFinder = resolveTitleFieldFinder();
       titleFieldVisible = titleFieldFinder.evaluate().isNotEmpty;
     }
-    expect(
-      consumedPurposes,
-      contains(CouponConsumePurpose.createQuizStep1),
-    );
-    expect(
-      requestedAdActions,
-      contains(QuizAdAction.createQuiz),
-    );
+    expect(consumedPurposes, contains(CouponConsumePurpose.createQuizStep1));
+    expect(requestedAdActions, contains(QuizAdAction.createQuiz));
     expect(titleFieldVisible, isTrue);
     await tester.enterText(titleFieldFinder, 'Step4 Coupon Quiz');
     await tester.pumpAndSettle();
@@ -553,10 +564,7 @@ Feedback helps improve clarity.
         CouponConsumePurpose.generateQuizStep4,
       ]),
     );
-    expect(
-      requestedAdActions,
-      contains(QuizAdAction.createQuiz),
-    );
+    expect(requestedAdActions, contains(QuizAdAction.createQuiz));
     expect(
       requestedAdActions.where((action) => action == QuizAdAction.generateQuiz),
       isEmpty,
@@ -565,6 +573,440 @@ Feedback helps improve clarity.
     // Drain any ad-prime timeout timers started by environment refresh.
     await tester.pump(const Duration(seconds: 13));
   });
+
+  testWidgets(
+    'back before completion requests one refund for consumed Step1 session',
+    (tester) async {
+      final refundCalls = <Map<String, Object?>>[];
+      final completionCalls = <Map<String, Object?>>[];
+
+      ReferralCouponService.instance.debugSetConsumeOverride(({
+        required CouponConsumePurpose purpose,
+        String? quizDraftId,
+      }) async {
+        if (purpose == CouponConsumePurpose.createQuizStep1) {
+          return const CouponConsumeResult(
+            consumed: true,
+            remainingBalance: 1,
+            transactionId: 'step1-consumed-refund-test',
+          );
+        }
+        return const CouponConsumeResult(consumed: false, remainingBalance: 1);
+      });
+
+      ReferralCouponService.instance.debugSetRefundOverride(({
+        required CouponConsumePurpose purpose,
+        required String creationSessionId,
+        required String reason,
+        required String requestId,
+      }) async {
+        refundCalls.add({
+          'purpose': purpose,
+          'creationSessionId': creationSessionId,
+          'reason': reason,
+          'requestId': requestId,
+        });
+        return CouponCreationRefundResult(
+          refunded: true,
+          status: 'refunded',
+          balance: 2,
+          requestId: requestId,
+          transactionId: 'refund-step1-test',
+        );
+      });
+
+      ReferralCouponService.instance.debugSetCompletionOverride(({
+        required CouponConsumePurpose purpose,
+        required String creationSessionId,
+        required String reason,
+        required String requestId,
+      }) async {
+        completionCalls.add({
+          'purpose': purpose,
+          'creationSessionId': creationSessionId,
+          'reason': reason,
+          'requestId': requestId,
+        });
+        return CouponCreationCompletionResult(
+          completed: false,
+          status: 'not_eligible',
+          requestId: requestId,
+        );
+      });
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'getStudyFiles':
+              case 'getNotes':
+              case 'getStudyStatsRange':
+              case 'getLockedApps':
+              case 'getQuestions':
+              case 'getQuestionsBySourceFile':
+                return <Map<String, Object?>>[];
+              default:
+                return null;
+            }
+          });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StudyUploadScreen(
+              internetCheckOverride: () async =>
+                  const QuizInternetConnectionStatus(
+                    isOnline: true,
+                    checkFailed: false,
+                  ),
+              forceCouponCheckBeforeQuizActionOverride: true,
+            ),
+          ),
+        ),
+      );
+
+      await tester.pumpAndSettle();
+
+      final createButtons = tester
+          .widgetList<FilledButton>(
+            find.widgetWithText(FilledButton, 'Watch Ad to Create Quiz'),
+          )
+          .where((button) => button.onPressed != null)
+          .toList(growable: false);
+      expect(createButtons, isNotEmpty);
+      createButtons.first.onPressed!.call();
+      await tester.pump();
+      await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(seconds: 2));
+      });
+      await tester.pump();
+
+      Finder resolveTitleFieldFinder() {
+        final textFieldFinder = find.widgetWithText(
+          TextField,
+          'Study file title',
+        );
+        if (textFieldFinder.evaluate().isNotEmpty) {
+          return textFieldFinder;
+        }
+        return find.widgetWithText(TextFormField, 'Study file title');
+      }
+
+      var titleFieldFinder = resolveTitleFieldFinder();
+      var titleFieldVisible = titleFieldFinder.evaluate().isNotEmpty;
+      for (var i = 0; i < 120 && !titleFieldVisible; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+        titleFieldFinder = resolveTitleFieldFinder();
+        titleFieldVisible = titleFieldFinder.evaluate().isNotEmpty;
+      }
+      expect(titleFieldVisible, isTrue);
+
+      await tester.tap(find.byType(BackButton).first);
+      await tester.pumpAndSettle();
+
+      expect(resolveTitleFieldFinder(), findsNothing);
+      expect(refundCalls, hasLength(1));
+      expect(
+        refundCalls.single['purpose'],
+        CouponConsumePurpose.createQuizStep1,
+      );
+      expect(refundCalls.single['reason'], 'quiz_creation_abandoned');
+      final creationSessionId =
+          refundCalls.single['creationSessionId'] as String? ?? '';
+      expect(creationSessionId.isNotEmpty, isTrue);
+      expect(completionCalls, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'successful generation completes consumed session and does not request refund',
+    (tester) async {
+      var nextStudyFileId = 1;
+      var nextNoteId = 100;
+      final studyFiles = <Map<String, Object?>>[];
+      final consumedPurposes = <CouponConsumePurpose>[];
+      final completionCalls = <Map<String, Object?>>[];
+      final refundCalls = <Map<String, Object?>>[];
+
+      ReferralCouponService.instance.debugSetConsumeOverride(({
+        required CouponConsumePurpose purpose,
+        String? quizDraftId,
+      }) async {
+        consumedPurposes.add(purpose);
+        return CouponConsumeResult(
+          consumed: true,
+          remainingBalance: purpose == CouponConsumePurpose.createQuizStep1
+              ? 1
+              : 0,
+          transactionId: '${purpose.apiValue}-consumed-success-test',
+        );
+      });
+
+      ReferralCouponService.instance.debugSetCompletionOverride(({
+        required CouponConsumePurpose purpose,
+        required String creationSessionId,
+        required String reason,
+        required String requestId,
+      }) async {
+        completionCalls.add({
+          'purpose': purpose,
+          'creationSessionId': creationSessionId,
+          'reason': reason,
+          'requestId': requestId,
+        });
+        return CouponCreationCompletionResult(
+          completed: true,
+          status: 'completed',
+          requestId: requestId,
+        );
+      });
+
+      ReferralCouponService.instance.debugSetRefundOverride(({
+        required CouponConsumePurpose purpose,
+        required String creationSessionId,
+        required String reason,
+        required String requestId,
+      }) async {
+        refundCalls.add({
+          'purpose': purpose,
+          'creationSessionId': creationSessionId,
+          'reason': reason,
+          'requestId': requestId,
+        });
+        return CouponCreationRefundResult(
+          refunded: false,
+          status: 'already_completed',
+          balance: 0,
+          requestId: requestId,
+        );
+      });
+
+      Map<String, Object?> normalizeStudyFile(Map<Object?, Object?> raw) {
+        return {
+          'id': (raw['id'] as num?)?.toInt(),
+          'file_name': '${raw['file_name'] ?? ''}',
+          'file_type': '${raw['file_type'] ?? 'text'}',
+          'extracted_text': '${raw['extracted_text'] ?? ''}',
+          'extracted_images': raw['extracted_images'] ?? const <Object?>[],
+          'created_at':
+              '${raw['created_at'] ?? DateTime.now().toIso8601String()}',
+        };
+      }
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'getStudyFiles':
+                final sorted = List<Map<String, Object?>>.from(studyFiles)
+                  ..sort(
+                    (left, right) => ((right['id'] as int?) ?? 0).compareTo(
+                      (left['id'] as int?) ?? 0,
+                    ),
+                  );
+                return sorted;
+              case 'insertStudyFile':
+                final args = Map<Object?, Object?>.from(
+                  call.arguments as Map<Object?, Object?>,
+                );
+                final rawStudyFile = Map<Object?, Object?>.from(
+                  args['studyFile'] as Map<Object?, Object?>,
+                );
+                final normalized = normalizeStudyFile(rawStudyFile);
+                final fileName = (normalized['file_name'] as String)
+                    .trim()
+                    .toLowerCase();
+                final existingIndex = studyFiles.indexWhere(
+                  (entry) =>
+                      (entry['file_name'] as String).trim().toLowerCase() ==
+                      fileName,
+                );
+                if (existingIndex >= 0) {
+                  final existingId =
+                      (studyFiles[existingIndex]['id'] as int?) ?? 0;
+                  studyFiles[existingIndex] = {
+                    ...studyFiles[existingIndex],
+                    ...normalized,
+                    'id': existingId,
+                  };
+                  return existingId;
+                }
+                final assignedId = nextStudyFileId++;
+                studyFiles.add({...normalized, 'id': assignedId});
+                return assignedId;
+              case 'insertNote':
+                return nextNoteId++;
+              case 'getNotes':
+                return <Map<String, Object?>>[];
+              case 'insertQuestions':
+                return null;
+              case 'getStudyStatsRange':
+                return <Map<String, Object?>>[];
+              case 'getLockedApps':
+                return <Map<String, Object?>>[];
+              case 'getQuestions':
+              case 'getQuestionsBySourceFile':
+                return <Map<String, Object?>>[];
+              default:
+                return null;
+            }
+          });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StudyUploadScreen(
+              internetCheckOverride: () async =>
+                  const QuizInternetConnectionStatus(
+                    isOnline: true,
+                    checkFailed: false,
+                  ),
+              quizActionAccessOverride: (action) async => true,
+              forceCouponCheckBeforeQuizActionOverride: true,
+            ),
+          ),
+        ),
+      );
+
+      await tester.pumpAndSettle();
+
+      final createButtons = tester
+          .widgetList<FilledButton>(
+            find.widgetWithText(FilledButton, 'Watch Ad to Create Quiz'),
+          )
+          .where((button) => button.onPressed != null)
+          .toList(growable: false);
+      expect(createButtons, isNotEmpty);
+      createButtons.first.onPressed!.call();
+      await tester.pump();
+      await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(seconds: 2));
+      });
+      await tester.pump();
+
+      Finder resolveTitleFieldFinder() {
+        final textFieldFinder = find.widgetWithText(
+          TextField,
+          'Study file title',
+        );
+        if (textFieldFinder.evaluate().isNotEmpty) {
+          return textFieldFinder;
+        }
+        return find.widgetWithText(TextFormField, 'Study file title');
+      }
+
+      var titleFieldFinder = resolveTitleFieldFinder();
+      var titleFieldVisible = titleFieldFinder.evaluate().isNotEmpty;
+      for (var i = 0; i < 120 && !titleFieldVisible; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+        titleFieldFinder = resolveTitleFieldFinder();
+        titleFieldVisible = titleFieldFinder.evaluate().isNotEmpty;
+      }
+      expect(titleFieldVisible, isTrue);
+
+      await tester.enterText(titleFieldFinder, 'Completion Session Quiz');
+      await tester.pumpAndSettle();
+
+      Future<void> tapEnabledNextStep() async {
+        final nextButtons = tester
+            .widgetList<FilledButton>(find.widgetWithText(FilledButton, 'Next'))
+            .where((button) => button.onPressed != null)
+            .toList(growable: false);
+        expect(nextButtons, isNotEmpty);
+        nextButtons.first.onPressed!.call();
+        await tester.pumpAndSettle();
+      }
+
+      await tapEnabledNextStep();
+      await tapEnabledNextStep();
+
+      await tester.tap(find.text('True/False'));
+      await tester.pumpAndSettle();
+
+      await tapEnabledNextStep();
+
+      await tester.enterText(find.byType(TextField).last, '''
+Sender encodes messages.
+Receivers decode messages.
+Feedback improves clarity.
+''');
+      await tester.pumpAndSettle();
+
+      final generateFinder = find.widgetWithText(
+        FilledButton,
+        'Watch ad to generate',
+      );
+      expect(generateFinder, findsOneWidget);
+      await tester.tap(generateFinder);
+      await tester.pump();
+      await _pumpUntilGenerationOverlayClears(tester);
+      await tester.pump(const Duration(milliseconds: 200));
+
+      for (var i = 0; i < 80 && completionCalls.length < 2; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+
+      final successTitleFinder = find.text('Quiz created successfully.');
+      if (successTitleFinder.evaluate().isNotEmpty) {
+        await tester.tap(find.widgetWithText(FilledButton, 'Continue'));
+        await tester.pumpAndSettle();
+      }
+
+      final prefs = await SharedPreferences.getInstance();
+      final persistedCreationSession = prefs.getString(
+        'upload_active_creation_coupon_session_v1',
+      );
+      final generatedFileVisible = find
+          .text('Completion Session Quiz.txt')
+          .evaluate()
+          .isNotEmpty;
+      final overlayVisible = find
+          .byKey(_generationOverlayKey)
+          .evaluate()
+          .isNotEmpty;
+      final successVisible = find
+          .text('Quiz created successfully.')
+          .evaluate()
+          .isNotEmpty;
+      final generateButtonVisible = find
+          .widgetWithText(FilledButton, 'Watch ad to generate')
+          .evaluate()
+          .isNotEmpty;
+      final setupChangedWarningVisible = find
+          .text(
+            'Quiz setup changed while the ad was open. Add a valid title and usable source text, then try again.',
+          )
+          .evaluate()
+          .isNotEmpty;
+      final typeChangedWarningVisible = find
+          .text(
+            'Quiz type selection changed while the ad was open. Select at least one quiz type and try again.',
+          )
+          .evaluate()
+          .isNotEmpty;
+
+      // Temporary diagnostic to inspect coupon session outcomes in CI logs.
+      // ignore: avoid_print
+      print(
+        'completion_test_state consumed=$consumedPurposes completion=$completionCalls refund=$refundCalls persisted=$persistedCreationSession generatedFileVisible=$generatedFileVisible overlayVisible=$overlayVisible successVisible=$successVisible generateButtonVisible=$generateButtonVisible setupChangedWarningVisible=$setupChangedWarningVisible typeChangedWarningVisible=$typeChangedWarningVisible',
+      );
+
+      expect(
+        consumedPurposes,
+        containsAllInOrder(<CouponConsumePurpose>[
+          CouponConsumePurpose.createQuizStep1,
+          CouponConsumePurpose.generateQuizStep4,
+        ]),
+      );
+      expect(completionCalls, hasLength(2));
+      expect(
+        completionCalls.map((entry) => entry['purpose']).toSet(),
+        equals(<CouponConsumePurpose>{
+          CouponConsumePurpose.createQuizStep1,
+          CouponConsumePurpose.generateQuizStep4,
+        }),
+      );
+      expect(refundCalls, isEmpty);
+    },
+  );
 
   testWidgets(
     'Step 4 revalidates latest source text after rewarded access completes',
@@ -724,10 +1166,7 @@ Feedback helps improve clarity.
       await tester.enterText(find.byType(TextField).last, '');
       await tester.pumpAndSettle();
 
-      expect(
-        requestedActions,
-        contains(QuizAdAction.generateQuiz),
-      );
+      expect(requestedActions, contains(QuizAdAction.generateQuiz));
       expect(insertedNoteContents, isEmpty);
       expect(
         find.textContaining('Quiz setup changed while the ad was open'),
@@ -1147,10 +1586,7 @@ Noise can reduce clarity.
       await tester.pumpAndSettle();
     }
 
-    expect(
-      find.byKey(_generationOverlayKey),
-      findsNothing,
-    );
+    expect(find.byKey(_generationOverlayKey), findsNothing);
   });
 
   testWidgets(

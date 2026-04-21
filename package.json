@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=18"
+    "node": "20.19.0"
   },
   "scripts": {
     "support-service": "node scripts/support_issue_report_service_secure.js",
