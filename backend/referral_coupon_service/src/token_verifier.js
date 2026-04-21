@@ -1,5 +1,6 @@
-// backend/referral_coupon_service/src/token_verifier.js
 import { OAuth2Client } from 'google-auth-library';
+
+
 
 const GOOGLE_ISSUERS = new Set([
   'accounts.google.com',
