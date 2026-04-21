@@ -1,4 +1,5 @@
-import { GoogleAuth } from 'google-auth-library';
+// backend/referral_coupon_service/src/token_verifier.js
+import { OAuth2Client } from 'google-auth-library';
 
 const GOOGLE_ISSUERS = new Set([
   'accounts.google.com',
@@ -6,16 +7,20 @@ const GOOGLE_ISSUERS = new Set([
 ]);
 
 export class GooglePlayTokenVerifier {
-  constructor({ audiences, verifier, clock = () => Date.now() }) {
+  // default the whole param to an empty object to avoid undefined destructuring
+  constructor({ audiences, verifier, clock = () => Date.now() } = {}) {
     if (!Array.isArray(audiences) || audiences.length === 0) {
       throw new Error('At least one Google audience/client ID is required.');
     }
 
-    this._audiences = audiences.map((value) => String(value).trim()).filter(Boolean);
+    this._audiences = audiences
+      .map((value) => String(value).trim())
+      .filter(Boolean);
     if (this._audiences.length === 0) {
       throw new Error('At least one valid Google audience/client ID is required.');
     }
 
+    // Use the provided verifier or create a new OAuth2Client
     this._verifier = verifier ?? new OAuth2Client();
     this._clock = clock;
   }
