@@ -4,12 +4,13 @@ import { fileURLToPath } from 'node:url';
 import { createReferralCouponApp } from './app.js';
 import { createReferralCouponStore } from './db.js';
 import { GooglePlayTokenVerifier } from './token_verifier.js';
+import jwt from 'jsonwebtoken';
+
 
 function readInt(value, fallback) {
   const parsed = Number.parseInt(String(value || ''), 10);
   return Number.isFinite(parsed) ? parsed : fallback;
 }
-const jwt = require('jsonwebtoken');
 
 app.post('/auth/google', async (req, res) => {
   const idToken = req.body?.id_token;
@@ -29,9 +30,10 @@ app.post('/auth/google', async (req, res) => {
   }
 });
 
-console.log('DEBUG /auth/google body:', req.body);
-console.log('DEBUG GOOGLE_OAUTH_AUDIENCES:', process.env.GOOGLE_OAUTH_AUDIENCES);
-
+if (!process.env.APP_SESSION_JWT_SECRET || String(process.env.APP_SESSION_JWT_SECRET).trim().length < 32) {
+  console.error('FATAL: APP_SESSION_JWT_SECRET is not set or is too short (min 32 chars).');
+  process.exit(1);
+}
 
 function readNonEmpty(value, fallback = '') {
   const normalized = String(value || '').trim();
@@ -91,6 +93,32 @@ const app = createReferralCouponApp({
   sessionAudience,
   sessionTtlSeconds,
   referralLinkBase,
+});
+
+app.post('/auth/google', async (req, res) => {
+  try {
+    console.log('DEBUG /auth/google body:', req.body);
+    const idToken = req.body?.id_token;
+    if (!idToken) return res.status(400).json({ error: 'missing_id_token' });
+
+    // TODO: verify idToken with your tokenVerifier (example)
+    // const payload = await tokenVerifier.verify(idToken);
+    // const userId = await findOrCreateUser(payload);
+
+    // temporary placeholder until you wire DB lookup:
+    const userId = 'user-id-from-db';
+
+    const sessionToken = jwt.sign(
+      { sub: userId, iss: sessionIssuer, aud: sessionAudience },
+      sessionSecret,
+      { expiresIn: sessionTtlSeconds }
+    );
+
+    return res.json({ session_token: sessionToken });
+  } catch (err) {
+    console.error('Session sign or auth error:', err);
+    return res.status(500).json({ error: 'internal_error', message: 'Session creation failed.' });
+  }
 });
 
 const server = app.listen(port, () => {
