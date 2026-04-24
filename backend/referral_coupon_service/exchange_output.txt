@@ -1,0 +1,77 @@
+﻿curl.exe : Note: Unnecessary use of -X or --request, POST is already inferred.
+At line:1 char:1
++ curl.exe -v -X POST "https://lockinstudybeforescroll.onrender.com/aut ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (Note: Unnecessa...ready inferred.:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+  % Total    % Received % Xferd  Average Speed  Time    Time    Time   Current
+                                 Dload  Upload  Total   Spent   Left   Speed
+
+  0      0   0      0   0      0      0      0                              0* Host 
+lockinstudybeforescroll.onrender.com:443 was resolved.
+* IPv6: (none)
+* IPv4: 216.24.57.7, 216.24.57.251
+*   Trying 216.24.57.7:443...
+* schannel: disabled automatic use of client certificate
+* ALPN: curl offers http/1.1
+* ALPN: server accepted http/1.1
+* Established connection to lockinstudybeforescroll.onrender.com (216.24.57.7 port 443) from 192.168.101.9 port 
+63654 
+* using HTTP/1.x
+> POST /auth/google HTTP/1.1
+
+> Host: lockinstudybeforescroll.onrender.com
+
+> User-Agent: curl/8.18.0
+
+> Accept: */*
+
+> Content-Type: application/json
+
+> Content-Length: 1177
+
+> 
+
+} [1177 bytes data]
+* upload completely sent off: 1177 bytes
+* schannel: remote party requests renegotiation
+* schannel: renegotiating SSL/TLS connection
+* schannel: SSL/TLS connection renegotiated
+< HTTP/1.1 500 Internal Server Error
+
+< Date: Fri, 24 Apr 2026 06:31:32 GMT
+
+< Content-Type: application/json; charset=utf-8
+
+< Transfer-Encoding: chunked
+
+< Connection: keep-alive
+
+< etag: W/"3f-KbD/5uSNmiKZ4FNls6osPF6ZH38"
+
+< rndr-id: a99f26b6-7cf8-4927
+
+< vary: Accept-Encoding
+
+< x-powered-by: Express
+
+< x-render-origin-server: Render
+
+< cf-cache-status: DYNAMIC
+
+< Server: cloudflare
+
+< CF-RAY: 9f1310c87fe2b7c4-MNL
+
+< alt-svc: h3=":443"; ma=86400
+
+< 
+
+{ [74 bytes data]
+
+100   1240   0     63 100   1177    248   4633                              0
+100   1240   0     63 100   1177    247   4630                              0
+100   1240   0     63 100   1177    247   4627                              0
+* Connection #0 to host lockinstudybeforescroll.onrender.com:443 left intact
+{"error":"internal_error","message":"Unexpected server error."}

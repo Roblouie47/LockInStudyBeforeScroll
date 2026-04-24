@@ -9,6 +9,29 @@ function readInt(value, fallback) {
   const parsed = Number.parseInt(String(value || ''), 10);
   return Number.isFinite(parsed) ? parsed : fallback;
 }
+const jwt = require('jsonwebtoken');
+
+app.post('/auth/google', async (req, res) => {
+  const idToken = req.body?.id_token;
+  if (!idToken) return res.status(400).json({ error: 'missing_id_token' });
+
+   const userId = 'user-id-from-db';
+
+  try {
+    const secret = process.env.APP_SESSION_JWT_SECRET;
+    const sessionToken = jwt.sign({ sub: userId }, secret, { expiresIn: '7d' });
+
+    return res.json({ session_token: sessionToken });
+
+  } catch (err) {
+    console.error('Session sign error:', err);
+    return res.status(500).json({ error: 'internal_error', message: 'Session creation failed.' });
+  }
+});
+
+console.log('DEBUG /auth/google body:', req.body);
+console.log('DEBUG GOOGLE_OAUTH_AUDIENCES:', process.env.GOOGLE_OAUTH_AUDIENCES);
+
 
 function readNonEmpty(value, fallback = '') {
   const normalized = String(value || '').trim();
@@ -88,3 +111,4 @@ function shutdown() {
 
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+
