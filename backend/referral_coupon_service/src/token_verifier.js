@@ -1,5 +1,18 @@
 import { OAuth2Client } from 'google-auth-library';
 
+const client = new OAuth2Client(CLIENT_ID);
+
+const ticket = await client.verifyIdToken({
+  idToken: idToken,
+  audience: CLIENT_ID,
+});
+
+const payload = ticket.getPayload();
+
+// Accept both issuer formats
+if (payload.iss !== 'accounts.google.com' && payload.iss !== 'https://accounts.google.com') {
+  throw new Error('Invalid issuer');
+}
 
 const GOOGLE_ISSUERS = new Set([
   'accounts.google.com',
