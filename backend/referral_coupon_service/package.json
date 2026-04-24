@@ -1,18 +1,26 @@
 {
-  "name": "referral_coupon_service",
-  "version": "1.0.0",
-  "description": "This service implements referral and coupon APIs for LockIn.",
-  "main": "index.js",
-  "directories": {
-    "test": "tests"
+  "name": "lockin-secure-support-service",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "18.x",
+    "npm": "10.x"
   },
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "support-service": "node scripts/support_issue_report_service_secure.js",
+    "referral-service": "node backend/referral_coupon_service/src/server.js",
+    "referral-service:test": "node --test backend/referral_coupon_service/tests/*.test.js",
+    "start": "node backend/referral_coupon_service/src/server.js",
+     "build": "echo \"No build step\""
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
   "dependencies": {
-    "google-auth-library": "^10.6.2"
+    "better-sqlite3": "^11.8.1",
+    "express": "^4",
+    "google-auth-library": "9.15.1",
+    "jsonwebtoken": "^9.0.2",
+    "resend": "^4"
+  },
+  "devDependencies": {
+    "supertest": "^7.1.1"
   }
 }
