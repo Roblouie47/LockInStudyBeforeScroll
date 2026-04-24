@@ -276,6 +276,7 @@ class MainActivity : FlutterActivity() {
             "bannerAdUnitId" to BuildConfig.ADMOB_ANDROID_BANNER_AD_UNIT_ID,
             "rewardedAdUnitId" to BuildConfig.ADMOB_ANDROID_REWARDED_AD_UNIT_ID,
             "appOpenAdUnitId" to BuildConfig.ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID,
+            "nativeAdUnitId" to BuildConfig.ADMOB_ANDROID_NATIVE_AD_UNIT_ID,
             "removeAdsProductId" to BuildConfig.REMOVE_ADS_PRODUCT_ID,
             "billingBackendBaseUrl" to BuildConfig.BILLING_BACKEND_BASE_URL,
             "billingBackendSigningPublicKeyB64" to BuildConfig.BILLING_BACKEND_SIGNING_PUBLIC_KEY_B64,

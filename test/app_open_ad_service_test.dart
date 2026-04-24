@@ -2,9 +2,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'package:lockin_study_before_scroll/core/services/app_launch_session_service.dart';
 import 'package:lockin_study_before_scroll/core/services/app_open_ad_service.dart';
-import 'package:lockin_study_before_scroll/core/services/billing_service.dart';
 import 'package:lockin_study_before_scroll/core/services/monetization_runtime_config_service.dart';
 
 void main() {
@@ -12,7 +10,6 @@ void main() {
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
-    AppLaunchSessionService.resetForTesting();
     AppOpenAdService.resetForTesting();
     MonetizationRuntimeConfigService.instance.debugSetOverride(
       const MonetizationRuntimeConfig(
@@ -27,56 +24,15 @@ void main() {
         expectedReleaseSigningCertSha256: '',
       ),
     );
-    AppOpenAdService.debugSetEntitlementAccessOverride(
-      ({required bool forceRefresh}) async => false,
-    );
   });
 
   tearDown(() {
     SharedPreferences.setMockInitialValues({});
-    AppLaunchSessionService.resetForTesting();
     AppOpenAdService.resetForTesting();
   });
 
-  test(
-    'app-open ad is eligible on first real startup only once per session',
-    () async {
-      var showCalls = 0;
-      AppOpenAdService.debugSetShowColdStartAdOverride(() async {
-        showCalls += 1;
-        return true;
-      });
-
-      var explanationCalls = 0;
-      final first = await AppOpenAdService.showOnColdStartIfEligible(
-        onBeforeAdShown: () {
-          explanationCalls += 1;
-        },
-        explanationLeadIn: Duration.zero,
-      );
-      final second = await AppOpenAdService.showOnColdStartIfEligible(
-        onBeforeAdShown: () {
-          explanationCalls += 1;
-        },
-        explanationLeadIn: Duration.zero,
-      );
-
-      expect(first, isTrue);
-      expect(
-        second,
-        isFalse,
-        reason: 'Duplicate trigger in same session must be blocked.',
-      );
-      expect(showCalls, 1);
-      expect(explanationCalls, 1);
-    },
-  );
-
-  test('startup explanation text stays explicit and English', () {
-    expect(
-      AppOpenAdService.startupAdExplanation,
-      'This process may contain ads.',
-    );
+  test('startup explanation text states launch ads are disabled', () {
+    expect(AppOpenAdService.startupAdExplanation, contains('no launch ad'));
   });
 
   test(
@@ -94,104 +50,64 @@ void main() {
     expect(AppOpenAdService.appOpenAdUnitId, 'prod-app-open-id');
   });
 
-  test(
-    'app-open ad is eligible again after app is closed and reopened',
-    () async {
-      var showCalls = 0;
-      AppOpenAdService.debugSetShowColdStartAdOverride(() async {
-        showCalls += 1;
-        return true;
-      });
-
-      final firstResult = await AppOpenAdService.showOnColdStartIfEligible(
-        explanationLeadIn: Duration.zero,
-      );
-
-      AppLaunchSessionService.recordLifecycleState(AppLifecycleState.detached);
-
-      final secondResult = await AppOpenAdService.showOnColdStartIfEligible(
-        explanationLeadIn: Duration.zero,
-      );
-
-      expect(firstResult, isTrue);
-      expect(
-        secondResult,
-        isTrue,
-        reason: 'A true relaunch must allow a new app-open ad.',
-      );
-      expect(showCalls, 2);
-    },
-  );
-
-  test('remove ads entitlement skips app-open ad display', () async {
+  test('cold start app-open flow always returns false when disabled', () async {
     var showCalls = 0;
     AppOpenAdService.debugSetShowColdStartAdOverride(() async {
       showCalls += 1;
       return true;
     });
-    AppOpenAdService.debugSetEntitlementAccessOverride(
-      ({required bool forceRefresh}) async => true,
-    );
 
-    final result = await AppOpenAdService.showOnColdStartIfEligible(
+    final first = await AppOpenAdService.showOnColdStartIfEligible(
+      explanationLeadIn: Duration.zero,
+    );
+    final second = await AppOpenAdService.showOnColdStartIfEligible(
       explanationLeadIn: Duration.zero,
     );
 
-    expect(result, isFalse);
+    expect(first, isFalse);
+    expect(second, isFalse);
     expect(showCalls, 0);
   });
 
   test(
-    'store-owned entitlement skips app-open ad display without verified flag',
+    'lifecycle and initialization hooks are safe no-op when disabled',
     () async {
-      SharedPreferences.setMockInitialValues(<String, Object>{
-        'billing_status': 'active',
-        'billing_store_owned_purchase': true,
-      });
-      var showCalls = 0;
-      AppOpenAdService.debugSetShowColdStartAdOverride(() async {
-        showCalls += 1;
-        return true;
-      });
-      AppOpenAdService.debugSetEntitlementAccessOverride(null);
-      BillingService.debugSetOnlineOverride(() async => true);
-      BillingService.debugSetStoreAvailabilityOverride(() async => true);
-
+      await AppOpenAdService.initializeForSession();
+      AppOpenAdService.onLifecycleStateChanged(AppLifecycleState.resumed);
       final result = await AppOpenAdService.showOnColdStartIfEligible(
         explanationLeadIn: Duration.zero,
       );
-
       expect(result, isFalse);
-      expect(showCalls, 0);
     },
   );
 
-  test(
-    'startup trigger remains available when entitlement blocks first attempt',
-    () async {
-      var hasEntitlement = true;
-      var showCalls = 0;
+  test('app-open runtime ad unit id remains readable for diagnostics', () {
+    expect(AppOpenAdService.appOpenAdUnitId, 'prod-app-open-id');
+  });
 
-      AppOpenAdService.debugSetEntitlementAccessOverride(
-        ({required bool forceRefresh}) async => hasEntitlement,
-      );
+  test('debug entitlement override does not re-enable app-open ads', () async {
+    AppOpenAdService.debugSetEntitlementAccessOverride(
+      ({required bool forceRefresh}) async => false,
+    );
+    final result = await AppOpenAdService.showOnColdStartIfEligible(
+      explanationLeadIn: Duration.zero,
+    );
+    expect(result, isFalse);
+  });
+
+  test(
+    'debug show override is ignored while app-open ads are disabled',
+    () async {
+      var showCalls = 0;
       AppOpenAdService.debugSetShowColdStartAdOverride(() async {
         showCalls += 1;
         return true;
       });
-
-      final firstAttempt = await AppOpenAdService.showOnColdStartIfEligible(
+      final result = await AppOpenAdService.showOnColdStartIfEligible(
         explanationLeadIn: Duration.zero,
       );
-
-      hasEntitlement = false;
-      final secondAttempt = await AppOpenAdService.showOnColdStartIfEligible(
-        explanationLeadIn: Duration.zero,
-      );
-
-      expect(firstAttempt, isFalse);
-      expect(secondAttempt, isTrue);
-      expect(showCalls, 1);
+      expect(result, isFalse);
+      expect(showCalls, 0);
     },
   );
 }

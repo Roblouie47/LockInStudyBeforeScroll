@@ -159,11 +159,13 @@ def googleTestAdmobAppId = "ca-app-pub-3940256099942544~3347511713"
 def googleTestBannerAdUnitId = "ca-app-pub-3940256099942544/6300978111"
 def googleTestRewardedAdUnitId = "ca-app-pub-3940256099942544/5224354917"
 def googleTestAppOpenAdUnitId = "ca-app-pub-3940256099942544/9257395921"
+def googleTestNativeAdUnitId = "ca-app-pub-3940256099942544/2247696110"
 def googleTestPublisherId = "ca-app-pub-3940256099942544"
 def defaultAdmobAppId = isReleaseBuildRequested ? "" : googleTestAdmobAppId
 def defaultBannerAdUnitId = isReleaseBuildRequested ? "" : googleTestBannerAdUnitId
 def defaultRewardedAdUnitId = isReleaseBuildRequested ? "" : googleTestRewardedAdUnitId
 def defaultAppOpenAdUnitId = isReleaseBuildRequested ? "" : googleTestAppOpenAdUnitId
+def defaultNativeAdUnitId = ""
 def adMobAppIdPattern = ~/^ca-app-pub-[0-9]{16}~[0-9]{10}$/
 def adMobAdUnitPattern = ~/^ca-app-pub-[0-9]{16}\/[0-9]{10}$/
 
@@ -184,6 +186,10 @@ def configuredAdmobAppId = resolveReleaseConfigValue("ADMOB_ANDROID_APP_ID", def
 def configuredBannerAdUnitId = resolveReleaseConfigValue("ADMOB_ANDROID_BANNER_AD_UNIT_ID", defaultBannerAdUnitId)
 def configuredRewardedAdUnitId = resolveReleaseConfigValue("ADMOB_ANDROID_REWARDED_AD_UNIT_ID", defaultRewardedAdUnitId)
 def configuredAppOpenAdUnitId = resolveReleaseConfigValue("ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID", defaultAppOpenAdUnitId)
+def configuredNativeAdUnitId = resolveReleaseConfigValue(
+    "ADMOB_ANDROID_NATIVE_AD_UNIT_ID",
+    resolveReleaseConfigValue("ADMOB_ANDROID_NATIVE_ADVANCED_AD_UNIT_ID", defaultNativeAdUnitId),
+)
 def configuredRemoveAdsProductId = resolveReleaseConfigValue("REMOVE_ADS_PRODUCT_ID", "")
 def configuredReferralDeepLinkHost = resolveReleaseConfigValue("REFERRAL_DEEP_LINK_HOST", "lockin.app")
 def configuredBillingBackendBaseUrl = resolveReleaseConfigValue("BILLING_BACKEND_BASE_URL", "")
@@ -424,6 +430,7 @@ android {
         buildConfigField "String", "ADMOB_ANDROID_BANNER_AD_UNIT_ID", quoteForBuildConfig(configuredBannerAdUnitId)
         buildConfigField "String", "ADMOB_ANDROID_REWARDED_AD_UNIT_ID", quoteForBuildConfig(configuredRewardedAdUnitId)
         buildConfigField "String", "ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID", quoteForBuildConfig(configuredAppOpenAdUnitId)
+        buildConfigField "String", "ADMOB_ANDROID_NATIVE_AD_UNIT_ID", quoteForBuildConfig(configuredNativeAdUnitId)
         buildConfigField "String", "REMOVE_ADS_PRODUCT_ID", quoteForBuildConfig(configuredRemoveAdsProductId)
         buildConfigField "String", "BILLING_BACKEND_BASE_URL", quoteForBuildConfig(configuredBillingBackendBaseUrl)
         buildConfigField "String", "BILLING_BACKEND_SIGNING_PUBLIC_KEY_B64", quoteForBuildConfig(configuredBillingBackendSigningPublicKeyB64)

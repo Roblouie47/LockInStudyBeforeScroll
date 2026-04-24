@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:google_mobile_ads/google_mobile_ads.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../../core/db/database_helper.dart';
@@ -19,6 +20,9 @@ import '../../../../core/services/onboarding_service.dart';
 import '../../../../core/services/evaluation_answer_service.dart';
 import '../../../../core/services/achievement_service.dart';
 import '../../../../core/services/achievement_unlock_feedback_service.dart';
+import '../../../../core/services/billing_service.dart';
+import '../../../../core/services/monetization_runtime_config_service.dart';
+import '../../../../core/services/operational_event_service.dart';
 import '../../../../core/services/quiz_session_service.dart';
 import '../../../../core/services/scoped_quiz_selection_service.dart';
 import '../../../../core/services/study_file_integrity_service.dart';
@@ -76,6 +80,7 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
   static const double _matchingAutoScrollActivationEdge = 104;
   static const double _matchingAutoScrollMinVelocity = 140;
   static const double _matchingAutoScrollMaxVelocity = 560;
+  static const Set<int> _quizNativeMilestones = <int>{5, 10, 15};
 
   final _db = DatabaseHelper.instance;
   final _sync = SyncQueueService.instance;
@@ -161,6 +166,18 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
   bool _questionLoadQueued = false;
   bool _getNewOpenQuizItemsInFlight = false;
   Future<void> _answerPostProcessingQueue = Future<void>.value();
+  bool _quizNativeAdConfigured = false;
+  bool _quizNativeAdLoading = false;
+  bool _quizNativeAdLoaded = false;
+  bool _quizNativeAdDisposed = false;
+  NativeAd? _quizNativeAd;
+  int? _quizNativeVisibleMilestone;
+  final Set<int> _quizNativeShownMilestones = <int>{};
+  String _quizNativeAdUnitId = '';
+  final String _quizNativeSessionId =
+      'quiz-native-${DateTime.now().microsecondsSinceEpoch}';
+  final Set<int> _debugQuizNativeAvailableMilestones = <int>{};
+  bool _debugQuizNativeForceEnabled = false;
   String _requestedSourceFilesCacheSignature = '';
   List<String> _requestedSourceFilesCache = const <String>[];
   List<StudyFileModel>? _effectiveAvailableFilesCache;
@@ -257,6 +274,7 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
       _loadUnlockInterval();
     }
     _scheduleLockRouteDisplayReport();
+    unawaited(_initializeQuizNativeMilestoneAds());
   }
 
   @override
@@ -275,8 +293,152 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     _unlockMinutesController.dispose();
     _typedAnswerController.dispose();
     _quizScrollController.dispose();
+    _disposeQuizNativeAd();
     unawaited(_recordQuizSessionIfNeeded());
     super.dispose();
+  }
+
+  String get _quizModeForAnalytics {
+    if (_isPracticeMode) {
+      return 'practice';
+    }
+    return _hasStrictAssignedQuiz ? 'locked' : 'open';
+  }
+
+  String get _quizIdForAnalytics =>
+      _isPracticeMode ? _sessionScopeKey : widget.packageName;
+
+  bool get _isQuizNativeCardVisible => _quizNativeVisibleMilestone != null;
+
+  bool get _quizNativeMilestoneFeatureEnabled {
+    if (_debugQuizNativeForceEnabled) {
+      return true;
+    }
+    return _quizNativeAdConfigured;
+  }
+
+  bool _isQuizNativeMilestoneAdReady(int milestone) {
+    if (_debugQuizNativeAvailableMilestones.contains(milestone)) {
+      return true;
+    }
+    return _quizNativeAdLoaded && _quizNativeAd != null;
+  }
+
+  Future<void> _logQuizNativeEvent(
+    String event, {
+    required int milestone,
+    String? reason,
+  }) {
+    return OperationalEventService.logEvent(
+      event,
+      fields: <String, Object?>{
+        'session_id': _quizNativeSessionId,
+        'quiz_id': _quizIdForAnalytics,
+        'milestone': milestone,
+        'mode': _quizModeForAnalytics,
+        if (reason != null && reason.trim().isNotEmpty) 'reason': reason,
+      },
+    );
+  }
+
+  Future<void> _initializeQuizNativeMilestoneAds() async {
+    if (defaultTargetPlatform != TargetPlatform.android) {
+      return;
+    }
+
+    await MonetizationRuntimeConfigService.instance.ensureLoaded();
+    final adUnitId =
+        MonetizationRuntimeConfigService.instance.config.nativeAdUnitId.trim();
+    _quizNativeAdUnitId = adUnitId;
+    if (adUnitId.isEmpty) {
+      _quizNativeAdConfigured = false;
+      return;
+    }
+
+    var entitlementActive = false;
+    try {
+      entitlementActive = await BillingService.hasEntitlementAccess(
+        forceRefresh: false,
+      );
+    } catch (_) {
+      entitlementActive = BillingService.adFreeEntitlementActive;
+    }
+
+    if (entitlementActive) {
+      _quizNativeAdConfigured = false;
+      return;
+    }
+
+    _quizNativeAdConfigured = true;
+    unawaited(_loadQuizNativeAd());
+  }
+
+  Future<void> _loadQuizNativeAd() async {
+    if (!_quizNativeAdConfigured ||
+        _quizNativeAdLoading ||
+        _quizNativeAdUnitId.isEmpty) {
+      return;
+    }
+
+    _quizNativeAdLoading = true;
+    _quizNativeAdDisposed = false;
+    _disposeQuizNativeAd();
+
+    final nativeAd = NativeAd(
+      adUnitId: _quizNativeAdUnitId,
+      request: const AdRequest(),
+      nativeTemplateStyle: NativeTemplateStyle(
+        templateType: TemplateType.medium,
+        mainBackgroundColor: Colors.white,
+        cornerRadius: 16,
+      ),
+      listener: NativeAdListener(
+        onAdLoaded: (ad) {
+          if (!mounted || _quizNativeAdDisposed) {
+            ad.dispose();
+            return;
+          }
+          _quizNativeAd = ad as NativeAd;
+          _quizNativeAdLoaded = true;
+          _quizNativeAdLoading = false;
+          if (mounted) {
+            setState(() {});
+          }
+        },
+        onAdFailedToLoad: (ad, _) {
+          ad.dispose();
+          _quizNativeAdLoading = false;
+          _quizNativeAdLoaded = false;
+        },
+        onAdClicked: (ad) {
+          final milestone = _quizNativeVisibleMilestone;
+          if (milestone != null) {
+            unawaited(
+              _logQuizNativeEvent(
+                'quiz_native_ad_clicked',
+                milestone: milestone,
+              ),
+            );
+          }
+        },
+      ),
+    );
+
+    try {
+      await nativeAd.load();
+    } catch (_) {
+      _quizNativeAdLoading = false;
+      _quizNativeAdLoaded = false;
+      nativeAd.dispose();
+    }
+  }
+
+  void _disposeQuizNativeAd() {
+    _quizNativeAdDisposed = true;
+    _quizNativeAdLoaded = false;
+    _quizNativeAdLoading = false;
+    _quizNativeAd?.dispose();
+    _quizNativeAd = null;
   }
 
   void _scheduleLockRouteDisplayReport() {
@@ -1443,9 +1605,7 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
             .withActiveQuizSelection(
               questionCountByType: effectiveConfig.questionCountByType,
               baseConfigIdentity: storedLockedConfigIdentity,
-              activatedQuizTypes:
-                  nextLockedActivatedQuizTypes ??
-                  persistedActivatedLockedQuizTypes,
+              activatedQuizTypes: nextLockedActivatedQuizTypes,
             )
             .withCurrentPool(
               questionKeys: configuredPoolQuestionKeys,
@@ -4330,6 +4490,9 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     );
     final reachedEnd = _questionIndex + 1 >= _challengeQuestions.length;
     final nextCorrectCount = _correctCount + (isCorrect ? 1 : 0);
+    final milestoneReached = isCorrect
+        ? _resolveQuizNativeMilestone(nextCorrectCount)
+        : null;
     final strictCumulativeCompleted = _willStrictQuizBeCompleteAfterAnswer(
       current,
     );
@@ -4363,6 +4526,19 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     if (!shouldUnlockNow && !requiresRoundCompletion) {
       if (requireManualAdvance) {
         setState(() => _isSubmitting = false);
+        await _persistSessionState();
+        unawaited(postProcessing.catchError((Object _, StackTrace __) {}));
+        return;
+      }
+      if (milestoneReached != null &&
+          await _tryShowQuizNativeMilestoneCard(milestoneReached)) {
+        setState(() {
+          _correctCount = nextCorrectCount;
+          _clearCurrentInteractionState();
+          _isSubmitting = false;
+          _quizNativeVisibleMilestone = milestoneReached;
+          _quizNativeShownMilestones.add(milestoneReached);
+        });
         await _persistSessionState();
         unawaited(postProcessing.catchError((Object _, StackTrace __) {}));
         return;
@@ -4440,6 +4616,92 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     if (isCorrect) {
       _animationController.forward(from: 0);
     }
+  }
+
+  int? _resolveQuizNativeMilestone(int nextCorrectCount) {
+    if (!_quizNativeMilestoneFeatureEnabled) {
+      return null;
+    }
+    if (_quizNativeShownMilestones.contains(nextCorrectCount)) {
+      return null;
+    }
+    if (_quizNativeMilestones.contains(nextCorrectCount)) {
+      return nextCorrectCount;
+    }
+    return null;
+  }
+
+  Future<bool> _tryShowQuizNativeMilestoneCard(int milestone) async {
+    await _logQuizNativeEvent(
+      'quiz_native_ad_requested',
+      milestone: milestone,
+    );
+
+    if (_isQuizNativeMilestoneAdReady(milestone)) {
+      await _logQuizNativeEvent('quiz_native_ad_loaded', milestone: milestone);
+      await _logQuizNativeEvent('quiz_native_ad_shown', milestone: milestone);
+      return true;
+    }
+
+    await _logQuizNativeEvent(
+      'quiz_native_ad_failed',
+      milestone: milestone,
+      reason: _quizNativeMilestoneFeatureEnabled
+          ? 'not_ready_or_no_fill'
+          : 'disabled_or_unconfigured',
+    );
+    if (_quizNativeMilestoneFeatureEnabled && !_quizNativeAdLoading) {
+      unawaited(_loadQuizNativeAd());
+    }
+    return false;
+  }
+
+  Future<void> _advanceAfterQuizNativeMilestoneCard() async {
+    final milestone = _quizNativeVisibleMilestone;
+    if (milestone == null ||
+        _isSubmitting ||
+        _isCompletingUnlock ||
+        _questionIndex >= _challengeQuestions.length) {
+      return;
+    }
+
+    await _logQuizNativeEvent(
+      'quiz_native_ad_next_clicked',
+      milestone: milestone,
+    );
+
+    final nextQuestionIndex = _hasStrictAssignedQuiz && !_isPracticeMode
+        ? _nextUnmasteredQuestionIndex(_questionIndex + 1)
+        : null;
+    final reachedEnd = _hasStrictAssignedQuiz && !_isPracticeMode
+        ? nextQuestionIndex == null
+        : _questionIndex + 1 >= _challengeQuestions.length;
+
+    setState(() {
+      _quizNativeVisibleMilestone = null;
+      if (!reachedEnd) {
+        if (_hasStrictAssignedQuiz && !_isPracticeMode) {
+          _questionIndex = nextQuestionIndex ?? (_questionIndex + 1);
+        } else {
+          _questionIndex += 1;
+        }
+      }
+      _isSubmitting = false;
+    });
+
+    _disposeQuizNativeAd();
+    if (_quizNativeMilestoneFeatureEnabled) {
+      unawaited(_loadQuizNativeAd());
+    }
+
+    await _persistSessionState();
+
+    if (reachedEnd) {
+      await _handleRoundCompleted(forceFullSetSummary: _isFullLockedQuizCompleted);
+      return;
+    }
+
+    _animationController.forward(from: 0);
   }
 
   Future<void> _answerSingleChoice(int selected) async {
@@ -4646,6 +4908,24 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
   @visibleForTesting
   Map<int, Map<String, Object?>> get debugAnswerStates =>
       _answerStatesByQuestionKey;
+
+  @visibleForTesting
+  void debugSetQuizNativeMilestoneAvailability(Set<int> milestones) {
+    _debugQuizNativeAvailableMilestones
+      ..clear()
+      ..addAll(milestones);
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  @visibleForTesting
+  void debugSetQuizNativeForceEnabled(bool enabled) {
+    _debugQuizNativeForceEnabled = enabled;
+    if (mounted) {
+      setState(() {});
+    }
+  }
 
   void _handleGlobalPointerEvent(PointerEvent event) {
     if (!_matchingDragActive) {
@@ -5809,6 +6089,91 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     }
   }
 
+  Widget _buildQuizNativeMilestoneCard(int milestone) {
+    final theme = Theme.of(context);
+    final ad = _quizNativeAd;
+    final showAdWidget =
+        _debugQuizNativeAvailableMilestones.contains(milestone) ||
+        (_quizNativeAdLoaded && ad != null);
+
+    return AppSectionCard(
+      accentColor: theme.colorScheme.primary,
+      backgroundColor: theme.colorScheme.surface,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.workspace_premium_rounded,
+                color: theme.colorScheme.primary,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Milestone reached: $milestone correct answers',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            'Quick sponsor break. Tap Next immediately to continue your quiz.',
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 14),
+          Container(
+            width: double.infinity,
+            constraints: const BoxConstraints(minHeight: 240),
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: theme.colorScheme.outlineVariant.withValues(alpha: 0.9),
+              ),
+            ),
+            child: showAdWidget
+                ? ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: _debugQuizNativeAvailableMilestones.contains(milestone)
+                        ? Center(
+                            child: Text(
+                              'Native ad preview (debug milestone $milestone)',
+                              style: theme.textTheme.bodyMedium,
+                              textAlign: TextAlign.center,
+                            ),
+                          )
+                        : AdWidget(ad: ad!),
+                  )
+                : Center(
+                    child: Text(
+                      'No ad available right now.',
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: _advanceAfterQuizNativeMilestoneCard,
+              icon: const Icon(Icons.arrow_forward_rounded),
+              label: const Text('Next'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildSessionMoodBanner(QuestionModel question) {
     final total = _challengeQuestions.length;
     final currentNumber = _questionIndex + 1;
@@ -6415,37 +6780,49 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
                             switchInCurve: Curves.easeOutCubic,
                             switchOutCurve: Curves.easeInCubic,
                             child: FadeTransition(
-                              key: ValueKey<int>(_questionIndex),
-                              opacity: _fadeIn,
-                              child: _QuestionCard(
-                                questionText: q.question,
-                                difficulty: q.difficulty,
-                                sourceFile: q.sourceFile,
-                                quizType: inferQuizType(q),
-                                showDifficultyChip: _isPracticeMode,
+                              key: ValueKey<String>(
+                                _isQuizNativeCardVisible
+                                    ? 'quiz-native-card-${_quizNativeVisibleMilestone ?? 0}-$_questionIndex'
+                                    : 'quiz-question-card-$_questionIndex',
                               ),
+                              opacity: _fadeIn,
+                              child: _isQuizNativeCardVisible
+                                  ? _buildQuizNativeMilestoneCard(
+                                      _quizNativeVisibleMilestone!,
+                                    )
+                                  : _QuestionCard(
+                                      questionText: q.question,
+                                      difficulty: q.difficulty,
+                                      sourceFile: q.sourceFile,
+                                      quizType: inferQuizType(q),
+                                      showDifficultyChip: _isPracticeMode,
+                                    ),
                             ),
                           ),
                           const SizedBox(height: 16),
-                          _buildQuestionInteraction(q),
-                          _buildIncorrectAnswerReviewPanel(q),
-                          if (_isSubmitting)
-                            const Padding(
-                              padding: EdgeInsets.only(top: 8),
-                              child: Center(
-                                child: SizedBox(
-                                  height: 20,
-                                  width: 20,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2.5,
-                                    color: Colors.white,
+                          if (!_isQuizNativeCardVisible) ...[
+                            _buildQuestionInteraction(q),
+                            _buildIncorrectAnswerReviewPanel(q),
+                            if (_isSubmitting)
+                              const Padding(
+                                padding: EdgeInsets.only(top: 8),
+                                child: Center(
+                                  child: SizedBox(
+                                    height: 20,
+                                    width: 20,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2.5,
+                                      color: Colors.white,
+                                    ),
                                   ),
                                 ),
                               ),
-                            ),
+                          ],
                           const SizedBox(height: 8),
                           Text(
-                            _currentQuestionAwaitingNext
+                            _isQuizNativeCardVisible
+                                ? 'Milestone ad shown. Tap Next to continue immediately.'
+                                : _currentQuestionAwaitingNext
                                 ? 'Review the correct answer, then tap Next to continue.'
                                 : _isPracticeMode
                                 ? 'Finish all questions to view your score summary.'

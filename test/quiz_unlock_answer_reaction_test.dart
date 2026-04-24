@@ -209,6 +209,132 @@ void main() {
     expect(find.widgetWithText(FilledButton, 'Next'), findsOneWidget);
   });
 
+  testWidgets('native milestone card appears at 5 correct answers', (
+    tester,
+  ) async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          switch (call.method) {
+            case 'getStudyFiles':
+              return <Map<String, Object?>>[];
+            case 'getQuestions':
+              return List<Map<String, Object?>>.generate(
+                6,
+                (index) => _questionRow(
+                  id: index + 1,
+                  prompt: 'Milestone Question ${index + 1}',
+                  correctIndex: 0,
+                  optionA: 'Correct ${index + 1}',
+                  optionB: 'Wrong ${index + 1}',
+                ),
+              );
+            case 'recordQuizSessionDuration':
+              return null;
+            default:
+              return null;
+          }
+        });
+
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: QuizUnlockScreen(
+          packageName: 'manual.practice.reaction.milestone',
+          practiceMode: true,
+          shuffleQuestions: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final dynamic state = tester.state(find.byType(QuizUnlockScreen));
+    state.debugSetQuizNativeForceEnabled(true);
+    state.debugSetQuizNativeMilestoneAvailability(<int>{5});
+    await tester.pumpAndSettle();
+
+    for (var i = 1; i <= 4; i += 1) {
+      final correctOption = find.textContaining('Correct ').first;
+      await tester.ensureVisible(correctOption);
+      await tester.pumpAndSettle();
+      await tester.tap(correctOption);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 80));
+    }
+
+    expect(find.text('Milestone Question 5'), findsOneWidget);
+    final correctFiveOption = find.textContaining('Correct ').first;
+    await tester.ensureVisible(correctFiveOption);
+    await tester.pumpAndSettle();
+    await tester.tap(correctFiveOption);
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('Milestone reached: 5 correct answers'),
+      findsOneWidget,
+    );
+    await tester.tap(find.widgetWithText(FilledButton, 'Next').first);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Milestone Question 6'), findsOneWidget);
+  });
+
+  testWidgets('native milestone no-fill fallback advances immediately', (
+    tester,
+  ) async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          switch (call.method) {
+            case 'getStudyFiles':
+              return <Map<String, Object?>>[];
+            case 'getQuestions':
+              return List<Map<String, Object?>>.generate(
+                6,
+                (index) => _questionRow(
+                  id: index + 1,
+                  prompt: 'Fallback Question ${index + 1}',
+                  correctIndex: 0,
+                  optionA: 'Correct ${index + 1}',
+                  optionB: 'Wrong ${index + 1}',
+                ),
+              );
+            case 'recordQuizSessionDuration':
+              return null;
+            default:
+              return null;
+          }
+        });
+
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: QuizUnlockScreen(
+          packageName: 'manual.practice.reaction.milestone_fallback',
+          practiceMode: true,
+          shuffleQuestions: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final dynamic state = tester.state(find.byType(QuizUnlockScreen));
+    state.debugSetQuizNativeForceEnabled(true);
+    state.debugSetQuizNativeMilestoneAvailability(<int>{});
+    await tester.pumpAndSettle();
+
+    for (var i = 1; i <= 5; i += 1) {
+      final correctOption = find.textContaining('Correct ').first;
+      await tester.ensureVisible(correctOption);
+      await tester.pumpAndSettle();
+      await tester.tap(correctOption);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 80));
+    }
+
+    expect(find.text('Fallback Question 6'), findsOneWidget);
+    expect(
+      find.text('Milestone reached: 5 correct answers'),
+      findsNothing,
+    );
+  });
+
   testWidgets(
     'Unlock by Studying uses a readable status panel and stays overflow-free on compact sizes',
     (tester) async {
@@ -312,6 +438,93 @@ void main() {
         findsNothing,
       );
       expect(find.text('Review the correct answer'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'strict unlock flow shows native milestone card at 5 correct answers',
+    (tester) async {
+      final strictConfig = LockedAppQuizConfig(
+        requiredCorrectAnswers: 6,
+        relockIntervalMinutes: 5,
+        quizTypeIds: const <String>['true_false'],
+        sourceFileNames: const <String>['reaction_source.txt'],
+        questionCountByType: const <QuizType, int>{QuizType.trueFalse: 6},
+      );
+
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        LockedAppQuizService.configPrefsKey: jsonEncode(<String, Object>{
+          'manual.strict.reaction.native': strictConfig.toMap(),
+        }),
+        LockedAppQuizService.progressPrefsKey: jsonEncode(<String, Object>{}),
+      });
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            switch (call.method) {
+              case 'getStudyFiles':
+                return <Map<String, Object?>>[
+                  <String, Object?>{
+                    'id': 11,
+                    'file_name': 'reaction_source.txt',
+                    'file_type': 'txt',
+                    'extracted_text': 'reaction source',
+                    'created_at': DateTime(2026, 1, 1).toIso8601String(),
+                  },
+                ];
+              case 'getQuestionsBySourceFile':
+                return List<Map<String, Object?>>.generate(
+                  6,
+                  (index) => _questionRow(
+                    id: 300 + index,
+                    prompt: 'Strict Native Question ${index + 1}',
+                    correctIndex: 0,
+                    optionA: 'True',
+                    optionB: 'False',
+                    questionType: QuizType.trueFalse.id,
+                  ),
+                );
+              case 'recordStudyStat':
+              case 'recordStudyAttempt':
+              case 'recordQuizSessionDuration':
+              case 'setTemporaryUnlock':
+                return null;
+              default:
+                return null;
+            }
+          });
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: QuizUnlockScreen(
+            packageName: 'manual.strict.reaction.native',
+            practiceMode: false,
+            enforceAssignedQuiz: true,
+            shuffleQuestions: false,
+          ),
+        ),
+      );
+
+      await tester.pumpAndSettle();
+
+      final dynamic state = tester.state(find.byType(QuizUnlockScreen));
+      state.debugSetQuizNativeForceEnabled(true);
+      state.debugSetQuizNativeMilestoneAvailability(<int>{5});
+      await tester.pumpAndSettle();
+
+      for (var i = 0; i < 5; i += 1) {
+        final trueButton = find.widgetWithText(FilledButton, 'True').first;
+        await tester.ensureVisible(trueButton);
+        await tester.pumpAndSettle();
+        await tester.tap(trueButton);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 80));
+      }
+
+      expect(
+        find.text('Milestone reached: 5 correct answers'),
+        findsOneWidget,
+      );
     },
   );
 }

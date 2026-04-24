@@ -10,7 +10,6 @@ import 'core/db/database_helper.dart';
 import 'core/i18n/app_strings.dart';
 import 'core/services/annual_focus_streak_service.dart';
 import 'core/services/app_launch_session_service.dart';
-import 'core/services/app_open_ad_service.dart';
 import 'core/services/achievement_service.dart';
 import 'core/services/achievement_unlock_feedback_service.dart';
 import 'core/services/banner_ad_service.dart';
@@ -201,46 +200,13 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
         return;
       }
 
-      if (_guidedSetupActive) {
-        unawaited(
-          OperationalEventService.logEvent(
-            'app_open_ad_skipped_guided_setup_active',
-          ),
-        );
-        return;
-      }
-
       final lockRequestSettled = await _waitForStartupLockRequestSettle();
       if (!mounted || !lockRequestSettled) {
-        unawaited(
-          OperationalEventService.logEvent(
-            'app_open_ad_skipped_lock_request_pending',
-            fields: {
-              'timeout_seconds': _startupLockRequestSettleTimeout.inSeconds,
-            },
-          ),
-        );
         return;
       }
 
       await (_monetizationInitializationFuture ??=
           _initializeMonetizationServices());
-
-      final isRootRouteCurrent = ModalRoute.of(context)?.isCurrent ?? false;
-      if (!isRootRouteCurrent || _index != 0) {
-        unawaited(
-          OperationalEventService.logEvent(
-            'app_open_ad_skipped_not_home_tab',
-            fields: {
-              'root_route_current': isRootRouteCurrent,
-              'current_tab': _index,
-            },
-          ),
-        );
-        return;
-      }
-
-      await AppOpenAdService.showOnColdStartIfEligible();
     } finally {
       final elapsed = DateTime.now().difference(startedAt);
       final remaining = _startupNoticeMinVisible - elapsed;
@@ -306,7 +272,6 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    AppOpenAdService.onLifecycleStateChanged(state);
     if (state == AppLifecycleState.resumed) {
       unawaited(AnnualFocusStreakService.syncOnAppOpen());
       unawaited(ReferralCouponService.instance.initializeOnStartup());
@@ -356,7 +321,6 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
       );
       await QuizActionAdService.initialize();
       await BannerAdService.initialize();
-      await AppOpenAdService.initializeForSession();
     } catch (_) {
       await OperationalEventService.logEvent(
         'monetization_services_init_failed',
@@ -973,7 +937,7 @@ class _StartupNoticeOverlay extends StatelessWidget {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'Loading... ${AppOpenAdService.startupAdExplanation}',
+                    'Loading... Preparing your workspace.',
                     textAlign: TextAlign.center,
                     style: theme.textTheme.bodyMedium?.copyWith(
                       color: colorScheme.onSurfaceVariant,

@@ -15,6 +15,10 @@ import 'operational_event_service.dart';
 class AppOpenAdService {
   AppOpenAdService._();
 
+  // App-open ads are intentionally disabled. Keep service surface so other
+  // ad formats can continue using shared monetization setup safely.
+  static const bool _appOpenAdsEnabled = false;
+
   static const String _googleTestAndroidAppOpenAdUnitId =
       'ca-app-pub-3940256099942544/9257395921';
   static const Duration appOpenAdDuration =
@@ -27,7 +31,8 @@ class AppOpenAdService {
   static const Duration _appOpenAdMaxAge = Duration(hours: 4);
   static const Duration _retryAfterNoFill = Duration(seconds: 30);
   static const Duration _retryAfterLoadFailure = Duration(seconds: 12);
-  static const String startupAdExplanation = 'This process may contain ads.';
+  static const String startupAdExplanation =
+      'Startup continues directly with no launch ad.';
 
   static bool _initialized = false;
   static Future<void>? _initializationFuture;
@@ -91,6 +96,12 @@ class AppOpenAdService {
   }
 
   static Future<void> initializeForSession() async {
+    if (!_appOpenAdsEnabled) {
+      _cancelScheduledRetry();
+      _disposeCachedAd();
+      _detachBillingSnapshotListener();
+      return;
+    }
     AppLaunchSessionService.startSessionIfNeeded();
     await MonetizationRuntimeConfigService.instance.ensureLoaded();
     _attachBillingSnapshotListener();
@@ -113,6 +124,9 @@ class AppOpenAdService {
   }
 
   static void onLifecycleStateChanged(AppLifecycleState state) {
+    if (!_appOpenAdsEnabled) {
+      return;
+    }
     final source = AppLaunchSessionService.recordLifecycleState(state);
     if (state == AppLifecycleState.resumed) {
       unawaited(
@@ -185,9 +199,7 @@ class AppOpenAdService {
       _cancelScheduledRetry();
       _disposeCachedAd();
       unawaited(
-        OperationalEventService.logEvent(
-          'ad_enforcement_app_open_suppressed',
-        ),
+        OperationalEventService.logEvent('ad_enforcement_app_open_suppressed'),
       );
       return;
     }
@@ -205,6 +217,9 @@ class AppOpenAdService {
     VoidCallback? onBeforeAdShown,
     Duration explanationLeadIn = const Duration(milliseconds: 650),
   }) async {
+    if (!_appOpenAdsEnabled) {
+      return false;
+    }
     final debugShowOverride = _debugShowColdStartAdOverride;
     if (debugShowOverride != null) {
       if (await _hasEntitlementAccess(forceRefresh: false)) {

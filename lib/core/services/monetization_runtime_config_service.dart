@@ -13,6 +13,8 @@ class MonetizationRuntimeConfig {
       'ca-app-pub-3940256099942544/5224354917';
   static const String googleTestAppOpenAdUnitId =
       'ca-app-pub-3940256099942544/9257395921';
+  static const String googleTestNativeAdUnitId =
+      'ca-app-pub-3940256099942544/2247696110';
   static const String _googleTestPublisherId = 'ca-app-pub-3940256099942544';
 
   const MonetizationRuntimeConfig({
@@ -20,6 +22,7 @@ class MonetizationRuntimeConfig {
     required this.bannerAdUnitId,
     required this.rewardedAdUnitId,
     required this.appOpenAdUnitId,
+    this.nativeAdUnitId = '',
     required this.removeAdsProductId,
     required this.billingBackendBaseUrl,
     required this.billingBackendSigningPublicKeyB64,
@@ -41,6 +44,7 @@ class MonetizationRuntimeConfig {
     const defaultAppOpenAdUnitId = useReleaseDefaults
         ? ''
         : googleTestAppOpenAdUnitId;
+    const defaultNativeAdUnitId = '';
 
     return MonetizationRuntimeConfig(
       admobAndroidAppId: const String.fromEnvironment(
@@ -58,6 +62,10 @@ class MonetizationRuntimeConfig {
       appOpenAdUnitId: const String.fromEnvironment(
         'ADMOB_ANDROID_APP_OPEN_AD_UNIT_ID',
         defaultValue: defaultAppOpenAdUnitId,
+      ),
+      nativeAdUnitId: const String.fromEnvironment(
+        'ADMOB_ANDROID_NATIVE_AD_UNIT_ID',
+        defaultValue: defaultNativeAdUnitId,
       ),
       removeAdsProductId: const String.fromEnvironment(
         'REMOVE_ADS_PRODUCT_ID',
@@ -94,6 +102,7 @@ class MonetizationRuntimeConfig {
   final String bannerAdUnitId;
   final String rewardedAdUnitId;
   final String appOpenAdUnitId;
+  final String nativeAdUnitId;
   final String removeAdsProductId;
   final String billingBackendBaseUrl;
   final String billingBackendSigningPublicKeyB64;
@@ -113,6 +122,7 @@ class MonetizationRuntimeConfig {
     return normalized == googleTestBannerAdUnitId ||
         normalized == googleTestRewardedAdUnitId ||
         normalized == googleTestAppOpenAdUnitId ||
+      normalized == googleTestNativeAdUnitId ||
         normalized.startsWith('$_googleTestPublisherId/');
   }
 
@@ -130,6 +140,7 @@ class MonetizationRuntimeConfig {
       bannerAdUnitId.trim(),
       rewardedAdUnitId.trim(),
       appOpenAdUnitId.trim(),
+      nativeAdUnitId.trim(),
     ];
     return configuredValues.any((value) {
       if (value.isEmpty) {
@@ -147,6 +158,7 @@ class MonetizationRuntimeConfig {
     String? bannerAdUnitId,
     String? rewardedAdUnitId,
     String? appOpenAdUnitId,
+    String? nativeAdUnitId,
     String? removeAdsProductId,
     String? billingBackendBaseUrl,
     String? billingBackendSigningPublicKeyB64,
@@ -160,6 +172,7 @@ class MonetizationRuntimeConfig {
       bannerAdUnitId: bannerAdUnitId ?? this.bannerAdUnitId,
       rewardedAdUnitId: rewardedAdUnitId ?? this.rewardedAdUnitId,
       appOpenAdUnitId: appOpenAdUnitId ?? this.appOpenAdUnitId,
+      nativeAdUnitId: nativeAdUnitId ?? this.nativeAdUnitId,
       removeAdsProductId: removeAdsProductId ?? this.removeAdsProductId,
       billingBackendBaseUrl:
           billingBackendBaseUrl ?? this.billingBackendBaseUrl,
@@ -212,6 +225,7 @@ class MonetizationRuntimeConfig {
         fallback.rewardedAdUnitId,
       ),
       appOpenAdUnitId: readString('appOpenAdUnitId', fallback.appOpenAdUnitId),
+      nativeAdUnitId: readString('nativeAdUnitId', fallback.nativeAdUnitId),
       removeAdsProductId: readString(
         'removeAdsProductId',
         fallback.removeAdsProductId,
