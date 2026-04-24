@@ -1,4 +1,4 @@
-import { GoogleAuth } from 'google-auth-library';
+import { OAuth2Client } from 'google-auth-library';
 
 
 const GOOGLE_ISSUERS = new Set([
