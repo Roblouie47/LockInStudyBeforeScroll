@@ -1,23 +1,50 @@
 import { OAuth2Client } from 'google-auth-library';
 
-const client = new OAuth2Client(CLIENT_ID);
+const audiences = (process.env.GOOGLE_OAUTH_AUDIENCES || '')
+  .split(/[ ,]+/)
+  .map((s) => s.trim())
+  .filter(Boolean);
 
-const ticket = await client.verifyIdToken({
-  idToken: idToken,
-  audience: CLIENT_ID,
-});
-
-const payload = ticket.getPayload();
-
-// Accept both issuer formats
-if (payload.iss !== 'accounts.google.com' && payload.iss !== 'https://accounts.google.com') {
-  throw new Error('Invalid issuer');
+if (audiences.length === 0) {
+  throw new Error('GOOGLE_OAUTH_AUDIENCES is required (comma/space-separated Google OAuth client IDs).');
 }
 
-const GOOGLE_ISSUERS = new Set([
-  'accounts.google.com',
-  'https://accounts.google.com',
-]);
+// Use the first audience as the CLIENT_ID for OAuth2Client
+const client = new OAuth2Client(audiences[0]);
+
+export class GooglePlayTokenVerifier {
+  constructor({ audiences: customAudiences, verifier, clock = () => Date.now() } = {}) {
+    this._audiences = customAudiences?.length ? customAudiences : audiences;
+    this._verifier = verifier ?? client;
+    this._clock = clock;
+  }
+
+  async verifyIdToken(idToken) {
+    const ticket = await this._verifier.verifyIdToken({
+      idToken,
+      audience: this._audiences,
+    });
+
+    const payload = ticket.getPayload();
+    const issuer = String(payload.iss || '').trim();
+
+    const GOOGLE_ISSUERS = new Set([
+      'accounts.google.com',
+      'https://accounts.google.com',
+    ]);
+
+    if (!GOOGLE_ISSUERS.has(issuer)) {
+      throw new Error('Google token issuer is invalid.');
+    }
+
+    // … keep your subject, exp, audience checks here …
+    return {
+      googleSub: payload.sub,
+      issuer,
+      audience: payload.aud,
+    };
+  }
+}
 
 export class GooglePlayTokenVerifier {
   // default the whole param to an empty object to avoid undefined destructuring
