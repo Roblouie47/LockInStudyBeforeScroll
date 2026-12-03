@@ -4,12 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../../../../core/models/models.dart';
-import '../../../../core/repositories/local_first_repository.dart';
-import '../../../../core/theme/layout_tokens.dart';
-import '../../../../core/widgets/app_surfaces.dart';
-import '../../../../core/widgets/inline_banner_ad_slot.dart';
-import '../../../../core/widgets/modern_toast.dart';
+import '../../../core/models/models.dart';
+import '../../../core/repositories/local_first_repository.dart';
+import '../../../core/theme/layout_tokens.dart';
+import '../../../core/widgets/app_surfaces.dart';
+import '../../../core/widgets/inline_banner_ad_slot.dart';
+import '../../../core/widgets/modern_toast.dart';
 
 class NotesReviewScreen extends StatelessWidget {
   const NotesReviewScreen({super.key, this.initialSearchQuery});

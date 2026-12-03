@@ -154,14 +154,13 @@ Behavioral notes:
 - com.android.vending.BILLING
 - PACKAGE_USAGE_STATS
 - FOREGROUND_SERVICE
-- FOREGROUND_SERVICE_DATA_SYNC
+- FOREGROUND_SERVICE_SPECIAL_USE
 - POST_NOTIFICATIONS
-- RECEIVE_BOOT_COMPLETED
 - Optional Accessibility service binding for reliability behavior
 
 ### 8.2 Why they are used
 - App lock trigger detection and enforcement (Usage Access/Overlay/Accessibility reliability path).
-- Background lock monitoring continuity (foreground service + notifications + boot restore).
+- User-started background lock monitoring with an ongoing notification and Stop action. Start it again after reboot.
 - Billing and rewarded ad functionality.
 
 ### 8.3 Package visibility

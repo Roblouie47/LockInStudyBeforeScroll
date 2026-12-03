@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 
+import 'ad_consent_service.dart';
 import 'admob_runtime_diagnostics_service.dart';
 import 'billing_service.dart';
 import 'monetization_runtime_config_service.dart';
@@ -56,6 +57,10 @@ class BannerAdService {
         adUnitId: bannerAdUnitId,
       );
       _log('SDK initialize skipped by test override.');
+      return;
+    }
+
+    if (!await AdConsentService.canRequestAds()) {
       return;
     }
 
@@ -119,6 +124,7 @@ class BannerAdService {
       return false;
     }
 
+    if (!await AdConsentService.canRequestAds()) return false;
     await initialize();
     return true;
   }

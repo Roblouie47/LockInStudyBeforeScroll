@@ -1,5 +1,9 @@
 # Release Verification Checklist
 
+## Current candidate status
+
+The working-tree candidate based on commit `44df7fd` and version `1.1.8+2026041118` still needs a signed AAB and device validation. The checked entries and build ID below describe the historical candidate. Create a fresh evidence record using the signed candidate commit and versionCode from CI, and keep public rollout on hold until it passes.
+
 ## PR Changelog (Release Gate Summary)
 
 - Internal track status: READY.

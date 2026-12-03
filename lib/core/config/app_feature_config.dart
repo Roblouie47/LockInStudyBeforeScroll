@@ -36,27 +36,30 @@ class AppFeatureConfig {
     'GOOGLE_SIGN_IN_SERVER_CLIENT_ID',
     defaultValue: '',
   );
+  static const String accountDeletionUrl = String.fromEnvironment(
+    'ACCOUNT_DELETION_URL',
+  );
+  static const String privacyPolicyUrl = String.fromEnvironment(
+    'PRIVACY_POLICY_URL',
+  );
+
+  static Uri? parsePublicHttpsUrl(String value) {
+    final uri = Uri.tryParse(value.trim());
+    return uri != null &&
+            uri.scheme == 'https' &&
+            uri.host.isNotEmpty &&
+            uri.userInfo.isEmpty
+        ? uri
+        : null;
+  }
+
   static const String referralDeepLinkHost = String.fromEnvironment(
     'REFERRAL_DEEP_LINK_HOST',
     defaultValue: 'lockin.app',
   );
-  static const String referralInvitePath = String.fromEnvironment(
-    'REFERRAL_INVITE_PATH',
-    defaultValue: '/invite',
-  );
-
-  static Set<String> get referralDeepLinkAllowedHosts {
-    final normalizedHost = referralDeepLinkHost.trim().toLowerCase();
-    if (normalizedHost.isEmpty) {
-      return const <String>{'lockin.app', 'www.lockin.app'};
-    }
-
-    if (normalizedHost.startsWith('www.') && normalizedHost.length > 4) {
-      return <String>{normalizedHost, normalizedHost.substring(4)};
-    }
-
-    return <String>{normalizedHost, 'www.$normalizedHost'};
-  }
+  static Set<String> get referralDeepLinkAllowedHosts => {
+    referralDeepLinkHost.trim().toLowerCase(),
+  };
 
   static String get aiIntegrationNoticeMessage =>
       'AI Integration unlocks after 2,000 downloads. Share the app to unlock it sooner.';

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 
+import 'ad_consent_service.dart';
 import 'admob_runtime_diagnostics_service.dart';
 import 'ad_timing_policy.dart';
 import 'app_launch_session_service.dart';
@@ -119,6 +120,7 @@ class AppOpenAdService {
       return;
     }
 
+    if (!await AdConsentService.canRequestAds()) return;
     await _ensureMobileAdsInitialized();
     unawaited(_primeAdIfNeeded());
   }
@@ -265,6 +267,11 @@ class AppOpenAdService {
           ),
         );
       }
+      return false;
+    }
+
+    if (!await AdConsentService.canRequestAds()) {
+      _disposeCachedAd();
       return false;
     }
 
@@ -436,6 +443,10 @@ class AppOpenAdService {
     }
     if (await _hasEntitlementAccess(forceRefresh: false)) {
       _cancelScheduledRetry();
+      _disposeCachedAd();
+      return null;
+    }
+    if (!await AdConsentService.canRequestAds()) {
       _disposeCachedAd();
       return null;
     }

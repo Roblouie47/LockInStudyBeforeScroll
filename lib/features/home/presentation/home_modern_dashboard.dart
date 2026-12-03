@@ -6,19 +6,19 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
-import '../../../../core/i18n/app_strings.dart';
-import '../../../../core/models/models.dart';
-import '../../../../core/theme/app_theme.dart';
-import '../../../../core/theme/layout_tokens.dart';
-import '../../../../core/widgets/app_surfaces.dart';
-import '../../../../core/widgets/inline_banner_ad_slot.dart';
-import '../../../../core/services/issue_report_service.dart';
-import '../../../../core/services/launch_metrics_service.dart';
-import '../../../../core/services/native_channel_service.dart';
-import '../../../../core/services/onboarding_service.dart';
-import '../../../../core/services/operational_event_service.dart';
-import '../../../../core/services/quiz_action_ad_service.dart';
-import '../../../../core/services/referral_coupon_service.dart';
+import '../../../core/i18n/app_strings.dart';
+import '../../../core/models/models.dart';
+import '../../../core/theme/app_theme.dart';
+import '../../../core/theme/layout_tokens.dart';
+import '../../../core/widgets/app_surfaces.dart';
+import '../../../core/widgets/inline_banner_ad_slot.dart';
+import '../../../core/services/issue_report_service.dart';
+import '../../../core/services/launch_metrics_service.dart';
+import '../../../core/services/native_channel_service.dart';
+import '../../../core/services/onboarding_service.dart';
+import '../../../core/services/operational_event_service.dart';
+import '../../../core/services/quiz_action_ad_service.dart';
+import '../../../core/services/referral_coupon_service.dart';
 import '../../referral/presentation/referral_leaderboard_screen.dart';
 import '../../quiz/presentation/take_quiz_setup_screen.dart';
 import '../../trust/presentation/data_trust_center_screen.dart';
@@ -414,6 +414,8 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   void _setMonitoringHealthIfChanged(MonitoringHealthModel health) {
     final previous = _monitoringHealth;
     if (previous?.isRunning == health.isRunning &&
+        previous?.protectionEnabled == health.protectionEnabled &&
+        previous?.monitorFailure == health.monitorFailure &&
         previous?.lastHeartbeatAtMs == health.lastHeartbeatAtMs) {
       return;
     }
@@ -812,7 +814,12 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     if (!_hasAllRequiredPermissions) {
       return 'Permissions required';
     }
-    return 'Protection Off';
+    if (_monitoringHealth?.monitorFailure != null) {
+      return 'Protection could not start';
+    }
+    return _monitoringHealth?.protectionEnabled == true
+        ? 'Protection paused'
+        : 'Protection Off';
   }
 
   String get _protectionStatusSubtitle {
@@ -829,6 +836,12 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     }
     if (!_hasAllRequiredPermissions) {
       return 'Enable Usage Access and Overlay.';
+    }
+    if (_monitoringHealth?.monitorFailure != null) {
+      return 'Android could not start protection. Check permissions and retry.';
+    }
+    if (_monitoringHealth?.protectionEnabled == true) {
+      return 'Start protection again after a reboot or system stop.';
     }
     return 'Turn on protection when you are ready.';
   }
@@ -950,6 +963,8 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
         return;
       }
       await _loadPermissions();
+      await _loadMonitoringHealth();
+      if (!mounted) return;
       final missing = _missingPermissions
           .map((p) => _permissionTitles[p] ?? p)
           .join(', ');
@@ -1117,8 +1132,12 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                         placement: BannerAdPlacement.homeTop,
                       ),
                       const SizedBox(height: 12),
-                      _buildLeaderboardPreviewCard(theme),
-                      const SizedBox(height: AppLayoutTokens.compactSectionGap),
+                      if (ReferralCouponService.instance.isAvailable) ...[
+                        _buildLeaderboardPreviewCard(theme),
+                        const SizedBox(
+                          height: AppLayoutTokens.compactSectionGap,
+                        ),
+                      ],
                       RepaintBoundary(child: _buildActionPanel(theme)),
                       const SizedBox(height: AppLayoutTokens.sectionGap),
                       if (!_hasAllRequiredPermissions) ...[
@@ -1614,6 +1633,29 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
             ),
           ),
           const SizedBox(height: 16),
+          if (!_isProtectionRunning && _hasAllRequiredPermissions) ...[
+            const Text(
+              'If protection keeps pausing, check LockIn’s app battery settings. '
+              'The setting name varies by device.',
+              style: TextStyle(color: Colors.white),
+            ),
+            TextButton(
+              style: TextButton.styleFrom(foregroundColor: Colors.white),
+              onPressed: () async {
+                try {
+                  await NativeChannelService.openBatteryOptimizationSettings();
+                } on PlatformException {
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Open Android Settings and find LockIn under Apps.'),
+                    ),
+                  );
+                }
+              },
+              child: const Text('Battery settings'),
+            ),
+          ],
           ...metrics.asMap().entries.map((entry) {
             return Padding(
               padding: EdgeInsets.only(
@@ -1857,17 +1899,18 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
           context,
         ).push(MaterialPageRoute(builder: (_) => const TakeQuizSetupScreen())),
       ),
-      _QuickActionItem(
-        title: 'Invite Friends',
-        subtitle: 'Share your referral link. You +2, friend +2 coupons.',
-        icon: Icons.group_add_rounded,
-        accent: AppTheme.successColor,
-        semanticsLabel: 'Invite Friends',
-        iconSemanticLabel: 'Invite Friends',
-        onTap: () => Navigator.of(context).push(
-          MaterialPageRoute(builder: (_) => const DataTrustCenterScreen()),
+      if (ReferralCouponService.instance.isAvailable)
+        _QuickActionItem(
+          title: 'Invite Friends',
+          subtitle: 'Share your referral link. You +2, friend +2 coupons.',
+          icon: Icons.group_add_rounded,
+          accent: AppTheme.successColor,
+          semanticsLabel: 'Invite Friends',
+          iconSemanticLabel: 'Invite Friends',
+          onTap: () => Navigator.of(context).push(
+            MaterialPageRoute(builder: (_) => const DataTrustCenterScreen()),
+          ),
         ),
-      ),
       _QuickActionItem(
         title: 'Support',
         subtitle: 'Help, sync, and ad status.',

@@ -336,6 +336,10 @@ class ReferralCouponService {
       'referral_coupon_pending_consume_step4_draft_id_v1';
   static const String _pendingConsumeStep4CreationSessionIdKey =
       'referral_coupon_pending_consume_step4_creation_session_id_v1';
+  static const String _suppressSilentSignInKey =
+      'referral_suppress_silent_sign_in_v1';
+  static const String activeCreationCouponSessionStateKey =
+      'upload_active_creation_coupon_session_v1';
   static const String _pendingCreationCouponActionsKey =
       'referral_coupon_pending_creation_actions_v1';
   static const int _displayNameMinLength = 3;
@@ -405,7 +409,7 @@ class ReferralCouponService {
 
   bool get _isAndroidPlatform => Platform.isAndroid;
 
-  bool get _isServiceEnabled {
+  bool get isAvailable {
     final debugOverride = _debugServiceEnabledOverride;
     if (debugOverride != null) {
       return debugOverride;
@@ -413,11 +417,29 @@ class ReferralCouponService {
     if (!_isAndroidPlatform) {
       return false;
     }
-    return _resolveBackendBaseUri() != null;
+    final backend = _resolveBackendBaseUri();
+    if (backend == null) {
+      return false;
+    }
+    if (!kReleaseMode) {
+      return true;
+    }
+    final deletionPage = AppFeatureConfig.parsePublicHttpsUrl(
+      AppFeatureConfig.accountDeletionUrl,
+    );
+    final policyPage = AppFeatureConfig.parsePublicHttpsUrl(
+      AppFeatureConfig.privacyPolicyUrl,
+    );
+    return AppFeatureConfig.googleSignInServerClientId.trim().isNotEmpty &&
+        deletionPage != null &&
+        policyPage != null &&
+        PinnedHttpClient.parseSha256Pins(
+          AppFeatureConfig.referralBackendTlsPins,
+        ).isNotEmpty;
   }
 
   Future<void> initializeOnStartup({bool forceRefresh = false}) {
-    if (!_isServiceEnabled) {
+    if (!isAvailable) {
       _setSnapshot(
         currentSnapshot.copyWith(authenticated: false, lastError: null),
       );
@@ -449,6 +471,11 @@ class ReferralCouponService {
         _setSnapshot(
           currentSnapshot.copyWith(pendingReferralCode: pendingCode),
         );
+      }
+
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.getBool(_suppressSilentSignInKey) == true) {
+        return;
       }
 
       final account = await _signInSilently();
@@ -523,7 +550,7 @@ class ReferralCouponService {
   }
 
   Future<bool> signInInteractive() async {
-    if (!_isServiceEnabled) {
+    if (!isAvailable) {
       return false;
     }
 
@@ -560,6 +587,8 @@ class ReferralCouponService {
         return false;
       }
 
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_suppressSilentSignInKey);
       await _writeSecure(_secureSessionTokenKey, auth.sessionToken);
       _setSnapshot(
         currentSnapshot.copyWith(
@@ -599,6 +628,52 @@ class ReferralCouponService {
     _setSnapshot(ReferralCouponSnapshot.initial.copyWith(lastError: null));
   }
 
+  Future<bool> deleteAccount() async {
+    if (!isAvailable || !currentSnapshot.authenticated) {
+      return false;
+    }
+    final sessionToken = await _readSecure(_secureSessionTokenKey);
+    if (sessionToken == null || sessionToken.isEmpty) {
+      return false;
+    }
+    final account = await _signInSilently() ?? await _signInInteractive();
+    if (account == null) {
+      return false;
+    }
+    final idToken = await _resolveGoogleIdToken(account);
+    if (idToken == null) {
+      return false;
+    }
+    try {
+      await _requestJson(
+        method: 'DELETE',
+        endpointPath: '/me',
+        sessionToken: sessionToken,
+        body: {'idToken': idToken},
+      );
+    } catch (_) {
+      return false;
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_suppressSilentSignInKey, true);
+    await signOut();
+    for (final key in [
+      _pendingReferralCodeKey,
+      _pendingReferralRequestIdKey,
+      _pendingConsumeStep1RequestIdKey,
+      _pendingConsumeStep1DraftIdKey,
+      _pendingConsumeStep1CreationSessionIdKey,
+      _pendingConsumeStep4RequestIdKey,
+      _pendingConsumeStep4DraftIdKey,
+      _pendingConsumeStep4CreationSessionIdKey,
+      _pendingCreationCouponActionsKey,
+      activeCreationCouponSessionStateKey,
+    ]) {
+      await prefs.remove(key);
+    }
+    return true;
+  }
+
   String? validateDisplayNameInput(String value) {
     final normalized = value.trim();
     if (normalized.length < _displayNameMinLength ||
@@ -633,7 +708,7 @@ class ReferralCouponService {
       return result;
     }
 
-    if (!_isServiceEnabled) {
+    if (!isAvailable) {
       return const DisplayNameSetResult(
         ok: false,
         error: 'Referral service is unavailable right now.',
@@ -706,7 +781,7 @@ class ReferralCouponService {
       return debugOverride(period: period, limit: safeLimit);
     }
 
-    if (!_isServiceEnabled) {
+    if (!isAvailable) {
       throw StateError('Referral service is unavailable.');
     }
 
@@ -781,7 +856,7 @@ class ReferralCouponService {
   }
 
   Future<bool> shareReferralLink() async {
-    if (!_isServiceEnabled) {
+    if (!isAvailable) {
       return false;
     }
 
@@ -889,7 +964,7 @@ class ReferralCouponService {
   Future<ReferralRedeemResult?> redeemPendingReferralIfPossible({
     required String source,
   }) async {
-    if (!_isServiceEnabled) {
+    if (!isAvailable) {
       return null;
     }
 
@@ -966,7 +1041,7 @@ class ReferralCouponService {
       return debugOverride(purpose: purpose, quizDraftId: quizDraftId);
     }
 
-    if (!_isServiceEnabled) {
+    if (!isAvailable) {
       return CouponConsumeResult.notConsumed(
         remainingBalance: currentSnapshot.couponBalance,
         message: 'Referral coupons are unavailable right now.',
@@ -1236,7 +1311,7 @@ class ReferralCouponService {
   }
 
   Future<void> processPendingCreationCouponActions() {
-    if (!_isServiceEnabled) {
+    if (!isAvailable) {
       return Future<void>.value();
     }
 
@@ -1809,14 +1884,14 @@ class ReferralCouponService {
         response = await client
             .get(uri, headers: headers)
             .timeout(const Duration(seconds: 12));
-      } else if (method == 'POST') {
-        response = await client
-            .post(
-              uri,
-              headers: headers,
-              body: body == null ? null : jsonEncode(body),
-            )
-            .timeout(const Duration(seconds: 12));
+      } else if (method == 'POST' || method == 'DELETE') {
+        final request = http.Request(method, uri)..headers.addAll(headers);
+        if (body != null) {
+          request.body = jsonEncode(body);
+        }
+        response = await (() async {
+          return http.Response.fromStream(await client.send(request));
+        })().timeout(const Duration(seconds: 12));
       } else {
         throw StateError('Unsupported method $method.');
       }

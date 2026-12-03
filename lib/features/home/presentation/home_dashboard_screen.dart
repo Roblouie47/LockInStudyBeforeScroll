@@ -4,15 +4,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
 
-import '../../../../core/models/models.dart';
-import '../../../../core/services/billing_service.dart';
-import '../../../../core/services/issue_report_service.dart';
-import '../../../../core/services/launch_metrics_service.dart';
-import '../../../../core/theme/app_theme.dart';
+import '../../../core/models/models.dart';
+import '../../../core/services/billing_service.dart';
+import '../../../core/services/issue_report_service.dart';
+import '../../../core/services/launch_metrics_service.dart';
+import '../../../core/theme/app_theme.dart';
 import '../../quiz/presentation/quiz_unlock_screen.dart';
-import '../../../../core/services/native_channel_service.dart';
-import '../../../../core/services/onboarding_service.dart';
-import '../../../../core/services/sync_queue_service.dart';
+import '../../../core/services/native_channel_service.dart';
+import '../../../core/services/onboarding_service.dart';
+import '../../../core/services/sync_queue_service.dart';
 
 class HomeDashboardScreen extends StatefulWidget {
   const HomeDashboardScreen({
@@ -49,7 +49,6 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
   MonitoringHealthModel? _monitoringHealth;
   bool _syncInProgress = false;
   bool _checkingMonitoringHealth = false;
-  DateTime? _lastAutoRecoverAttemptAt;
   bool _permissionCoachRunning = false;
   bool _permissionCoachInitialized = false;
   bool _supportSheetOpen = false;
@@ -134,7 +133,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     _loadOnboarding();
     _loadBilling();
     _loadStabilityChecks();
-    _refreshMonitoringHealth(runAutoRecover: true);
+    _refreshMonitoringHealth();
     _loadSyncStatus();
   }
 
@@ -169,7 +168,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
       _loadOnboarding();
       _loadBilling();
       _loadStabilityChecks();
-      _refreshMonitoringHealth(runAutoRecover: true);
+      _refreshMonitoringHealth();
       _loadSyncStatus();
       return;
     }
@@ -771,7 +770,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
     }
   }
 
-  Future<void> _refreshMonitoringHealth({bool runAutoRecover = false}) async {
+  Future<void> _refreshMonitoringHealth() async {
     if (!mounted) {
       return;
     }
@@ -785,45 +784,6 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
       _monitoringHealth = health;
       _checkingMonitoringHealth = false;
     });
-
-    if (runAutoRecover) {
-      await _autoRecoverMonitoringIfNeeded();
-    }
-  }
-
-  Future<void> _autoRecoverMonitoringIfNeeded() async {
-    if (!mounted) {
-      return;
-    }
-    if (!_hasAllRequiredPermissions || _isProtectionActive) {
-      return;
-    }
-
-    final now = DateTime.now();
-    if (_lastAutoRecoverAttemptAt != null &&
-        now.difference(_lastAutoRecoverAttemptAt!) <
-            const Duration(seconds: 30)) {
-      return;
-    }
-
-    _lastAutoRecoverAttemptAt = now;
-    try {
-      await NativeChannelService.startMonitoring();
-      await Future<void>.delayed(const Duration(milliseconds: 600));
-      await _loadStabilityChecks();
-      final health = await NativeChannelService.getMonitoringHealth();
-      if (!mounted) {
-        return;
-      }
-      setState(() => _monitoringHealth = health);
-      if (_isProtectionActive) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Protection auto-recovered on resume.')),
-        );
-      }
-    } catch (_) {
-      // Silent fail: user can still use one-tap repair action.
-    }
   }
 
   Future<void> _runPermissionCoachIfNeeded() async {
@@ -998,8 +958,8 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
       ),
       _ReliabilitySignal(
         label: 'Reboot persistence',
-        healthy: _stabilityChecks['boot_receiver_enabled'] == true,
-        detail: 'Boot receiver should restart monitor after device reboot',
+        healthy: true,
+        detail: 'Open LockIn and start protection after reboot.',
       ),
     ];
   }
@@ -1568,7 +1528,7 @@ class _HomeDashboardScreenState extends State<HomeDashboardScreen>
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    'Reboot enforcement: Boot receiver is ${_stabilityChecks['boot_receiver_enabled'] == true ? 'configured' : 'not configured'}; if lock does not trigger after reboot, use one-tap repair below.',
+                    'After reboot, open LockIn and start protection again.',
                     style: Theme.of(context).textTheme.bodyMedium,
                   ),
                   const SizedBox(height: 10),

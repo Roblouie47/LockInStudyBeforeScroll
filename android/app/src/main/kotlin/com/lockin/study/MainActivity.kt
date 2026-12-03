@@ -5,7 +5,6 @@ import android.content.ClipData
 import android.content.ClipDescription
 import android.content.Intent
 import android.net.Uri
-import android.content.ComponentName
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
@@ -27,6 +26,7 @@ import com.lockin.study.service.LockIntentSecurity
 import com.lockin.study.service.LockedAppsStore
 import com.lockin.study.service.MonitoringDiagnostics
 import com.lockin.study.service.PermissionUtils
+import com.lockin.study.service.ProtectionSettings
 import com.lockin.study.util.AppLaunchHelper
 import com.lockin.study.util.DocumentTextExtractor
 import com.lockin.study.util.nlp.NlpQuestionGenerator
@@ -63,6 +63,7 @@ class MainActivity : FlutterActivity() {
     private val channelName = "lockin/native"
     private val securityLogTag = "LockInSecurity"
     private var pendingLockPayload: Map<String, Any?>? = null
+    private var acceptedLockRequestToken: String? = null
     private val repository by lazy { LockInRepository(this) }
     private val trustedInstallerPackages = setOf("com.android.vending", "com.google.android.feedback")
     private val knownHookPackages = listOf(
@@ -100,17 +101,24 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        pendingLockPayload = consumeLockPayload(intent)
+        consumeLockPayload(intent)?.let { pendingLockPayload = it }
     }
 
     override fun onResume() {
         super.onResume()
+        LockLaunchCoordinator.setActivityResumed(true)
         if (pendingLockPayload == null) {
             pendingLockPayload = consumeLockPayload(intent)
         }
     }
 
+    override fun onPause() {
+        LockLaunchCoordinator.setActivityResumed(false)
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        LockLaunchCoordinator.onActivityDestroyed(acceptedLockRequestToken)
         super.onDestroy()
         nativeScope.cancel()
         synchronized(heavyRequestLock) {
@@ -141,6 +149,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun extractLockPayload(intent: Intent?): Map<String, Any?>? {
+        if (!ProtectionSettings.canPresentQuiz(this)) return null
         val request = LockIntentSecurity.extractLockRequest(intent)
             ?: return null
         val requestToken = request.nonce.trim()
@@ -162,6 +171,7 @@ class MainActivity : FlutterActivity() {
             return null
         }
 
+        acceptedLockRequestToken = requestToken
         return mapOf(
             "showLockOverlay" to true,
             "lockedPackage" to payload.packageName,
@@ -217,7 +227,8 @@ class MainActivity : FlutterActivity() {
         )
 
         if (event.equals("route_displayed", ignoreCase = true) ||
-            event.equals("route_dismissed", ignoreCase = true)
+            event.equals("route_dismissed", ignoreCase = true) ||
+            event.equals("route_launch_failed", ignoreCase = true)
         ) {
             maybeClearPendingLockPayload(
                 requestToken = requestToken,
@@ -241,30 +252,12 @@ class MainActivity : FlutterActivity() {
         val hasAll = PermissionUtils.hasAllRequiredPermissions(this)
         val powerManager = getSystemService(POWER_SERVICE) as PowerManager
         val batteryOptimizationIgnored = powerManager.isIgnoringBatteryOptimizations(packageName)
-        val receiverEnabled = try {
-            val info = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                packageManager.getReceiverInfo(
-                    ComponentName(this, com.lockin.study.receiver.BootCompletedReceiver::class.java),
-                    PackageManager.ComponentInfoFlags.of(0)
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                packageManager.getReceiverInfo(
-                    ComponentName(this, com.lockin.study.receiver.BootCompletedReceiver::class.java),
-                    0
-                )
-            }
-            info.enabled
-        } catch (_: Exception) {
-            false
-        }
-
         return mapOf(
             "permissions_healthy" to hasAll,
             "battery_optimization_ignored" to batteryOptimizationIgnored,
             "device_manufacturer" to Build.MANUFACTURER,
             "device_model" to Build.MODEL,
-            "boot_receiver_enabled" to receiverEnabled,
+            "boot_receiver_enabled" to false,
             "monitor_start_allowed" to hasAll,
             "force_stop_requires_manual_restart" to true
         )
@@ -810,11 +803,24 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         PDFBoxResourceLoader.init(applicationContext)
 
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
-            .setMethodCallHandler { call, result ->
+        val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
+        channel.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "checkPermissions" -> {
                         result.success(PermissionUtils.permissionStatus(this))
+                    }
+                    "openHttpsUrl" -> {
+                        val uri = Uri.parse(call.arguments as? String ?: "")
+                        if (uri.scheme != "https" || uri.host.isNullOrBlank() || uri.userInfo != null) {
+                            result.success(false)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            startActivity(Intent(Intent.ACTION_VIEW, uri))
+                            result.success(true)
+                        } catch (_: ActivityNotFoundException) {
+                            result.success(false)
+                        }
                     }
                     "openUsageAccessSettings" -> {
                         startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
@@ -833,9 +839,19 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
                     "openBatteryOptimizationSettings" -> {
-                        val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                        startActivity(intent)
-                        result.success(true)
+                        try {
+                            try {
+                                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                            } catch (_: ActivityNotFoundException) {
+                                startActivity(Intent(
+                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.parse("package:$packageName"),
+                                ))
+                            }
+                            result.success(true)
+                        } catch (_: ActivityNotFoundException) {
+                            result.error("SETTINGS_UNAVAILABLE", "Open LockIn in Android app settings", null)
+                        }
                     }
                     "launchIssueReportEmail" -> {
                         val args = call.arguments as? Map<*, *>
@@ -854,14 +870,37 @@ class MainActivity : FlutterActivity() {
                             )
                             return@setMethodCallHandler
                         }
-                        ContextCompat.startForegroundService(
-                            this,
-                            Intent(this, ForegroundAppMonitorService::class.java)
-                        )
-                        result.success(true)
+                        val wasEnabled = ProtectionSettings.isEnabled(this)
+                        if (!ProtectionSettings.setEnabled(this, true)) {
+                            result.error("PROTECTION_SAVE_FAILED", "Could not save protection settings", null)
+                            return@setMethodCallHandler
+                        }
+                        ForegroundAppMonitorService.clearStartFailure()
+                        try {
+                            ContextCompat.startForegroundService(
+                                this,
+                                Intent(this, ForegroundAppMonitorService::class.java)
+                            )
+                            result.success(true)
+                        } catch (error: RuntimeException) {
+                            ProtectionSettings.setEnabled(this, wasEnabled)
+                            ForegroundAppMonitorService.recordStartFailure(
+                                if (error is SecurityException) "foreground_service_permission_denied"
+                                else "foreground_service_start_rejected"
+                            )
+                            result.error("MONITOR_START_FAILED", "Android rejected the protection service start", null)
+                        }
                     }
                     "stopMonitoring" -> {
+                        if (!ProtectionSettings.setEnabled(this, false)) {
+                            result.error("PROTECTION_SAVE_FAILED", "Could not save protection settings", null)
+                            return@setMethodCallHandler
+                        }
+                        pendingLockPayload = null
+                        ForegroundAppMonitorService.clearStartFailure()
+                        LockLaunchCoordinator.cancelActiveRequest()
                         stopService(Intent(this, ForegroundAppMonitorService::class.java))
+                        channel.invokeMethod("protectionStopped", null)
                         result.success(true)
                     }
                     "getLaunchableApps" -> {
@@ -976,7 +1015,10 @@ class MainActivity : FlutterActivity() {
                         result.success(MonitoringDiagnostics.snapshot(this))
                     }
                     "getMonitoringHealth" -> {
-                        result.success(ForegroundAppMonitorService.currentHealthSnapshot())
+                        result.success(
+                            ForegroundAppMonitorService.currentHealthSnapshot() +
+                                ("protection_enabled" to ProtectionSettings.isEnabled(this))
+                        )
                     }
                     "getStabilityChecks" -> {
                         result.success(buildStabilityChecks())
@@ -1025,10 +1067,17 @@ class MainActivity : FlutterActivity() {
                             )
                         }
 
+                        LockedAppsStore.saveRules(this, rules)
                         LockedAppsStore.replace(packageNames, rules)
                         result.success(true)
                     }
                     "consumePendingLockRequest" -> {
+                        val token = pendingLockPayload?.get("lockRequestToken") as? String
+                        if (!ProtectionSettings.canEnforce(this) ||
+                            !LockLaunchCoordinator.isCurrentRequest(token)
+                        ) {
+                            pendingLockPayload = null
+                        }
                         result.success(pendingLockPayload)
                     }
                     "reportLockOverlayLaunchEvent" -> {

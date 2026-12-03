@@ -372,7 +372,7 @@ function Invoke-Flutter {
     try {
         & .\scripts\flutter_ascii.cmd @Arguments
         if ($LASTEXITCODE -ne 0) {
-            throw "Flutter command failed: flutter $($Arguments -join ' ')"
+            throw "Flutter command failed: flutter $($Arguments[0])"
         }
     } finally {
         Pop-Location
@@ -408,11 +408,16 @@ $requiredReleaseKeys = @(
     'BILLING_BACKEND_SIGNING_PUBLIC_KEY_B64',
     'BILLING_BACKEND_TLS_PINS',
     'PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER',
-    'EXPECTED_RELEASE_SIGNING_CERT_SHA256'
+    'EXPECTED_RELEASE_SIGNING_CERT_SHA256',
+    'PRIVACY_POLICY_URL'
 )
 
 $optionalReleaseKeys = @(
     'REFERRAL_DEEP_LINK_HOST',
+    'REFERRAL_BACKEND_BASE_URL',
+    'REFERRAL_BACKEND_TLS_PINS',
+    'GOOGLE_SIGN_IN_SERVER_CLIENT_ID',
+    'ACCOUNT_DELETION_URL',
     'ISSUE_REPORT_ENDPOINT',
     'ISSUE_REPORT_AUTH_SESSION_ENDPOINT',
     'ISSUE_REPORT_TLS_PINS',
@@ -586,6 +591,10 @@ if ($localAiLoopbackEnabled) {
     }
 }
 
+if (-not (Test-ValidHttpsUrl -Value $resolvedReleaseConfig['PRIVACY_POLICY_URL'])) {
+    throw 'PRIVACY_POLICY_URL must be a public HTTPS URL.'
+}
+
 $referralDeepLinkHost = $resolvedReleaseConfig['REFERRAL_DEEP_LINK_HOST']
 if (-not [string]::IsNullOrWhiteSpace($referralDeepLinkHost)) {
     $normalizedReferralDeepLinkHost = $referralDeepLinkHost.Trim().ToLowerInvariant()
@@ -598,6 +607,11 @@ if (-not [string]::IsNullOrWhiteSpace($referralDeepLinkHost)) {
 
 $dartDefineKeys = @(
     'REFERRAL_DEEP_LINK_HOST',
+    'REFERRAL_BACKEND_BASE_URL',
+    'REFERRAL_BACKEND_TLS_PINS',
+    'GOOGLE_SIGN_IN_SERVER_CLIENT_ID',
+    'ACCOUNT_DELETION_URL',
+    'PRIVACY_POLICY_URL',
     'ISSUE_REPORT_ENDPOINT',
     'ISSUE_REPORT_AUTH_SESSION_ENDPOINT',
     'ISSUE_REPORT_TLS_PINS',
@@ -672,6 +686,13 @@ if (-not (Test-Path $storeFileAbsolute)) {
 if ((Get-Item $storeFileAbsolute).PSIsContainer) {
     throw "Release keystore path is invalid: $storeFileAbsolute"
 }
+
+$flutterVersion = (Invoke-Flutter -Arguments @('--version', '--machine') | Out-String) | ConvertFrom-Json
+if ($flutterVersion.frameworkVersion -ne '3.41.4') {
+    throw "Use Flutter 3.41.4 for release builds. Found $($flutterVersion.frameworkVersion)."
+}
+
+Invoke-Flutter -Arguments @('pub', 'get', '--enforce-lockfile')
 
 if (-not $SkipAnalyze) {
     Invoke-Flutter -Arguments @('analyze')

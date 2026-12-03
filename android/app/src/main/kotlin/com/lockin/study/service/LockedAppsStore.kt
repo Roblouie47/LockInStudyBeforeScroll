@@ -1,5 +1,8 @@
 package com.lockin.study.service
 
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.OffsetDateTime
@@ -51,6 +54,44 @@ object LockedAppsStore {
         lockedPackages.forEach { pkg ->
             lockRulesByPackage[pkg] = rules[pkg] ?: defaultRule()
         }
+    }
+
+    fun saveRules(context: Context, rules: Map<String, LockRule>) {
+        val saved = JSONObject()
+        rules.forEach { (name, rule) ->
+            saved.put(name, JSONObject()
+                .put("answers", rule.requiredCorrectAnswers)
+                .put("minutes", rule.relockIntervalMinutes)
+                .put("type", rule.quizType)
+                .put("types", JSONArray(rule.quizTypes))
+                .put("files", JSONArray(rule.sourceFiles)))
+        }
+        context.getSharedPreferences("lockin_app_rules", Context.MODE_PRIVATE)
+            .edit().putString("rules", saved.toString()).apply()
+    }
+
+    fun readSavedRules(context: Context): Map<String, LockRule> {
+        val encoded = context.getSharedPreferences("lockin_app_rules", Context.MODE_PRIVATE)
+            .getString("rules", null) ?: return emptyMap()
+        val saved = runCatching { JSONObject(encoded) }.getOrElse { return emptyMap() }
+        return buildMap {
+            saved.keys().forEach { name ->
+                val rule = saved.optJSONObject(name) ?: return@forEach
+                val type = rule.optString("type", DEFAULT_QUIZ_TYPE)
+                put(name, LockRule(
+                    requiredCorrectAnswers = rule.optInt("answers", DEFAULT_REQUIRED_ANSWERS),
+                    relockIntervalMinutes = rule.optInt("minutes", DEFAULT_RELOCK_INTERVAL_MINUTES),
+                    quizType = type,
+                    quizTypes = rule.optJSONArray("types").readStrings().ifEmpty { listOf(type) },
+                    sourceFiles = rule.optJSONArray("files").readStrings(),
+                ))
+            }
+        }
+    }
+
+    private fun JSONArray?.readStrings(): List<String> = when (this) {
+        null -> emptyList()
+        else -> List(length()) { optString(it) }.filter { it.isNotBlank() }
     }
 
     @Synchronized

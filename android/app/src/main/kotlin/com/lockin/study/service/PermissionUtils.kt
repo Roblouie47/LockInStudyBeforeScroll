@@ -26,9 +26,8 @@ object PermissionUtils {
             .toList()
     }
 
-    fun hasAllRequiredPermissions(context: Context): Boolean {
-        return missingRequiredPermissions(context).isEmpty()
-    }
+    fun hasAllRequiredPermissions(context: Context): Boolean =
+        hasUsageStatsPermission(context) && canDrawOverlays(context)
 
     fun permissionStatusFields(context: Context): Map<String, Any?> {
         val status = permissionStatus(context)

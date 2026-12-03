@@ -1,54 +1,32 @@
-# LockIn Privacy Policy (Plain Language)
+# LockIn Privacy Policy
 
-Effective date: 2026-03-15
+LockIn lets you put a local study quiz in front of the apps you choose to lock.
 
-LockIn helps you block distracting apps until you complete short study quizzes.
+## Study data on your device
 
-## 1) What data we collect
-- Study notes you type or import
-- Extracted text from uploaded files (PDF, DOCX, PPTX, TXT)
-- Generated quiz questions and your quiz results
-- Locked app selections and temporary unlock timestamps
-- Local app diagnostics (for battery/performance visibility in-app)
-- Billing status state (trial/active/pending/canceled) used for in-app access messaging
+Notes, imported files and extracted text, generated questions, study results, app selections, and unlock times are stored on your device for the standard study and protection features. You can clear local app storage to remove that data. You can use the standard study and protection features without a referral account.
 
-## 2) What stays local on your device
-The following is stored locally on your device database and preferences:
-- Notes and uploaded study text
-- Generated quiz questions
-- Study analytics and streak stats
-- Locked app list and temporary unlock windows
-- Onboarding progress, support UI state, and diagnostics snapshots
+## Optional online features
 
-## 3) What is transmitted
-- We do not transmit your study notes or generated questions to our servers in this build.
-- Purchase events and billing transactions are processed by Google Play when billing is used.
-- If secure billing verification is used, the app sends purchase verification data and device security posture signals (for example installer trust, signing trust, debuggable state, root/hook/emulator/test-key indicators, and a device-binding hash) to the configured billing verification backend over HTTPS.
-- Billing security verification does not scan installed app package names for ad-blocker detection.
-- If you email support, the content you send in that email is transmitted to support.
+- **Referrals and leaderboard.** If available and you sign in, LockIn verifies your Google identity and stores a Google account identifier, your chosen display name, referral activity, and coupon history. Signed-in leaderboard participants can see display names and scores. LockIn uses this data to maintain accounts, rank referrals, and apply coupons.
+- **Ads.** LockIn uses Google Mobile Ads for banners, rewarded ads, and optional sponsored cards in quizzes opened inside LockIn. Google may process device identifiers, IP-derived approximate location, ad interaction, diagnostics, and consent signals for advertising, measurement, and fraud prevention. Use Ad privacy options in the Trust Center to review available choices.
+- **Remove Ads.** Google Play processes purchases. LockIn sends purchase verification data, Play Integrity proof, and limited security signals to its verification service. These signals can include installer/signing trust, indicators of a modified app or device, and a device-binding hash. Purchase verification does not use the list of apps you selected to lock.
+- **Support.** If you submit an issue report, the support team receives your message, contact details you provide, and diagnostics you choose to include.
+- **Sync.** When an enabled release uses a configured sync service, it can send supported change metadata, such as selected lock settings and quiz generation metadata. The standard study workflow does not upload note text or generated questions to LockIn.
 
-## 4) Permissions and why they are required
-- Launcher app visibility (`<queries>` with MAIN/LAUNCHER): list launchable installed apps so you can choose which apps to lock.
-- Usage Access: detect foreground app for lock triggers.
-- Overlay: show quiz lock screen above distracting apps.
-- Accessibility: improve lock reliability on device/OS combinations where usage events can be delayed.
-- Foreground service notification: keeps monitoring active and visible.
-- Post notifications: required on Android 13+ so lock-monitor foreground notifications can be shown.
-- Boot completed: restores lock monitoring after device restart when permissions are already granted.
+## Android permissions
 
-## 5) Data minimization
-- We avoid collecting data that is not required for app lock and quiz functionality.
-- No account signup is required for core local functionality.
+- Launcher app visibility lists apps so you can choose which ones to lock.
+- Usage Access detects foreground app changes. Overlay permission allows LockIn to show the quiz above a selected app.
+- Optional Accessibility access improves foreground app detection on some devices. LockIn uses window-change events for lock protection and does not read window contents or typed text through this service.
+- A foreground service provides protection after you start it from LockIn. A notification shows when it runs and offers a Stop action. Notification permission lets Android show it in the notification drawer. Start protection again from LockIn after reboot.
 
-## 6) Security and retention
-- Data is stored on-device.
-- You can remove local data by uninstalling the app or clearing app storage.
+## Retention and deletion
 
-## 7) Your choices
-- You can deny permissions, but lock reliability may be limited.
-- You can stop monitoring at any time in Home.
-- You can request support and billing help through the in-app Support Center.
+The referral service keeps your account and coupon data while your referral account is active. To delete it, open the Trust Center, sign in, and choose **Delete referral account**. The public account deletion page offers a request route if you cannot access the app. Deletion removes your profile, your referral and coupon records, and your active referral sessions. Other users keep coupons they already earned. Deletion does not remove local study data or alter Google Play purchases.
 
-## 8) Contact
-Support: support@lockinapp.dev
-Response target: within 24 hours on weekdays.
+Operational logs, backups, support records, and billing records can be retained for service recovery, fraud prevention, legal obligations, or support. Contact us for details about retention or help with a deletion request.
+
+## Contact
+
+Support email is support@lockinapp.dev.

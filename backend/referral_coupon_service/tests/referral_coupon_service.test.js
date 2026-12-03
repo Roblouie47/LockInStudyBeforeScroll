@@ -4,6 +4,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 
 import request from 'supertest';
 
@@ -1045,4 +1047,109 @@ test('observability emits required structured events with requestId correlation'
   } finally {
     await harness.close();
   }
+});
+
+test('browser sign-in uses the same referral account and session as Android', async (t) => {
+  const harness = await setupHarness();
+  t.after(harness.close);
+  const idToken = 'local-browser-fixture';
+  const android = await harness.authWithToken(idToken, 'shared-google-sub');
+  const browser = await request(harness.app)
+    .post('/auth/google')
+    .set('accept', 'application/json')
+    .send({ id_token: idToken })
+    .expect(200);
+  assert.match(browser.headers['set-cookie'][0], /HttpOnly; Secure; SameSite=Lax/);
+  const profile = await request(harness.app)
+    .get('/me')
+    .set(authHeader(browser.body.session_token))
+    .expect(200);
+  assert.equal(profile.body.id, android.user.id);
+  assert.equal(JSON.stringify(harness.loggerEntries).includes(idToken), false);
+});
+
+test('account deletion requires the same identity and invalidates its sessions', async (t) => {
+  const harness = await setupHarness();
+  t.after(harness.close);
+  const inviter = await harness.authWithToken('inviter-token', 'deleted-user');
+  const invitee = await harness.authWithToken('invitee-token', 'surviving-user');
+  await redeem({
+    app: harness.app,
+    sessionToken: invitee.sessionToken,
+    referralCode: inviter.user.referralCode,
+    requestId: crypto.randomUUID(),
+  });
+
+  await request(harness.app).delete('/me').send({ idToken: 'inviter-token' }).expect(401);
+  await request(harness.app)
+    .delete('/me')
+    .set(authHeader(inviter.sessionToken))
+    .send({ idToken: 'invitee-token' })
+    .expect(403);
+  await request(harness.app)
+    .delete('/me')
+    .set(authHeader(inviter.sessionToken))
+    .send({ idToken: 'inviter-token' })
+    .expect(204);
+  await request(harness.app).get('/me').set(authHeader(inviter.sessionToken)).expect(401);
+
+  const survivingWallet = await request(harness.app)
+    .get('/coupons/balance')
+    .set(authHeader(invitee.sessionToken))
+    .expect(200);
+  assert.equal(survivingWallet.body.balance, 2);
+
+  const otherInviter = await harness.authWithToken('other-inviter-token', 'other-inviter');
+  const duplicate = await redeem({
+    app: harness.app,
+    sessionToken: invitee.sessionToken,
+    referralCode: otherInviter.user.referralCode,
+    requestId: crypto.randomUUID(),
+  });
+  assert.equal(duplicate.body.reason, 'already_redeemed');
+});
+
+test('running server exposes public auth validation and deletion instructions', {
+  timeout: 10_000,
+}, async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'lockin-entrypoint-'));
+  const fingerprint = Array(32).fill('AB').join(':');
+  const server = spawn(process.execPath, [new URL('../src/server.js', import.meta.url).pathname], {
+    env: {
+      ...process.env,
+      APP_SESSION_JWT_SECRET: crypto.randomBytes(32).toString('hex'),
+      GOOGLE_OAUTH_AUDIENCES: 'local-test-client',
+      REFERRAL_DB_PATH: path.join(directory, 'test.sqlite'),
+      REFERRAL_SERVICE_PORT: '0',
+      REFERRAL_DEEP_LINK_HOST: 'lockin.app',
+      REFERRAL_LINK_BASE_URL: 'https://lockin.app/invite',
+      PLAY_APP_SIGNING_CERT_SHA256: fingerprint,
+    },
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  const stopped = once(server, 'exit');
+  t.after(async () => {
+    server.kill();
+    await stopped;
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+
+  let output = '';
+  const port = await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.once('exit', (code) => reject(new Error(`Referral server exited with ${code}`)));
+    server.stdout.on('data', (chunk) => {
+      output += chunk;
+      const match = output.match(/listening on port (\d+)/);
+      if (match) resolve(Number(match[1]));
+    });
+  });
+  const live = request(`http://127.0.0.1:${port}`);
+  await live.get('/healthz').expect(200);
+  await live.post('/auth/google').send({}).expect(400);
+  await live.post('/auth/google-play').send({}).expect(400);
+  await live.get('/account-deletion').expect(200).expect(/Delete your LockIn referral account/);
+  await live.get('/invite/TESTCODE').expect(200).expect(/Get LockIn on Google Play/);
+  const assetLinks = await live.get('/.well-known/assetlinks.json').expect(200);
+  assert.deepEqual(assetLinks.body[0].target.sha256_cert_fingerprints, [fingerprint]);
 });

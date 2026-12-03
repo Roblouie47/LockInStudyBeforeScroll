@@ -11,6 +11,7 @@ object OverlayLockService {
         packageName: String,
         triggerSource: String = "unknown",
     ) {
+        if (!ProtectionSettings.canEnforce(context)) return
         val normalizedPackageName = packageName.trim()
         if (normalizedPackageName.isEmpty()) {
             recordBlockedLaunch(

@@ -158,6 +158,7 @@ export function createReferralCouponStore({
   const db = new Database(resolvedDbPath);
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
+  db.pragma('secure_delete = ON');
   db.exec(fs.readFileSync(resolvedMigrationPath, 'utf8'));
   ensureColumn(db, 'users', 'display_name', 'TEXT');
 
@@ -212,6 +213,22 @@ export function createReferralCouponStore({
             active
        FROM users
        WHERE id = ?`,
+    ),
+    deleteUser: db.prepare('DELETE FROM users WHERE id = ?'),
+    deleteLinkedReplays: db.prepare(
+      'DELETE FROM request_replays WHERE instr(response_json, ?) > 0',
+    ),
+    anonymizeCounterpartyReward: db.prepare(
+      `UPDATE coupon_transactions
+       SET metadata_json = json_remove(metadata_json, '$.inviteeUserId', '$.inviterUserId')
+       WHERE purpose IN ('referral_reward_invitee', 'referral_reward_referrer')
+         AND json_valid(metadata_json)
+         AND (json_extract(metadata_json, '$.inviteeUserId') = ?
+           OR json_extract(metadata_json, '$.inviterUserId') = ?)`,
+    ),
+    hasInviteeReward: db.prepare(
+      `SELECT 1 FROM coupon_transactions
+       WHERE user_id = ? AND purpose = 'referral_reward_invitee' LIMIT 1`,
     ),
     userByReferralCode: db.prepare(
           `SELECT id,
@@ -460,6 +477,12 @@ export function createReferralCouponStore({
     throw new Error('Failed to allocate a unique referral code.');
   });
 
+  const deleteUserTx = db.transaction((userId) => {
+    stmt.deleteLinkedReplays.run(userId);
+    stmt.anonymizeCounterpartyReward.run(userId, userId);
+    stmt.deleteUser.run(userId);
+  });
+
   const runIdempotentTx = db.transaction(
     ({ userId, endpoint, requestId, requestPayload, operation }) => {
       const payloadHash = sha256Hex(stableStringify(requestPayload));
@@ -540,7 +563,7 @@ export function createReferralCouponStore({
         }
 
         const existing = stmt.referralByInvitee.get(invitee.id);
-        if (existing) {
+        if (existing || stmt.hasInviteeReward.get(invitee.id)) {
           return {
             status: 'already_redeemed',
             reason: 'already_redeemed',
@@ -946,12 +969,17 @@ export function createReferralCouponStore({
       return setDisplayNameTx({ userId, displayName: normalized });
     },
 
+    deleteUser(userId) {
+      deleteUserTx(userId);
+    },
+
     getReferralRedemptionStatus(userId) {
       const existing = stmt.referralByInvitee.get(userId);
       if (!existing) {
+        const hasRedeemedReferral = Boolean(stmt.hasInviteeReward.get(userId));
         return {
-          hasRedeemedReferral: false,
-          status: null,
+          hasRedeemedReferral,
+          status: hasRedeemedReferral ? 'completed' : null,
           referralId: null,
         };
       }

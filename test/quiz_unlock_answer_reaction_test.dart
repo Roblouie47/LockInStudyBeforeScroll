@@ -442,7 +442,7 @@ void main() {
   );
 
   testWidgets(
-    'strict unlock flow shows native milestone card at 5 correct answers',
+    'protected-app unlock skips the native ad milestone even when an ad is ready',
     (tester) async {
       final strictConfig = LockedAppQuizConfig(
         requiredCorrectAnswers: 6,
@@ -498,6 +498,7 @@ void main() {
         const MaterialApp(
           home: QuizUnlockScreen(
             packageName: 'manual.strict.reaction.native',
+            lockRequestToken: 'protected-app-request',
             practiceMode: false,
             enforceAssignedQuiz: true,
             shuffleQuestions: false,
@@ -523,8 +524,9 @@ void main() {
 
       expect(
         find.text('Milestone reached: 5 correct answers'),
-        findsOneWidget,
+        findsNothing,
       );
+      expect(find.text('Strict Native Question 6'), findsOneWidget);
     },
   );
 }

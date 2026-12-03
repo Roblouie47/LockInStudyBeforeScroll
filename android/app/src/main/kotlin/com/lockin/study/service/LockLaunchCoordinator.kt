@@ -1,6 +1,7 @@
 package com.lockin.study.service
 
 import android.app.ActivityManager
+import android.app.ActivityOptions
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -8,6 +9,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 
 object LockLaunchCoordinator {
@@ -17,9 +19,8 @@ object LockLaunchCoordinator {
     private const val directRetryDelayMs = 1_450L
     private const val postDeliveryTaskResumeDelayMs = 700L
     private const val activityDeliveryTimeoutMs = 3_400L
-    private const val routeDisplayTimeoutMs = 6_500L
-    private const val displayedRouteStateTimeoutMs = 12_000L
-    private const val attemptSuppressionWindowMs = 300L
+    private const val routeDisplayTimeoutMs = 15_000L
+    private const val attemptSuppressionWindowMs = 900L
 
     private enum class LaunchMethod(val id: String) {
         directActivity("direct_activity"),
@@ -44,6 +45,7 @@ object LockLaunchCoordinator {
         val source: String,
         val intentFactory: () -> Intent,
         val createdAtMs: Long,
+        val wallTimeAtCreationMs: Long,
         var attemptCount: Int = 0,
         var lastAttemptAtMs: Long = 0L,
         var activityDeliveredAtMs: Long = 0L,
@@ -58,11 +60,46 @@ object LockLaunchCoordinator {
     @Volatile
     private var activeRequest: ActiveLaunchRequest? = null
 
+    fun cancelActiveRequest() {
+        synchronized(stateLock) { activeRequest = null }
+    }
+
+    @Volatile
+    private var activityResumed = false
+
+    fun setActivityResumed(resumed: Boolean) {
+        activityResumed = resumed
+    }
+
+    fun onActivityDestroyed(requestToken: String?) {
+        if (requestToken == null) return
+        synchronized(stateLock) {
+            if (activeRequest?.requestToken == requestToken) activeRequest = null
+        }
+    }
+
+    fun isCurrentRequest(requestToken: String?): Boolean =
+        requestToken != null && synchronized(stateLock) {
+            activeRequest?.requestToken == requestToken
+        }
+
+    fun onForegroundObserved(packageName: String, eventTimeMs: Long) {
+        synchronized(stateLock) {
+            val active = activeRequest ?: return
+            if (active.packageName != packageName && active.activityDeliveredAtMs == 0L &&
+                eventTimeMs > active.wallTimeAtCreationMs
+            ) {
+                clearActiveRequestLocked(active, "foreground_changed", "target_left_foreground", Log.DEBUG)
+            }
+        }
+    }
+
     fun requestLaunch(
         context: Context,
         source: String,
         issuedLockIntent: LockIntentSecurity.IssuedLockIntent,
     ): Boolean {
+        if (!ProtectionSettings.canPresentQuiz(context)) return false
         val packageName = issuedLockIntent.payload.packageName.trim()
         val requestToken = issuedLockIntent.nonce.trim()
         if (packageName.isEmpty() || requestToken.isEmpty()) {
@@ -78,28 +115,18 @@ object LockLaunchCoordinator {
         }
 
         val appContext = context.applicationContext
-        val now = System.currentTimeMillis()
+        val now = SystemClock.elapsedRealtime()
         val resolution = synchronized(stateLock) {
             clearStaleRequestLocked(now, reason = "before_request")
             val existing = activeRequest
             if (existing != null) {
                 val samePackage = existing.packageName == packageName
-                val sameRequestToken = existing.requestToken == requestToken
-
-                if (samePackage && sameRequestToken &&
-                    (now - existing.lastAttemptAtMs) < attemptSuppressionWindowMs
+                if (samePackage && (existing.attemptCount == 0 ||
+                        (activityResumed && existing.activityDeliveredAtMs > 0L) ||
+                        (now - existing.lastAttemptAtMs) < attemptSuppressionWindowMs)
                 ) {
-                    recordEventLocked(
-                        "launch_blocked",
-                        fields = mapOf(
-                            "source" to source,
-                            "package_name_hash" to packageHash(packageName),
-                            "request_token_hash" to tokenHash(requestToken),
-                            "blocked_reason" to "attempt_suppressed",
-                        ),
-                        priority = Log.DEBUG,
-                    )
-                    return@synchronized null
+                    // A second detection source must not re-open an active route.
+                    return true
                 }
 
                 if (samePackage) {
@@ -139,6 +166,7 @@ object LockLaunchCoordinator {
                 source = source,
                 intentFactory = { buildLaunchIntent(appContext, issuedLockIntent) },
                 createdAtMs = now,
+                wallTimeAtCreationMs = System.currentTimeMillis(),
             )
             activeRequest = nextRequest
             LaunchResolution.NewRequest(nextRequest)
@@ -201,20 +229,15 @@ object LockLaunchCoordinator {
         packageName: String,
         requestToken: String,
     ): Boolean {
-        val now = System.currentTimeMillis()
+        val now = SystemClock.elapsedRealtime()
         var postDeliveryFallbackToken: String? = null
         val (accepted, eventName, fields) = synchronized(stateLock) {
             val active = activeRequest
             when {
                 active == null -> Triple(
-                    true,
-                    "activity_intent_received",
-                    mapOf(
-                        "package_name_hash" to packageHash(packageName),
-                        "request_token_hash" to tokenHash(requestToken),
-                        "delivery_match" to false,
-                        "active_request_present" to false,
-                    ),
+                    false,
+                    "activity_intent_rejected",
+                    mapOf("blocked_reason" to "request_inactive"),
                 )
                 active.packageName == packageName &&
                     active.requestToken == requestToken -> {
@@ -227,25 +250,6 @@ object LockLaunchCoordinator {
                         true,
                         "activity_intent_received",
                         requestFields(active),
-                    )
-                }
-                active.packageName == packageName &&
-                    active.activityDeliveredAtMs == 0L &&
-                    active.routeDisplayedAtMs == 0L -> {
-                    val adoptedRequest = active.copy(
-                        requestToken = requestToken,
-                        activityDeliveredAtMs = now,
-                        postDeliveryFallbackScheduled = true,
-                    )
-                    activeRequest = adoptedRequest
-                    postDeliveryFallbackToken = adoptedRequest.requestToken
-                    Triple(
-                        true,
-                        "activity_intent_adopted",
-                        requestFields(adoptedRequest) + mapOf(
-                            "delivery_match" to false,
-                            "previous_request_token_hash" to tokenHash(active.requestToken),
-                        ),
                     )
                 }
                 else -> Triple(
@@ -285,11 +289,16 @@ object LockLaunchCoordinator {
         detail: String? = null,
     ) {
         val normalizedEvent = event.trim().lowercase()
-        if (normalizedEvent.isEmpty()) {
-            return
+        if (normalizedEvent !in setOf(
+                "payload_consumed", "payload_skipped", "route_displayed",
+                "route_dismissed", "route_launch_failed",
+            )
+        ) return
+        val reason = detail?.takeIf {
+            it in setOf("invalid_payload", "same_request_displayed", "stale_request", "navigator_push_failed")
         }
 
-        val now = System.currentTimeMillis()
+        val now = SystemClock.elapsedRealtime()
         val fields = synchronized(stateLock) {
             val active = activeRequest
             if (active != null &&
@@ -300,12 +309,10 @@ object LockLaunchCoordinator {
             ) {
                 when (normalizedEvent) {
                     "route_displayed" -> active.routeDisplayedAtMs = now
-                    "route_dismissed" -> activeRequest = null
+                    "route_dismissed", "route_launch_failed" -> activeRequest = null
                 }
                 requestFields(active).toMutableMap().apply {
-                    if (!detail.isNullOrBlank()) {
-                        put("detail", detail)
-                    }
+                    if (reason != null) put("blocked_reason", reason)
                 }
             } else {
                 buildMap<String, Any?> {
@@ -316,9 +323,7 @@ object LockLaunchCoordinator {
                         put("request_token_hash", tokenHash(requestToken))
                     }
                     put("launch_match", false)
-                    if (!detail.isNullOrBlank()) {
-                        put("detail", detail)
-                    }
+                    if (reason != null) put("blocked_reason", reason)
                 }
             }
         }
@@ -335,6 +340,7 @@ object LockLaunchCoordinator {
         requestToken: String,
         method: LaunchMethod,
     ) {
+        if (!ProtectionSettings.canPresentQuiz(context)) return
         val request = synchronized(stateLock) {
             val active = activeRequest ?: return@synchronized null
             if (active.requestToken != requestToken) {
@@ -350,7 +356,7 @@ object LockLaunchCoordinator {
                 return@synchronized null
             }
             active.attemptCount += 1
-            active.lastAttemptAtMs = System.currentTimeMillis()
+            active.lastAttemptAtMs = SystemClock.elapsedRealtime()
             active.lastLaunchMethodId = method.id
             active
         } ?: return
@@ -375,7 +381,13 @@ object LockLaunchCoordinator {
         } else {
             "launch_dispatch_failed"
         }
-        val detail = dispatchResult.exceptionOrNull()?.message?.trim()
+        val detail = when (dispatchResult.exceptionOrNull()) {
+            null -> null
+            is SecurityException -> "activity_start_security_exception"
+            is PendingIntent.CanceledException -> "pending_intent_canceled"
+            is android.content.ActivityNotFoundException -> "activity_not_found"
+            else -> "activity_dispatch_failed"
+        }
         val eventFields = requestFields(request).toMutableMap()
         eventFields["launch_method"] = method.id
         if (!detail.isNullOrBlank()) {
@@ -408,6 +420,7 @@ object LockLaunchCoordinator {
                 requestToken.hashCode(),
                 intent,
                 PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                pendingIntentCreatorOptions(),
             )
             pendingIntent.send(
                 context,
@@ -416,7 +429,7 @@ object LockLaunchCoordinator {
                 null,
                 null,
                 null,
-                buildBackgroundStartOptions(),
+                pendingIntentSenderOptions(),
             )
         }
     }
@@ -554,20 +567,12 @@ object LockLaunchCoordinator {
             hasDeliveredActivity &&
                 !hasDisplayedRoute &&
                 ageMs >= routeDisplayTimeoutMs
-        val staleDisplayedRouteState =
-            hasDisplayedRoute && isDisplayedRouteStateStale(active, now)
-        if (!staleWithoutDeliveredActivity &&
-            !staleWithoutDisplayedRoute &&
-            !staleDisplayedRouteState
-        ) {
-            return
-        }
+        if (!staleWithoutDeliveredActivity && !staleWithoutDisplayedRoute) return
 
         clearActiveRequestLocked(
             request = active,
             reason = reason,
             blockedReason = when {
-                staleDisplayedRouteState -> "displayed_route_state_stale"
                 staleWithoutDisplayedRoute -> "route_not_displayed"
                 else -> "activity_not_delivered"
             },
@@ -592,14 +597,6 @@ object LockLaunchCoordinator {
             ),
             priority = priority,
         )
-    }
-
-    private fun isDisplayedRouteStateStale(
-        request: ActiveLaunchRequest,
-        now: Long,
-    ): Boolean {
-        return request.routeDisplayedAtMs > 0L &&
-            (now - request.routeDisplayedAtMs) >= displayedRouteStateTimeoutMs
     }
 
     private fun buildLaunchIntent(
@@ -648,46 +645,24 @@ object LockLaunchCoordinator {
         }
     }
 
-    private fun buildBackgroundStartOptions(): Bundle? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            return null
-        }
-
-        return runCatching {
-            val optionsClass = Class.forName("android.app.ActivityOptions")
-            val makeBasicMethod = optionsClass.getMethod("makeBasic")
-            val options = makeBasicMethod.invoke(null)
-            val allowedMode = resolveAllowedBackgroundStartMode(optionsClass)
-
-            optionsClass.methods.firstOrNull { method ->
-                method.name == "setPendingIntentBackgroundActivityStartMode" &&
-                    method.parameterTypes.size == 1
-            }?.invoke(options, allowedMode)
-
-            optionsClass.methods.firstOrNull { method ->
-                method.name == "setPendingIntentCreatorBackgroundActivityStartMode" &&
-                    method.parameterTypes.size == 1
-            }?.invoke(options, allowedMode)
-
-            optionsClass.getMethod("toBundle").invoke(options) as? Bundle
-        }.getOrNull()
+    private fun pendingIntentCreatorOptions(): Bundle? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return null
+        return ActivityOptions.makeBasic()
+            .setPendingIntentCreatorBackgroundActivityStartMode(backgroundActivityStartMode())
+            .toBundle()
     }
 
-    private fun resolveAllowedBackgroundStartMode(optionsClass: Class<*>): Int {
-        val preferredFieldNames = listOf(
-            "MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS",
-            "MODE_BACKGROUND_ACTIVITY_START_ALLOWED",
-        )
-        for (fieldName in preferredFieldNames) {
-            val value = runCatching {
-                optionsClass.getField(fieldName).getInt(null)
-            }.getOrNull()
-            if (value != null) {
-                return value
-            }
-        }
-        return 1
+    private fun pendingIntentSenderOptions(): Bundle? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return null
+        return ActivityOptions.makeBasic()
+            .setPendingIntentBackgroundActivityStartMode(backgroundActivityStartMode())
+            .toBundle()
     }
+
+    @Suppress("DEPRECATION")
+    private fun backgroundActivityStartMode(): Int =
+        if (Build.VERSION.SDK_INT >= 36) ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS
+        else ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
 
     private fun requestFields(request: ActiveLaunchRequest): Map<String, Any?> {
         return mapOf(
@@ -698,6 +673,8 @@ object LockLaunchCoordinator {
             "launch_method" to (request.lastLaunchMethodId ?: "none"),
             "activity_delivered" to (request.activityDeliveredAtMs > 0L),
             "route_displayed" to (request.routeDisplayedAtMs > 0L),
+            "elapsed_ms" to ((request.routeDisplayedAtMs.takeIf { it > 0L }
+                ?: SystemClock.elapsedRealtime()) - request.createdAtMs),
         )
     }
 

@@ -2,13 +2,14 @@ package com.lockin.study.service
 
 import android.accessibilityservice.AccessibilityService
 import android.view.accessibility.AccessibilityEvent
-import kotlin.math.abs
+import android.os.SystemClock
 
 class LockInAccessibilityService : AccessibilityService() {
     private var lastPackageName: String? = null
     private var lastTriggerTimeMs: Long = 0L
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (!ProtectionSettings.canPresentQuiz(this)) return
         val eventType = event?.eventType ?: return
         if (!shouldHandleEventType(eventType)) {
             return
@@ -25,9 +26,9 @@ class LockInAccessibilityService : AccessibilityService() {
         }
 
         // Accessibility emits duplicate state changes rapidly; debounce them.
-        val now = System.currentTimeMillis()
+        val now = SystemClock.elapsedRealtime()
         val isDuplicatePackage = packageName == lastPackageName
-        val isWithinDebounceWindow = abs(now - lastTriggerTimeMs) < 1200L
+        val isWithinDebounceWindow = now - lastTriggerTimeMs < 1200L
         if (isDuplicatePackage && isWithinDebounceWindow) {
             return
         }

@@ -8,9 +8,8 @@
         android:name="android.permission.PACKAGE_USAGE_STATS"
         tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <queries>
         <intent>
@@ -66,19 +65,12 @@
 
         <service
             android:name=".service.ForegroundAppMonitorService"
-            android:foregroundServiceType="dataSync"
-            android:exported="false" />
-
-        <receiver
-            android:name=".receiver.BootCompletedReceiver"
-            android:enabled="true"
+            android:foregroundServiceType="specialUse"
             android:exported="false">
-            <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
-                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
-            </intent-filter>
-        </receiver>
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-started study focus protection checks foreground app changes and shows a local quiz for apps selected by the user. Protection is visible and can be stopped from LockIn." />
+        </service>
 
         <service
             android:name=".service.LockInAccessibilityService"

@@ -53,6 +53,7 @@ void main() {
     await IssueReportService.debugResetRateLimitForTesting();
     IssueReportService.debugSetPreferNativeEmailLauncherForTesting(null);
     ReferralCouponService.instance.debugResetForTesting();
+    ReferralCouponService.instance.debugSetServiceEnabledOverride(true);
   });
 
   tearDown(() async {

@@ -96,7 +96,7 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
   bool _startupLogged = false;
   DateTime? _lastInvalidReferralToastAt;
   Timer? _lockRequestPoller;
-  Future<Object?>? _activeLockOverlayRouteFuture;
+  MaterialPageRoute<Object?>? _activeLockOverlayRoute;
   final ValueNotifier<int> _activeTabIndexNotifier = ValueNotifier<int>(0);
   final Set<int> _initializedScreenIndexes = <int>{0};
   final LockOverlaySessionRouter _lockOverlaySessionRouter =
@@ -158,6 +158,7 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
   @override
   void initState() {
     super.initState();
+    NativeChannelService.setProtectionStoppedHandler(_dismissLockOverlay);
     WidgetsBinding.instance.addObserver(this);
     _homeScreen = _buildHomeScreen();
     _uploadScreen = _buildUploadScreen();
@@ -241,6 +242,7 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
 
   @override
   void dispose() {
+    NativeChannelService.setProtectionStoppedHandler(null);
     _stopLockRequestPolling();
     unawaited(_referralDeepLinkService.stop());
     ReferralCouponService.instance.snapshotListenable.removeListener(
@@ -329,6 +331,9 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
   }
 
   Future<void> _startReferralDeepLinkHandling() async {
+    if (!ReferralCouponService.instance.isAvailable) {
+      return;
+    }
     final allowedHosts = AppFeatureConfig.referralDeepLinkAllowedHosts;
     await _referralDeepLinkService.start(
       allowedHosts: allowedHosts,
@@ -643,6 +648,10 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
         return;
       }
       if (payload == null) {
+        if (_activeLockOverlayRoute != null) {
+          final health = await NativeChannelService.getMonitoringHealth();
+          if (mounted && !health.isRunning) _dismissLockOverlay();
+        }
         return;
       }
 
@@ -695,6 +704,14 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
     }
   }
 
+  void _dismissLockOverlay() {
+    final route = _activeLockOverlayRoute;
+    final navigator = route?.navigator;
+    if (route != null && navigator != null && route.isActive) {
+      navigator.removeRoute(route);
+    }
+  }
+
   void _presentLockOverlaySession({
     required LockOverlaySession session,
     required LockOverlayRouteAction action,
@@ -722,26 +739,26 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
     try {
       nextRouteFuture =
           action == LockOverlayRouteAction.replace &&
-              _activeLockOverlayRouteFuture != null
+              _activeLockOverlayRoute != null
           ? navigator.pushReplacement<Object?, Object?>(route)
           : navigator.push<Object?>(route);
-    } catch (error) {
+    } catch (_) {
       _lockOverlaySessionRouter.completeDisplayedRoute(
         routeGeneration: routeGeneration,
       );
-      _activeLockOverlayRouteFuture = null;
+      _activeLockOverlayRoute = null;
       unawaited(
         NativeChannelService.reportLockOverlayLaunchEvent(
           event: 'route_launch_failed',
           packageName: session.packageName,
           requestToken: session.requestToken,
-          detail: error.toString(),
+          detail: 'navigator_push_failed',
         ),
       );
       unawaited(_consumePendingLockRequest());
       return;
     }
-    _activeLockOverlayRouteFuture = nextRouteFuture;
+    _activeLockOverlayRoute = route;
     unawaited(
       nextRouteFuture.whenComplete(() {
         if (!mounted) {
@@ -753,7 +770,7 @@ class _RootNavigationScreenState extends State<RootNavigationScreen>
         if (!isCurrentRoute) {
           return;
         }
-        _activeLockOverlayRouteFuture = null;
+        _activeLockOverlayRoute = null;
         unawaited(_consumePendingLockRequest());
       }),
     );

@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'ad_consent_service.dart';
 import 'admob_runtime_diagnostics_service.dart';
 import 'billing_service.dart';
 import 'ad_timing_policy.dart';
@@ -347,6 +348,7 @@ class QuizActionAdService {
     _lastLoadError = null;
     _disposeRewardedAd();
     _debugAndroidPlatformOverride = null;
+    AdConsentService.privacyRevision.removeListener(_disposeRewardedAd);
     _debugSkipSdkInitialization = false;
     _debugOnlineOverride = null;
     _debugEntitlementAccessOverride = null;
@@ -379,7 +381,9 @@ class QuizActionAdService {
         );
         return;
       }
+      if (!await AdConsentService.canRequestAds()) return;
       await MobileAds.instance.initialize();
+      AdConsentService.privacyRevision.addListener(_disposeRewardedAd);
       _initialized = true;
       await AdMobRuntimeDiagnosticsService.instance
           .ensureReleaseSafeRequestConfiguration(caller: 'rewarded');
@@ -502,6 +506,16 @@ class QuizActionAdService {
       );
     }
 
+    if (!await AdConsentService.canRequestAds()) {
+      return const QuizAdGateStatus(
+        isOnline: true,
+        adReady: true,
+        statusLabel: 'Continue without ads',
+        statusMessage:
+            'Ads are unavailable under your current privacy settings.',
+      );
+    }
+
     final online = await _isOnline();
     if (!online) {
       return QuizAdGateStatus(
@@ -568,6 +582,23 @@ class QuizActionAdService {
         message: '${action.label} started. Remove Ads is active.',
         completedAds: normalizedRequiredCompletions,
         requiredAds: normalizedRequiredCompletions,
+      );
+    }
+
+    if (_isAndroidPlatform &&
+        !_isProductionAdConfigMissing &&
+        !await AdConsentService.requestConsentForQuizAction()) {
+      return QuizAdGateResult(
+        granted: true,
+        usedFallback: true,
+        message: '${action.label} started without an ad.',
+      );
+    }
+    if (!context.mounted) {
+      return const QuizAdGateResult(
+        granted: false,
+        usedFallback: false,
+        message: 'The quiz screen was closed.',
       );
     }
 
@@ -761,6 +792,10 @@ class QuizActionAdService {
   }
 
   static Future<RewardedAd?> _loadRewardedAd() async {
+    if (!await AdConsentService.canRequestAds()) {
+      _disposeRewardedAd();
+      return null;
+    }
     if (_adsSuppressedByEntitlement) {
       _disposeRewardedAd();
       return null;

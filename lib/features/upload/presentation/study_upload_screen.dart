@@ -279,7 +279,7 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
   static const _guidedStepGenerate = 4;
   static const _aiOnlyModeKey = 'ai_only_generation_mode';
   static const _activeCreationCouponSessionStateKey =
-      'upload_active_creation_coupon_session_v1';
+      ReferralCouponService.activeCreationCouponSessionStateKey;
   static const Set<String> _supportedUploadExtensions = {
     'pdf',
     'doc',
@@ -2853,6 +2853,9 @@ class _StudyUploadScreenState extends State<StudyUploadScreen>
     ThemeData theme, {
     required String actionContextLabel,
   }) {
+    if (!_referralCouponService.isAvailable) {
+      return const SizedBox.shrink();
+    }
     final plural = _couponBalance == 1 ? '' : 's';
     return Container(
       width: double.infinity,

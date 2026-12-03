@@ -725,9 +725,13 @@ class MonitoringHealthModel {
   MonitoringHealthModel({
     required this.isRunning,
     required this.lastHeartbeatAtMs,
+    this.protectionEnabled = false,
+    this.monitorFailure,
   });
 
   final bool isRunning;
+  final bool protectionEnabled;
+  final String? monitorFailure;
   final int lastHeartbeatAtMs;
 
   DateTime? get lastHeartbeatAt {
@@ -752,6 +756,8 @@ class MonitoringHealthModel {
   factory MonitoringHealthModel.fromMap(Map<String, Object?> map) {
     return MonitoringHealthModel(
       isRunning: _asBool(map['is_running']),
+      protectionEnabled: _asBool(map['protection_enabled']),
+      monitorFailure: map['monitor_failure'] as String?,
       lastHeartbeatAtMs: (map['last_heartbeat_at_ms'] as num?)?.toInt() ?? 0,
     );
   }

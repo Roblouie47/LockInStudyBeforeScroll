@@ -231,6 +231,7 @@ export function createReferralCouponApp({
   sessionAudience,
   sessionTtlSeconds,
   referralLinkBase,
+  signingFingerprint = '',
   clock = () => new Date(),
   logger = console,
 }) {
@@ -252,8 +253,44 @@ export function createReferralCouponApp({
     res.json({ ok: true, at: nowIso(clock) });
   });
 
-  app.post('/auth/google-play', async (req, res) => {
-    const idToken = parseGoogleIdToken(req.body);
+  app.get('/account-deletion', (_req, res) => {
+    res.type('html').send(`<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Delete your LockIn account</title>
+<h1>Delete your LockIn referral account</h1>
+<p>In LockIn, open the Trust Center, sign in, and choose Delete referral account.</p>
+<p>If you cannot access the app, <a href="mailto:support@lockinapp.dev?subject=LockIn%20account%20deletion">email LockIn support to request deletion</a>
+from the Google address you used to sign in. We may verify ownership before processing your request. Never send passwords or tokens.</p>
+<p>Deletion removes your profile, referral records, and coupon wallet and invalidates your referral sessions.
+Other users keep coupons they already earned. Local notes and quizzes stay on your device and Google Play purchases are handled separately.</p></html>`);
+  });
+
+  app.get(['/invite', '/invite/:code'], (_req, res) => {
+    res.type('html').send(`<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>LockIn study invite</title>
+<h1>You've been invited to LockIn</h1>
+<p><a href="https://play.google.com/store/apps/details?id=com.lockin.study">Get LockIn on Google Play</a>.</p>
+<p>After installing LockIn, open your original invite link again to accept it in the app.</p></html>`);
+  });
+
+  app.get('/.well-known/assetlinks.json', (_req, res) => {
+    if (!signingFingerprint) return res.sendStatus(404);
+    return res.json([{
+      relation: ['delegate_permission/common.handle_all_urls'],
+      target: {
+        namespace: 'android_app',
+        package_name: 'com.lockin.study',
+        sha256_cert_fingerprints: [signingFingerprint],
+      },
+    }]);
+  });
+
+  app.post(['/auth/google-play', '/auth/google'], async (req, res) => {
+    const browserLogin = req.path === '/auth/google';
+    const idToken = parseGoogleIdToken(browserLogin
+      ? { idToken: req.body?.id_token }
+      : req.body);
     if (!idToken) {
       return jsonError(res, 400, 'invalid_request', 'A valid idToken is required.');
     }
@@ -286,13 +323,26 @@ export function createReferralCouponApp({
       logger.info?.('coupon_restore_on_login', {
         correlationId,
         userId: user.id,
-        googleSub: user.googleSub,
         wasCreated: Boolean(upserted.wasCreated),
         restoredBalance,
         hasRedeemedReferral: redemptionStatus.hasRedeemedReferral,
         redemptionStatus: redemptionStatus.status,
         timestamp: nowIso(clock),
       });
+
+      res.set('Cache-Control', 'no-store');
+      if (browserLogin) {
+        res.cookie('session', sessionToken, {
+          httpOnly: true,
+          secure: true,
+          sameSite: 'lax',
+          maxAge: sessionTtlSeconds * 1000,
+        });
+        if ((req.get('accept') || '').includes('application/json') || req.xhr) {
+          return res.json({ session_token: sessionToken, redirect: referralLinkBase });
+        }
+        return res.redirect(303, referralLinkBase);
+      }
 
       return res.status(200).json({
         sessionToken,
@@ -310,10 +360,8 @@ export function createReferralCouponApp({
           status: redemptionStatus.status,
         },
       });
-    } catch (error) {
-      logger.warn?.('auth_google_play_failed', {
-        reason: String(error?.message || 'verification_failed'),
-      });
+    } catch {
+      logger.warn?.('auth_google_play_failed', { reason: 'verification_failed' });
       return jsonError(res, 401, 'invalid_google_token', 'Google account verification failed.');
     }
   });
@@ -357,6 +405,29 @@ export function createReferralCouponApp({
       return jsonError(res, 404, 'user_not_found', 'User not found.');
     }
     return res.status(200).json(profile);
+  });
+
+  app.delete('/me', async (req, res, next) => {
+    const idToken = parseGoogleIdToken(req.body);
+    if (!idToken) {
+      return jsonError(res, 400, 'invalid_request', 'Confirm your Google account before deleting it.');
+    }
+    let verified;
+    try {
+      verified = await tokenVerifier.verifyIdToken(idToken);
+    } catch {
+      return jsonError(res, 401, 'invalid_google_token', 'Google account verification failed.');
+    }
+    if (verified.googleSub !== req.auth.user.googleSub) {
+      return jsonError(res, 403, 'account_mismatch', 'Use the Google account you signed in with.');
+    }
+    try {
+      store.deleteUser(req.auth.user.id);
+      res.clearCookie('session', { httpOnly: true, secure: true, sameSite: 'lax' });
+      return res.status(204).end();
+    } catch (error) {
+      return next(error);
+    }
   });
 
   app.post('/me/display-name', (req, res) => {

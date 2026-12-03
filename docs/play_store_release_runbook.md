@@ -1,5 +1,11 @@
 # Play Store Release Runbook
 
+## Build the signed candidate
+
+Use Flutter 3.41.4, Java 17, AGP 8.11.1 and the committed Gradle 8.14 wrapper. Run `flutter pub get --enforce-lockfile` before analyzing or building. On Linux CI the debug verification job and the signed candidate job produce separately named artifacts.
+
+Dispatch **Android Release Pipeline** with **signed_candidate** enabled to build a signed candidate after review. Version tags also produce a candidate. CI validates package, version code, target SDK, upload certificate, Billing Library, 64-bit native libraries, and 16 KB alignment. It archives the AAB, R8 mapping, Flutter symbols, and source commit. Upload the reviewed candidate manually to **Internal testing**.
+
 ## Secure Release Build Prerequisites
 
 - Configure signing through one of these secure paths:
@@ -18,7 +24,12 @@
   - `BILLING_BACKEND_SIGNING_PUBLIC_KEY_B64`
   - `BILLING_BACKEND_TLS_PINS`
   - `PLAY_INTEGRITY_CLOUD_PROJECT_NUMBER`
-  - `EXPECTED_RELEASE_SIGNING_CERT_SHA256`
+  - `EXPECTED_RELEASE_SIGNING_CERT_SHA256` (Play app-signing certificate, separate from the upload keystore)
+  - `PRIVACY_POLICY_URL` (public HTTPS link for the app and Play Console)
+- Referral configuration when enabled:
+  - `REFERRAL_BACKEND_BASE_URL`, `REFERRAL_BACKEND_TLS_PINS`, and `GOOGLE_SIGN_IN_SERVER_CLIENT_ID`
+  - `REFERRAL_DEEP_LINK_HOST` for the native and Flutter invite host
+  - `ACCOUNT_DELETION_URL` for the public account deletion page
 - Optional secure support backend keys (if support backend mode is enabled):
   - `ISSUE_REPORT_ENDPOINT` (HTTPS)
   - `ISSUE_REPORT_AUTH_SESSION_ENDPOINT` (HTTPS, same host/port as issue endpoint)
@@ -63,14 +74,17 @@ Equivalent manual Flutter commands:
   - owner remains ad-free after relaunch/foreground while non-owner still sees ad gate
 - Confirm the in-app support email and issue reporting flow work on a physical Android device.
 - Verify these flows on at least 3 real devices:
-  - app-open ad appears once on true cold start
-  - app-open ad does not repeat on quick app switch/resume
+  - banner and rewarded placements match the published disclosures
+  - first-run ad consent and Trust Center ad privacy choices work with the configured AdMob messages
+  - denied consent or ad unavailability does not interrupt the locked-app challenge
   - onboarding
   - permissions and protection enablement
   - create quiz
   - generate quiz
   - take a quiz
-  - locked-app unlock flow
+  - locked-app unlock flow, including persistence of custom settings after service recreation
+  - Protection Off from Home and from the notification while Accessibility remains enabled
+  - restarting protection after reboot and checking normal behavior with permissions revoked and restored
   - notes
   - statistics
   - source file quiz sets
@@ -84,7 +98,7 @@ Equivalent manual Flutter commands:
 - Minimum recommended matrix:
   - Android 8/9 low-end device, 3 GB RAM
   - Android 11/12 mid-range device, 4-6 GB RAM
-  - Android 13/14 recent device, 6 GB+ RAM
+  - Android 15 and 16 devices, including a 16 KB page-size configuration
 - Run a 30-minute soak session that includes:
   - repeated app background/foreground cycles
   - repeated locked-app launches
@@ -115,7 +129,7 @@ Equivalent manual Flutter commands:
 | --- | --- | --- | --- | --- |
 | Low-end phone | 8/9 | 3 GB | Pending | Check lag, cold start, keyboard, locked-app flow |
 | Mid-range phone | 11/12 | 4-6 GB | Pending | Check full daily usage path |
-| Recent phone | 13/14 | 6 GB+ | Pending | Check notifications, overlay, accessibility |
+| Recent phone | 15/16 | 6 GB+ | Pending | Check notifications, overlay, accessibility, and stop/reboot behavior |
 | Small screen device | 11+ | Any | Pending | Check overflows and bottom navigation |
 | Large screen device | 12+ | Any | Pending | Check spacing and list layouts |
 
@@ -134,6 +148,9 @@ Equivalent manual Flutter commands:
 - Sync backend endpoint/pins validated when configured
 - Privacy policy URL ready in Play Console
 - Accessibility disclosure reviewed
+- Play foreground service special-use declaration and reviewer recording reviewed
+- Referral OAuth, linked domain and deletion request page verified if enabled
+- Actual Data safety answers, target audience, Ads and App Access declarations reviewed
 - Usage Access and Overlay rationale reviewed
 - Installed-app visibility scoped to launcher apps only
 - Support inbox monitored

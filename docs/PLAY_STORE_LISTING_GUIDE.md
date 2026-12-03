@@ -17,7 +17,7 @@ What you can do:
 Important limitations:
 - Reliability can vary by Android brand/version and battery optimization settings.
 - Accessibility and Usage Access must stay enabled for strongest lock detection.
-- Android force-stop can pause background behavior until the app is opened again.
+- After a reboot or system stop, open LockIn and start protection again.
 
 ## Screenshot checklist (must match real behavior)
 1. Home setup card with progress steps (Upload -> Generate -> Unlock)

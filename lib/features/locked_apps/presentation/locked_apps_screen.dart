@@ -3,17 +3,17 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
-import '../../../../core/db/database_helper.dart';
-import '../../../../core/models/models.dart';
-import '../../../../core/models/quiz_type.dart';
-import '../../../../core/services/achievement_service.dart';
-import '../../../../core/services/locked_app_quiz_service.dart';
-import '../../../../core/services/achievement_unlock_feedback_service.dart';
-import '../../../../core/services/native_channel_service.dart';
-import '../../../../core/services/sync_queue_service.dart';
-import '../../../../core/theme/layout_tokens.dart';
-import '../../../../core/widgets/app_surfaces.dart';
-import '../../../../core/widgets/inline_banner_ad_slot.dart';
+import '../../../core/db/database_helper.dart';
+import '../../../core/models/models.dart';
+import '../../../core/models/quiz_type.dart';
+import '../../../core/services/achievement_service.dart';
+import '../../../core/services/locked_app_quiz_service.dart';
+import '../../../core/services/achievement_unlock_feedback_service.dart';
+import '../../../core/services/native_channel_service.dart';
+import '../../../core/services/sync_queue_service.dart';
+import '../../../core/theme/layout_tokens.dart';
+import '../../../core/widgets/app_surfaces.dart';
+import '../../../core/widgets/inline_banner_ad_slot.dart';
 
 enum _LockedAppsViewFilter { all, locked, available }
 

@@ -14,6 +14,12 @@ ADMOB_ANDROID_NATIVE_AD_UNIT_ID=ca-app-pub-xxxxxxxxxxxxxxxx/yyyyyyyyyy
 # Billing and entitlement configuration.
 REMOVE_ADS_PRODUCT_ID=remove_ads_99_php
 REFERRAL_DEEP_LINK_HOST=lockin.app
+# Optional referral feature and public disclosures. Supply complete values in a referral-enabled release.
+REFERRAL_BACKEND_BASE_URL=
+REFERRAL_BACKEND_TLS_PINS=
+GOOGLE_SIGN_IN_SERVER_CLIENT_ID=
+ACCOUNT_DELETION_URL=
+PRIVACY_POLICY_URL=
 BILLING_BACKEND_BASE_URL=https://billing.example.com
 BILLING_BACKEND_SIGNING_PUBLIC_KEY_B64=BASE64_ED25519_PUBLIC_KEY
 

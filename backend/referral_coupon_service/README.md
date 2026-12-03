@@ -141,7 +141,13 @@ Structured server logs include:
 - `APP_SESSION_JWT_ISSUER` (default: `lockin-referral`)
 - `APP_SESSION_JWT_AUDIENCE` (default: `lockin-app`)
 - `APP_SESSION_TTL_SECONDS` (default: `1209600` = 14 days)
-- `REFERRAL_LINK_BASE_URL` (default: `https://lockin.app/invite`)
+- `REFERRAL_DEEP_LINK_HOST` (default: `lockin.app`). Use the same exact hostname in the Android build.
+- `REFERRAL_LINK_BASE_URL` (default: `https://<REFERRAL_DEEP_LINK_HOST>/invite`). If supplied, it must match that HTTPS origin and path.
+- `PLAY_APP_SIGNING_CERT_SHA256` (colon-delimited SHA-256 fingerprint from Play Console). The service uses this to serve Digital Asset Links on the canonical invite host.
+
+Configure the public invite host to serve `/invite` and `/.well-known/assetlinks.json` over HTTPS. Use the deployed `/account-deletion` URL in the app and Play Console. It provides an email request for users who cannot open the app. Verify that the support inbox processes requests and confirms account ownership before deletion.
+
+Android authenticates with `POST /auth/google-play` and an `idToken` field. The web exchange uses `POST /auth/google` with `id_token` and now resolves to the same account and bearer session. Account deletion uses `DELETE /me` with a bearer session and a verified Google ID token for the same account. Removing the database profile invalidates existing sessions. Other users retain earned wallet credits without the deleted account's identifier in their reward metadata. Configure backups and service log retention to match the published privacy policy.
 
 ## Run
 ```bash

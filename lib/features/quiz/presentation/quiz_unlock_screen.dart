@@ -8,28 +8,29 @@ import 'package:flutter/material.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../../../../core/db/database_helper.dart';
-import '../../../../core/models/models.dart';
-import '../../../../core/models/quiz_type.dart';
-import '../../../../core/services/quiz_personalization_service.dart';
-import '../../../../core/services/quiz_source_review_service.dart';
-import '../../../../core/services/lock_flow_service.dart';
-import '../../../../core/services/locked_app_quiz_service.dart';
-import '../../../../core/services/native_channel_service.dart';
-import '../../../../core/services/onboarding_service.dart';
-import '../../../../core/services/evaluation_answer_service.dart';
-import '../../../../core/services/achievement_service.dart';
-import '../../../../core/services/achievement_unlock_feedback_service.dart';
-import '../../../../core/services/billing_service.dart';
-import '../../../../core/services/monetization_runtime_config_service.dart';
-import '../../../../core/services/operational_event_service.dart';
-import '../../../../core/services/quiz_session_service.dart';
-import '../../../../core/services/scoped_quiz_selection_service.dart';
-import '../../../../core/services/study_file_integrity_service.dart';
-import '../../../../core/services/sync_queue_service.dart';
-import '../../../../core/theme/app_theme.dart';
-import '../../../../core/theme/layout_tokens.dart';
-import '../../../../core/widgets/app_surfaces.dart';
+import '../../../core/db/database_helper.dart';
+import '../../../core/models/models.dart';
+import '../../../core/models/quiz_type.dart';
+import '../../../core/services/quiz_personalization_service.dart';
+import '../../../core/services/quiz_source_review_service.dart';
+import '../../../core/services/lock_flow_service.dart';
+import '../../../core/services/locked_app_quiz_service.dart';
+import '../../../core/services/native_channel_service.dart';
+import '../../../core/services/onboarding_service.dart';
+import '../../../core/services/evaluation_answer_service.dart';
+import '../../../core/services/achievement_service.dart';
+import '../../../core/services/achievement_unlock_feedback_service.dart';
+import '../../../core/services/ad_consent_service.dart';
+import '../../../core/services/billing_service.dart';
+import '../../../core/services/monetization_runtime_config_service.dart';
+import '../../../core/services/operational_event_service.dart';
+import '../../../core/services/quiz_session_service.dart';
+import '../../../core/services/scoped_quiz_selection_service.dart';
+import '../../../core/services/study_file_integrity_service.dart';
+import '../../../core/services/sync_queue_service.dart';
+import '../../../core/theme/app_theme.dart';
+import '../../../core/theme/layout_tokens.dart';
+import '../../../core/widgets/app_surfaces.dart';
 
 class QuizUnlockScreen extends StatefulWidget {
   const QuizUnlockScreen({
@@ -169,7 +170,8 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
   bool _quizNativeAdConfigured = false;
   bool _quizNativeAdLoading = false;
   bool _quizNativeAdLoaded = false;
-  bool _quizNativeAdDisposed = false;
+  int _quizNativeAdGeneration = 0;
+  int? _quizNativeAdPrivacyRevision;
   NativeAd? _quizNativeAd;
   int? _quizNativeVisibleMilestone;
   final Set<int> _quizNativeShownMilestones = <int>{};
@@ -311,6 +313,7 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
   bool get _isQuizNativeCardVisible => _quizNativeVisibleMilestone != null;
 
   bool get _quizNativeMilestoneFeatureEnabled {
+    if (widget.lockRequestToken != null) return false;
     if (_debugQuizNativeForceEnabled) {
       return true;
     }
@@ -321,7 +324,9 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     if (_debugQuizNativeAvailableMilestones.contains(milestone)) {
       return true;
     }
-    return _quizNativeAdLoaded && _quizNativeAd != null;
+    return _quizNativeAdLoaded &&
+        _quizNativeAd != null &&
+        _quizNativeAdPrivacyRevision == AdConsentService.privacyRevision.value;
   }
 
   Future<void> _logQuizNativeEvent(
@@ -333,7 +338,7 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
       event,
       fields: <String, Object?>{
         'session_id': _quizNativeSessionId,
-        'quiz_id': _quizIdForAnalytics,
+        'quiz_id_hash': _quizIdForAnalytics.hashCode.toString(),
         'milestone': milestone,
         'mode': _quizModeForAnalytics,
         if (reason != null && reason.trim().isNotEmpty) 'reason': reason,
@@ -342,7 +347,8 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
   }
 
   Future<void> _initializeQuizNativeMilestoneAds() async {
-    if (defaultTargetPlatform != TargetPlatform.android) {
+    if (widget.lockRequestToken != null ||
+        defaultTargetPlatform != TargetPlatform.android) {
       return;
     }
 
@@ -380,9 +386,16 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
       return;
     }
 
-    _quizNativeAdLoading = true;
-    _quizNativeAdDisposed = false;
     _disposeQuizNativeAd();
+    _quizNativeAdLoading = true;
+    final generation = _quizNativeAdGeneration;
+    final privacyRevision = AdConsentService.privacyRevision.value;
+    final allowed = await AdConsentService.canRequestAds();
+    if (!mounted || generation != _quizNativeAdGeneration) return;
+    if (!allowed || privacyRevision != AdConsentService.privacyRevision.value) {
+      _quizNativeAdLoading = false;
+      return;
+    }
 
     final nativeAd = NativeAd(
       adUnitId: _quizNativeAdUnitId,
@@ -394,11 +407,17 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
       ),
       listener: NativeAdListener(
         onAdLoaded: (ad) {
-          if (!mounted || _quizNativeAdDisposed) {
+          if (!mounted || generation != _quizNativeAdGeneration) {
+            ad.dispose();
+            return;
+          }
+          if (privacyRevision != AdConsentService.privacyRevision.value) {
+            _quizNativeAdLoading = false;
             ad.dispose();
             return;
           }
           _quizNativeAd = ad as NativeAd;
+          _quizNativeAdPrivacyRevision = privacyRevision;
           _quizNativeAdLoaded = true;
           _quizNativeAdLoading = false;
           if (mounted) {
@@ -407,8 +426,10 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
         },
         onAdFailedToLoad: (ad, _) {
           ad.dispose();
-          _quizNativeAdLoading = false;
-          _quizNativeAdLoaded = false;
+          if (generation == _quizNativeAdGeneration) {
+            _quizNativeAdLoading = false;
+            _quizNativeAdLoaded = false;
+          }
         },
         onAdClicked: (ad) {
           final milestone = _quizNativeVisibleMilestone;
@@ -427,14 +448,17 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
     try {
       await nativeAd.load();
     } catch (_) {
-      _quizNativeAdLoading = false;
-      _quizNativeAdLoaded = false;
+      if (generation == _quizNativeAdGeneration) {
+        _quizNativeAdLoading = false;
+        _quizNativeAdLoaded = false;
+      }
       nativeAd.dispose();
     }
   }
 
   void _disposeQuizNativeAd() {
-    _quizNativeAdDisposed = true;
+    _quizNativeAdGeneration++;
+    _quizNativeAdPrivacyRevision = null;
     _quizNativeAdLoaded = false;
     _quizNativeAdLoading = false;
     _quizNativeAd?.dispose();
@@ -6092,9 +6116,7 @@ class _QuizUnlockScreenState extends State<QuizUnlockScreen>
   Widget _buildQuizNativeMilestoneCard(int milestone) {
     final theme = Theme.of(context);
     final ad = _quizNativeAd;
-    final showAdWidget =
-        _debugQuizNativeAvailableMilestones.contains(milestone) ||
-        (_quizNativeAdLoaded && ad != null);
+    final showAdWidget = _isQuizNativeMilestoneAdReady(milestone);
 
     return AppSectionCard(
       accentColor: theme.colorScheme.primary,

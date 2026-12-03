@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
+import '../../../core/config/app_feature_config.dart';
 import '../../../core/i18n/app_strings.dart';
+import '../../../core/services/ad_consent_service.dart';
 import '../../../core/services/billing_service.dart';
 import '../../../core/services/native_channel_service.dart';
 import '../../../core/services/quiz_action_ad_service.dart';
@@ -140,6 +142,72 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
         setState(() => _referralBusy = false);
       }
     }
+  }
+
+  Future<void> _deleteReferralAccount() async {
+    if (_referralBusy) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete referral account?'),
+        content: const Text(
+          'Your referral profile and coupons will be deleted. Your local '
+          'notes, quizzes, and Google Play purchases will stay available.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Delete account'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true || _referralBusy) return;
+    setState(() => _referralBusy = true);
+    var deleted = false;
+    try {
+      deleted = await ReferralCouponService.instance.deleteAccount();
+    } catch (_) {
+      // Keep the support fallback available if local cleanup fails.
+    } finally {
+      if (mounted) {
+        setState(() => _referralBusy = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              deleted
+                  ? 'Referral account deleted.'
+                  : 'Could not delete your account. Try again or contact support.',
+            ),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _openPublicLink(Uri uri) async {
+    try {
+      if (await NativeChannelService.openHttpsUrl(uri)) return;
+    } catch (_) {
+      // Leave the address selectable when no browser can open it.
+    }
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        content: SelectableText(uri.toString()),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _loadPermissions() async {
@@ -317,14 +385,16 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
                     child: _buildRemoveAdsSection(context),
                   ),
                   const SizedBox(height: 12),
-                  _buildSectionCard(
-                    context,
-                    title: 'Share with Friends',
-                    subtitle:
-                        'Invite friends and both of you earn 2 coupons for each eligible successful referral.',
-                    child: _buildReferralSection(context),
-                  ),
-                  const SizedBox(height: 12),
+                  if (ReferralCouponService.instance.isAvailable) ...[
+                    _buildSectionCard(
+                      context,
+                      title: 'Share with Friends',
+                      subtitle:
+                          'Invite friends and both earn 2 coupons for eligible referrals.',
+                      child: _buildReferralSection(context),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
                   _buildSectionCard(
                     context,
                     title: 'Appearance',
@@ -355,7 +425,32 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
                         ),
                         const SizedBox(height: 4),
                         const Text(
-                          'LockIn stores notes, quizzes, locked apps, and stats on your device. Study content is not uploaded.',
+                          'LockIn keeps study notes and quizzes on your device. Optional '
+                          'online features send account, purchase, support, or sync data '
+                          'as described in the privacy policy.',
+                        ),
+                        if (AppFeatureConfig.parsePublicHttpsUrl(
+                              AppFeatureConfig.privacyPolicyUrl,
+                            )
+                            case final Uri privacyUrl)
+                          TextButton(
+                            onPressed: () => _openPublicLink(privacyUrl),
+                            child: const Text('Open privacy policy'),
+                          ),
+                        TextButton(
+                          onPressed: () async {
+                            final shown =
+                                await AdConsentService.showPrivacyOptions();
+                            if (shown || !context.mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  'Ad privacy options are currently unavailable.',
+                                ),
+                              ),
+                            );
+                          },
+                          child: const Text('Ad privacy options'),
                         ),
                         const SizedBox(height: 10),
                         Text(
@@ -363,8 +458,10 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
                           style: theme.textTheme.titleSmall,
                         ),
                         const SizedBox(height: 4),
-                        Text(
-                          'Create Quiz and Generate Quiz require a completed ${QuizActionAdService.rewardedAdDuration.inSeconds}-second rewarded ad for non-premium users.',
+                        const Text(
+                          'Create Quiz and Generate Quiz may ask you to watch a '
+                          'rewarded ad. Remove Ads skips rewarded ad prompts. '
+                          'Eligible users can also apply referral coupons.',
                         ),
                         const SizedBox(height: 10),
                         Text(
@@ -372,8 +469,10 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
                           style: theme.textTheme.titleSmall,
                         ),
                         const SizedBox(height: 4),
-                        Text(
-                          'Ads only appear when you start Create Quiz or Generate Quiz. Closing a ${QuizActionAdService.rewardedAdDuration.inSeconds}-second ad early stops the action. If an ad cannot load, the action is blocked until the ad is available or Remove Ads is active.',
+                        const Text(
+                          'LockIn may show banners, sponsored cards in quizzes '
+                          'opened inside LockIn, and rewarded ads for quiz creation '
+                          'or generation. Protected-app quizzes contain no ads.',
                         ),
                         const SizedBox(height: 10),
                         Text(
@@ -593,6 +692,19 @@ class _DataTrustCenterScreenState extends State<DataTrustCenterScreen> {
               icon: const Icon(Icons.refresh_rounded),
               label: const Text('Refresh'),
             ),
+            if (snapshot.authenticated)
+              TextButton(
+                onPressed: _referralBusy ? null : _deleteReferralAccount,
+                child: const Text('Delete referral account'),
+              ),
+            if (AppFeatureConfig.parsePublicHttpsUrl(
+                  AppFeatureConfig.accountDeletionUrl,
+                )
+                case final Uri deletionUrl)
+              TextButton(
+                onPressed: () => _openPublicLink(deletionUrl),
+                child: const Text('Account deletion help'),
+              ),
           ],
         ),
       ],

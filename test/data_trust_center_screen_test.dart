@@ -56,6 +56,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     BillingService.debugResetForTesting();
     ReferralCouponService.instance.debugResetForTesting();
+    ReferralCouponService.instance.debugSetServiceEnabledOverride(true);
     BillingService.debugSetAndroidPlatformOverride(true);
     BillingService.debugSetSkipStoreWarmup(true);
     MonetizationRuntimeConfigService.instance.debugSetOverride(runtimeConfig);
@@ -159,7 +160,19 @@ void main() {
     expect(find.text('Buy Remove Ads (PHP 99.00)'), findsOneWidget);
   });
 
-  testWidgets('share with friends section shows sign-in action by default', (
+  testWidgets('referral controls are hidden when referrals are unavailable', (
+    tester,
+  ) async {
+    ReferralCouponService.instance.debugSetServiceEnabledOverride(false);
+    await tester.pumpWidget(buildTrustCenterHarness());
+    await tester.pumpAndSettle();
+
+    expect(find.text('Share with Friends'), findsNothing);
+    expect(find.text('Sign in with Google'), findsNothing);
+    expect(find.text('Coupons: 0'), findsNothing);
+  });
+
+  testWidgets('configured referrals show the Google sign-in action', (
     tester,
   ) async {
     await tester.pumpWidget(buildTrustCenterHarness());

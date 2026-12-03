@@ -52,6 +52,11 @@ class NativeChannelService {
     return Map<String, dynamic>.from(raw as Map);
   }
 
+  static Future<bool> openHttpsUrl(Uri uri) async {
+    return await _channel.invokeMethod<bool>('openHttpsUrl', uri.toString()) ??
+        false;
+  }
+
   static Future<void> openUsageAccessSettings() async {
     await _channel.invokeMethod<void>('openUsageAccessSettings');
   }
@@ -94,6 +99,18 @@ class NativeChannelService {
       'attachmentPaths': normalizedAttachmentPaths,
       'isHtml': isHtml,
     });
+  }
+
+  static void setProtectionStoppedHandler(void Function()? handler) {
+    _channel.setMethodCallHandler(
+      handler == null
+          ? null
+          : (call) async {
+              if (call.method == 'protectionStopped') {
+                handler();
+              }
+            },
+    );
   }
 
   static Future<void> startMonitoring() async {

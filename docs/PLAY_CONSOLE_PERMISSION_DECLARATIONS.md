@@ -46,20 +46,16 @@ This document provides copy-ready justifications for high-scrutiny Android permi
   - Scope is minimized to required events/config for lock functionality.
 - If denied: App still works in reduced reliability mode depending on device/OEM behavior.
 
-## 5) FOREGROUND_SERVICE
+## 5) FOREGROUND_SERVICE and FOREGROUND_SERVICE_SPECIAL_USE
 - Permission: `android.permission.FOREGROUND_SERVICE`
 - Where used: `ForegroundAppMonitorService`
 - Core feature dependency: Keeps monitoring active while app is backgrounded.
 - User value: Continuous protection while using other apps.
 - Data handling statement: Foreground service is used for lock monitoring only and shows persistent notification.
 
-## 6) RECEIVE_BOOT_COMPLETED
-- Permission: `android.permission.RECEIVE_BOOT_COMPLETED`
-- Where used: `BootCompletedReceiver`
-- Core feature dependency: Re-establishes monitoring after device reboot when required permissions are already granted.
-- User value: Maintains protection continuity without requiring manual restart after reboot.
+The user starts protection from LockIn. The ongoing notification shows when protection runs and includes a Stop action. LockIn does not start the service at boot. After a reboot or Android stops the service, reopen LockIn and start protection again.
 
-## 7) POST_NOTIFICATIONS
+## 6) POST_NOTIFICATIONS
 - Permission: `android.permission.POST_NOTIFICATIONS`
 - Where used: `android/app/src/main/AndroidManifest.xml` foreground-monitor notification flow.
 - Core feature dependency: Required on Android 13+ to show foreground service notifications while lock monitoring is active.

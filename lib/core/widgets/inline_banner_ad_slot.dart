@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 
+import '../services/ad_consent_service.dart';
 import '../services/banner_ad_service.dart';
 import '../services/billing_service.dart';
 import '../services/operational_event_service.dart';
@@ -112,6 +113,7 @@ class _InlineBannerAdSlotState extends State<InlineBannerAdSlot>
       _handleBillingSnapshotChanged,
     );
     _billingListenerAttached = true;
+    AdConsentService.privacyRevision.addListener(_handlePrivacyChanged);
     _logLifecycle('init');
     _handleBillingSnapshotChanged();
     unawaited(_refreshEligibility());
@@ -124,6 +126,7 @@ class _InlineBannerAdSlotState extends State<InlineBannerAdSlot>
         _handleBillingSnapshotChanged,
       );
       _billingListenerAttached = false;
+      AdConsentService.privacyRevision.removeListener(_handlePrivacyChanged);
     }
     WidgetsBinding.instance.removeObserver(this);
     _disposeAd(reason: 'widget_dispose');
@@ -136,6 +139,16 @@ class _InlineBannerAdSlotState extends State<InlineBannerAdSlot>
     if (state == AppLifecycleState.resumed) {
       unawaited(_refreshEligibility());
     }
+  }
+
+  void _handlePrivacyChanged() {
+    _loadTicket += 1;
+    _disposeAd(reason: 'privacy_updated');
+    setState(() {
+      _shouldShow = false;
+      _eligibilityResolved = false;
+    });
+    unawaited(_refreshEligibility());
   }
 
   void _handleBillingSnapshotChanged() {

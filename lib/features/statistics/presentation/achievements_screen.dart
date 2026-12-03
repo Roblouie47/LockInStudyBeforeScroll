@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 
-import '../../../../core/services/achievement_service.dart';
-import '../../../../core/theme/layout_tokens.dart';
-import '../../../../core/widgets/app_surfaces.dart';
+import '../../../core/services/achievement_service.dart';
+import '../../../core/theme/layout_tokens.dart';
+import '../../../core/widgets/app_surfaces.dart';
 
 class AchievementsScreen extends StatefulWidget {
   const AchievementsScreen({super.key, this.achievementService});
